@@ -1,0 +1,617 @@
+import AppKit
+import RecorderCapture
+import SwiftUI
+
+/// A window that is looked at while its data changes. Nothing is brought to
+/// the front, and nobody types or clicks: the lists are scrolled from inside.
+/// Helper
+@MainActor
+private final class Reading {
+    let day: Day, live: Live, shell: Shell, window: NSWindow
+    var store: DesktopStore { shell.store }
+    var problems = [String]()
+    /// The least height the page had while it was watched.
+    private(set) var lowest = CGFloat.infinity
+
+    /// Helper
+    init(_ parent: URL, recording: Bool = false, _ fill: (Day) throws -> Void) throws {
+        day = Day(parent)
+        try FileManager.default.createDirectory(at: day.live, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fill(day)
+        live = day.app
+        live.agents = { nil }
+        live.launch = ({ false }, { _ in false })
+        live.keeper = { .works }
+        let allowed = CapturePermissions(accessibilityTrusted: recording, secureInput: false, inputMonitoring: recording)
+        live.access.read = { _ in allowed }
+        live.access.source = .inProcess(bundleIdentifier: "example.none", permissionProvider: { allowed })
+        live.selectDaily()
+        // Never the clipboard: there is only the one of the user.
+        (live.computer, live.clipboardEnabled, live.everyApp, live.selectedApps) = (recording, false, false, ["example.none"])
+        live.start()
+        DesktopOptions.defaults(for: live.root).set("chinese", forKey: "ui.language")
+        let summaries = Summaries(live: live.root, memory: parent.appendingPathComponent("Mac History/Data.noindex/Memory"),
+                                  choice: (saved: { false }, save: { _ in }))
+        live.summaries = summaries
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.ignoresMouseEvents = true
+        shell = Shell(window, live: live, summaries: summaries)
+    }
+    /// Helper
+    func close() {
+        shell.close()
+        window.close()
+        live.finish()
+        for key in DesktopOptions.keys.values { store.defaults.removeObject(forKey: key) }
+    }
+    /// Helper
+    func expect(_ ok: Bool, _ about: String) {
+        print((ok ? "PASS " : "FAIL ") + about)
+        if !ok { problems.append(about) }
+    }
+    private var scroller: NSScrollView? { (store.reader == nil ? store.pageMarker : store.readerMarker)?.enclosingScrollView }
+    var height: CGFloat { scroller?.documentView?.frame.height ?? 0 }
+    var y: CGFloat {
+        get { scroller?.contentView.bounds.minY ?? -1 }
+        set {
+            guard let scroller else { return }
+            scroller.contentView.scroll(to: NSPoint(x: 0, y: newValue))
+            scroller.reflectScrolledClipView(scroller.contentView)
+        }
+    }
+    /// How far below the upper edge a row is.
+    func depth(_ id: String?) -> CGFloat? { id.flatMap { store.rowFrames[$0] }.map { $0.minY - y } }
+    /// The first row that is wholly in view.
+    var top: String? { store.rowFrames.filter { $0.value.minY >= y && $0.value.minY < y + 300 }.min { $0.value.minY < $1.value.minY }?.key }
+    /// Lets the window work, and watches it.
+    func pass(_ seconds: Double = 1.4) async throws {
+        lowest = .infinity
+        for _ in 0..<Int(seconds / 0.02) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            window.contentView?.layoutSubtreeIfNeeded()
+            lowest = min(lowest, height)
+        }
+    }
+    /// The colours of the bar at the bottom, as they are drawn.
+    func bar() async throws -> (orange: Bool, green: Bool) {
+        try await pass(0.5)
+        guard let view = window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw PrivateFile.invalid }
+        view.cacheDisplay(in: view.bounds, to: image)
+        let scale = CGFloat(image.pixelsHigh) / view.bounds.height
+        var found = (orange: false, green: false)
+        // The dot and what may stand after it.
+        for x in 0 ..< Int(180 * scale) {
+            for y in image.pixelsHigh - Int(34 * scale) ..< image.pixelsHigh {
+                guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.9 else { continue }
+                let (red, green, blue) = (color.redComponent, color.greenComponent, color.blueComponent)
+                if red > 0.8, green > 0.35, green < 0.75, blue < 0.35 { found.orange = true }
+                if green > 0.6, red < 0.5, blue < 0.6 { found.green = true }
+            }
+        }
+        return found
+    }
+    /// The user comes back to this app from another one.
+    func comeBack() async throws {
+        // Told inside this process alone. The system and other apps get nothing.
+        NotificationQueue.default.enqueue(Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp), postingStyle: .now)
+        try await pass()
+    }
+    /// What an AI asks for, and the user agrees to.
+    func ask(_ method: String, _ sent: [String: Any]) async throws -> String {
+        var last = ""
+        for more in [[:], ["confirmed": true]] as [[String: Any]] {
+            let reply = live.answer(method, try JSONSerialization.data(withJSONObject: sent.merging(more) { own, _ in own }))
+            switch await Task.detached(operation: { reply.whole }).value {
+            case .ok(let data): return String(decoding: data, as: UTF8.self)
+            case .failed(let text): last = text
+            case .later: break
+            }
+        }
+        return "refused: " + last
+    }
+}
+
+/// Helper
+@MainActor
+private func clip(_ time: String, _ text: String) -> String {
+    #"{"kind":"clipboard.text","text":"\#(text)","digest":"\#(Records.digest(Data(text.utf8)))","foreground":"example.A","observed":{"at":"\#(Day.stamp(Day.second(time)))","tick":1},"timestamp":"\#(Day.stamp(Day.second(time)))"}"#
+}
+/// Helper
+@MainActor
+private func typed(_ time: String, _ app: String, _ text: String) -> String {
+    Day.row(time, "keyboard.text_input", app, window: 1, #""keyboard":{"text":"\#(text)"}"#).replacingOccurrences(of: "2026-01-05T00:00:00Z", with: Day.stamp(Day.second(time)))
+}
+/// Helper
+private func minute(_ hour: Int, _ index: Int) -> String { String(format: "%02d:%02d:%02d", hour, index / 60, index % 60) }
+
+/// Spec: interface.md 能有什么
+/// Spec: storage.md 删除
+/// Spec: runtime.md 承诺和目标
+@MainActor
+func checkRefresh(in parent: URL) async throws {
+    var problems = [String]()
+    for check in [clipboardStays, recordsStay, recordsStayUnmoved, searchStays, statisticsFollow, summariesStay, readingStays] {
+        problems += try await check(parent.appendingPathComponent("Refresh \(problems.count) \(UUID().uuidString.prefix(4))"))
+    }
+    problems += try await quiet(parent.appendingPathComponent("Quiet"))
+    if !problems.isEmpty { throw PrivateFile.invalid }
+}
+
+/// Spec: interface.md 能有什么
+/// Spec: storage.md 删除
+@MainActor
+private func clipboardStays(_ place: URL) async throws -> [String] {
+    let long = (0..<300).map { "第 \($0) 段文字" }.joined(separator: "，")
+    let at = try Reading(place) { day in
+        try day.session("10:00", "10:30", clips: (0..<38).map { clip(minute(10, $0 * 10), $0 == 20 ? long : "copied \($0)") })
+    }
+    defer { at.close() }
+    let store = at.store
+    store.visit(.clips)
+    store.scale = .day
+    store.day = HistoryDay.offset(Day.at("10:20"))
+    try await at.pass()
+    func groups() -> [RecordGroup] { store.source.clipGroups(RecordScope(store, true), store.records) }
+    guard groups().count == 38, let open = groups().first(where: { ($0.hit.fields["clipboard"] ?? 0) > 1200 }) else { at.expect(false, "clipboard: the synthetic list is there"); return at.problems }
+    store.selectRecord(open.id, toggle: true)
+    try await at.pass(0.6)
+    at.y = 500
+    try await at.pass(0.3)
+    // The page of the text that is being read is not known from outside. Whether it is still the same view is.
+    store.source.activeField = (open.id, "still open")
+    let row = at.top, depth = at.depth(row), height = at.height
+    func same() -> Bool { at.top == row && abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 }
+    func opened() -> Bool { store.recordOpen(open.id) && store.source.activeField?.key == "still open" }
+
+    try await at.comeBack()
+    at.expect(same() && at.y == 500 && at.lowest >= height - 1, "clipboard: coming back from another app leaves the list where it was (\(at.y), at least \(at.lowest) of \(height))")
+    at.expect(opened(), "clipboard: and the text that is open")
+    store.reload()
+    try await at.pass()
+    at.expect(same() && at.lowest >= height - 1 && opened(), "clipboard: so does the refresh by time")
+
+    try at.day.session("10:40", "10:50", clips: (0..<6).map { clip(minute(10, 2460 + $0 * 10), "newer \($0)") })
+    try await at.comeBack()
+    at.expect(groups().count == 44 && groups().first?.hit.previewText == "newer 5", "clipboard: what was copied meanwhile is there")
+    at.expect(same() && at.y > 500 && at.lowest >= height - 1 && opened(), "clipboard: above the rows in view, which stay (\(at.y))")
+
+    // The one that is open is copied once more, so it stands at the top.
+    try at.day.session("10:51", "10:52", clips: [clip("10:51:10", long)])
+    try await at.comeBack()
+    at.expect(groups().count == 44 && groups()[0].rows.count == 2 && store.recordOpen(groups()[0].id), "clipboard: an open one that is copied again stays open")
+    at.y = 0
+    try await at.pass(0.3)
+    try at.day.session("10:53", "10:54", clips: [clip("10:53:10", "newest")])
+    try await at.comeBack()
+    at.expect(at.y == 0 && groups().first?.hit.previewText == "newest", "clipboard: at the top the newest is in sight")
+
+    // Deleted for good. It is gone in that moment, and the rest is where it was.
+    store.records.deselect()
+    at.y = 500
+    try await at.pass(0.3)
+    let left = at.top
+    let result = at.live.erase(Day.at("10:51") ..< Day.at("10:52"))
+    let shown = groups().flatMap(\.rows).map(\.date)
+    at.expect((result?.rows ?? 0) > 0 && !shown.contains { $0 >= Day.at("10:51") && $0 < Day.at("10:52") }, "clipboard: what is deleted is not shown any longer, not even for a moment")
+    try await at.pass()
+    at.expect(groups().count == 45 && !groups().contains { $0.hit.date >= Day.at("10:51") && $0.hit.date < Day.at("10:52") }, "clipboard: the others are read again")
+    at.expect(at.top == left && at.y > 100, "clipboard: and stand where they were (\(at.y))")
+    return at.problems
+}
+
+/// Spec: interface.md 能有什么
+/// Spec: storage.md 删除
+@MainActor
+private func recordsStay(_ place: URL) async throws -> [String] { try await recordsStay(place, moved: true) }
+/// The same where nothing but the user has scrolled. Rows that go and come
+/// back while the list is replaced have to be found again.
+/// Spec: interface.md 能有什么
+@MainActor
+private func recordsStayUnmoved(_ place: URL) async throws -> [String] { try await recordsStay(place, moved: false) }
+/// Helper
+@MainActor
+private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
+    let long = String(repeating: "typed at length ", count: 200)
+    let apps = ["example.A", "example.B", "example.C"]
+    let at = try Reading(place) { day in
+        try day.session("10:00", "11:00", rows: (0..<60).flatMap { minute in
+            apps.enumerated().map { typed(String(format: "10:%02d:%02d", minute, $0 * 10), $1, minute == 50 ? long : "\($1) \(minute)") }
+        })
+    }
+    defer { at.close() }
+    let store = at.store
+    store.visit(.raw)
+    store.day = HistoryDay.offset(Day.at("10:20"))
+    try await at.pass()
+    var scope: RecordScope { RecordScope(store, false) }
+    var list: [ActivityGroup] { store.source.activity[scope]?.activities ?? [] }
+    guard list.count == 12 else { at.expect(false, "records: the synthetic list is there (\(list.count))"); return at.problems }
+    store.records.openGroups = Set(list.map(\.id))
+    try await at.pass()
+    at.y = 700
+    try await at.pass(0.8)
+    guard let open = list.lazy.filter({ $0.interval.contains(Day.at("10:50")) }).flatMap({ store.source.children($0, scope, store.records).groups }).first(where: { ($0.hit.fields["input"] ?? 0) > 1200 }) else { at.expect(false, "records: the long text is there"); return at.problems }
+    store.selectRecord(open.id, toggle: true)
+    if moved { store.scrollTo(open.id) }
+    try await at.pass(0.8)
+    store.source.activeField = (open.id, "still open")
+    let row = at.top, depth = at.depth(row), y = at.y, groups = store.records.openGroups
+    func same() -> Bool { abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 }
+    func opened() -> Bool { store.recordOpen(open.id) && store.source.activeField?.key == "still open" && store.records.openGroups == groups }
+    at.expect(row != nil && y > 100, "records: a row in the middle is in view (\(y))")
+
+    let height = at.height
+    try await at.comeBack()
+    at.expect(same() && at.lowest > height / 2, "records: coming back leaves the list where it was (\(at.y), was \(y), at least \(at.lowest) of \(height))")
+    at.expect(opened(), "records: with the groups and the text that are open")
+
+    try at.day.session("11:00", "11:40", rows: (0..<30).map { typed(String(format: "11:%02d:00", $0), "example.A", "later \($0)") })
+    // A second session in the quarter of an hour that is open: further groups, and none of them opened.
+    try await at.comeBack()
+    at.expect(list.count > 12, "records: what was recorded meanwhile is there")
+    at.expect(same() && opened(), "records: and moves nothing that is in view (\(at.y), row \(at.depth(row) ?? -1) was \(depth ?? -1))")
+    guard moved else { return at.problems }
+
+    // Only one application is looked at. What the others do meanwhile does not show.
+    store.records.apps = ["example.C"]
+    try await at.pass()
+    try at.day.session("11:40", "11:44", rows: [typed("11:41:00", "example.C", "last"), typed("11:42:00", "example.B", "last")])
+    try await at.comeBack()
+    at.expect(store.records.apps == ["example.C"] && list.count == 5 && list.allSatisfy { $0.app == "example.C" }, "records: a filter stays and holds for what is new (\(list.count))")
+    store.records.apps = []
+    try await at.pass()
+
+    let gone = Day.at("10:20") ..< Day.at("10:40")
+    let result = at.live.erase(gone)
+    func rows() -> [Date] { store.source.pages.values.flatMap { $0 }.flatMap(\.hits).map(\.date) }
+    at.expect((result?.rows ?? 0) >= 60 && result?.left.isEmpty == true && rows().isEmpty && list.isEmpty, "records: what is deleted is not shown any longer, not even for a moment")
+    try await at.pass()
+    at.expect(list.filter { $0.interval.overlaps(gone) }.map(\.count) == Array(repeating: 5, count: 6) && !rows().isEmpty && !rows().contains(where: gone.contains), "records: the others are read again, with the groups that were open")
+    at.expect(at.y > 100, "records: not from the top (\(at.y))")
+    return at.problems
+}
+
+/// Spec: interface.md 能有什么
+/// Spec: storage.md 删除
+@MainActor
+private func searchStays(_ place: URL) async throws -> [String] {
+    let at = try Reading(place) { day in
+        try day.session("10:00", "11:00", rows: (0..<250).map { typed(minute(10, $0 * 14), "example.A", "needle number \($0) \(String(UUID().uuidString.prefix(8)))") })
+    }
+    defer { at.close() }
+    let store = at.store
+    store.visit(.raw)
+    store.day = HistoryDay.offset(Day.at("10:20"))
+    try await at.pass()
+    store.query = "needle"
+    try await at.pass()
+    store.search.more += 1
+    try await at.pass()
+    let found = store.results
+    guard found.hits.count == 200 else { at.expect(false, "search: two pages are there (\(found.hits.count))"); return at.problems }
+    store.search.expanded = [found.groups[3].id]
+    try await at.pass(0.3)
+    at.y = 1500
+    try await at.pass(0.3)
+    let row = at.top, depth = at.depth(row), height = at.height, open = store.search.expanded
+    try at.day.session("11:00", "11:10", rows: [typed("11:01:00", "example.B", "a newer needle")])
+    try await at.comeBack()
+    at.expect(found.hits.count >= 200 && found.hits.first?.app == "example.B", "search: new matches join the ones that were loaded (\(found.hits.count))")
+    at.expect(abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 && at.lowest >= height - 1 && store.search.expanded == open, "search: which stay where they were, and open (\(at.y), at least \(at.lowest) of \(height))")
+    at.live.erase(Day.at("11:01") ..< Day.at("11:02"))
+    at.expect(!found.hits.contains { $0.app == "example.B" }, "search: a match that is deleted is gone at once")
+    try await at.pass()
+    at.expect(!found.hits.isEmpty && !found.hits.contains { $0.app == "example.B" }, "search: and the rest is found again")
+    return at.problems
+}
+
+/// Spec: processing.md 承诺和目标, 统计
+/// Spec: access.md 替你管理
+@MainActor
+private func statisticsFollow(_ place: URL) async throws -> [String] {
+    let at = try Reading(place) { day in
+        try day.session("10:00", "11:00", inputs: ["10:00", "10:10", "10:20", "10:30", "10:40", "10:50"], rows: [Day.row("10:00", "window.changed", "example.A")])
+    }
+    defer { at.close() }
+    let store = at.store
+    store.visit(.stats)
+    store.day = HistoryDay.offset(Day.at("10:20"))
+    try await at.pass()
+    guard let first = store.stats.shown(store) else { at.expect(false, "statistics: they are there"); return at.problems }
+    at.expect(first.rule == 3 && first.present > 0, "statistics: by the rule as it is (\(first.present) s)")
+    store.focus = "app/example.A"
+    try await at.pass()
+    let height = at.height, columns = store.stats.slices.count
+    try await at.comeBack()
+    at.expect(at.lowest >= height - 1, "statistics: coming back does not take them away meanwhile (at least \(at.lowest) of \(height))")
+    at.expect(columns > 0 && store.stats.slices.count == columns && store.focus == "app/example.A", "statistics: nor what is picked out in the chart (\(store.stats.slices.count) of \(columns))")
+
+    // The page says where the times come from, and the explanation what is not known.
+    let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    NSApp.accessibilitySetValue(true, forAttribute: spoken)
+    defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
+    func explained(_ period: StatPeriod) async throws -> String {
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        let view = NSHostingView(rootView: StackChart(store: store, source: store.stats, period: period).details(period))
+        sheet.contentView = view
+        try await at.pass(0.3)
+        view.layoutSubtreeIfNeeded()
+        defer { sheet.close() }
+        return words(view)
+    }
+    try await at.pass(0.3)
+    let page = words(at.window.contentView!)
+    at.expect(page.contains(Words.statistics.howUsageIsEstimated), "statistics: the page leads to how the times are estimated")
+    var told = try await explained(first)
+    at.expect(["连续 3 分钟无操作", Words.statistics.readingOrWatchingVideosCanCount, Words.statistics.appsCountOnlyWhileInFront].allSatisfy(told.contains), "statistics: by which rule, and what that cannot tell")
+    at.expect(first.unknown > 0 && !first.gaps.isEmpty && ["无法判断是否在使用电脑", Words.statistics.incompleteRecords, Words.statistics.noRecords2].allSatisfy(told.contains), "statistics: how much is not known, when, and why")
+
+    let control = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 60), styleMask: [.titled], backing: .buffered, defer: false)
+    control.isReleasedWhenClosed = false
+    control.contentView = NSHostingView(rootView: AwayControl(store: store))
+    defer { control.close() }
+    // Nobody comes back to the window and nobody asks it to look again.
+    let changed = try await at.ask("update_settings", ["awayAfterMinutes": 10])
+    try await at.pass()
+    let second = store.stats.shown(store)
+    at.expect(changed.contains("awayAfterMinutes") && second?.rule == 10 && (second?.present ?? 0) > first.present, "statistics: another rule, set by an AI, shows in the open window (\(second?.present ?? -1) s)")
+    told = try await explained(second ?? first)
+    at.expect(told.contains("连续 10 分钟无操作"), "statistics: so does the explanation")
+    let changedHere = try await at.ask("update_settings", ["awayAfterMinutes": 15])
+    try await at.pass(0.4)
+    let setting = words(control.contentView!)
+    at.expect(changedHere.contains("15") && setting.contains("15 分钟"), "statistics: and the setting, where that is open")
+    _ = try await at.ask("update_settings", ["awayAfterMinutes": 10])
+    try await at.pass()
+    let span = ["from": "2026-01-05T10:00:00Z", "to": "2026-01-05T10:30:00Z"]
+    let deleted = try await at.ask("delete_statistics", span)
+    try await at.pass()
+    let third = store.stats.shown(store)
+    at.expect(deleted.contains("deletedQuarters") && (third?.present ?? .max) < (second?.present ?? 0), "statistics: what an AI deletes is gone from the open window (\(third?.present ?? -1) s, \(deleted.prefix(80)))")
+    let remade = try await at.ask("recompute_statistics", span.merging(["by": "records"]) { own, _ in own })
+    try await at.pass()
+    at.expect(remade.contains("remadeQuarters") && store.stats.shown(store)?.present == second?.present, "statistics: and what it has made again is back (\(store.stats.shown(store)?.present ?? -1) s, \(remade.prefix(80)))")
+    return at.problems
+}
+
+/// Every text and label that is there for somebody who has the screen read out.
+/// Helper
+@MainActor
+func words(_ view: NSView) -> String {
+    var found = [String](), queue: [Any] = [view], seen = 0
+    while let next = queue.popLast(), seen < 5000 {
+        seen += 1
+        // What SwiftUI makes says these things without declaring the protocol.
+        guard let item = next as? NSObject else { continue }
+        func ask(_ name: String) -> Any? { item.responds(to: Selector(name)) ? item.perform(Selector(name))?.takeUnretainedValue() : nil }
+        found += ["accessibilityLabel", "accessibilityValue"].compactMap { ask($0) as? String }
+        queue += ask("accessibilityChildren") as? [Any] ?? []
+    }
+    return found.joined(separator: "\n")
+}
+
+/// Spec: interface.md 能有什么
+@MainActor
+private func summariesStay(_ place: URL) async throws -> [String] {
+    let folder = place.appendingPathComponent("Mac History/Data.noindex/Memory/resources")
+    func write(_ time: String, _ title: String) throws {
+        let text = "---\ntitle: \(title)\ndescription: 你核对了周报，补上了缺的数字，又把两处说法改成一致。\napplications: [com.apple.finder]\n---\n核对周报。"
+        try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, Day.at(time))))
+    }
+    let at = try Reading(place) { _ in
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for index in 0..<16 { try write(String(format: "%02d:%02d", 8 + index / 4, index % 4 * 15), "核对周报 \(index)") }
+    }
+    defer { at.close() }
+    let store = at.store
+    store.day = HistoryDay.offset(Day.at("10:20"))
+    try await at.pass()
+    at.y = 600
+    try await at.pass(0.3)
+    let row = at.top, depth = at.depth(row)
+    try write("12:00", "核对周报 16")
+    try await at.comeBack()
+    at.expect(store.notes.count == 17 && row != nil && abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 && at.y > 600, "summaries: a new one moves none that is in view (\(at.y))")
+    // One that is written anew while it is read.
+    guard let note = store.notes.first(where: { $0.title == "核对周报 3" }) else { at.expect(false, "summaries: the one to read is there"); return at.problems }
+    store.openNote(note)
+    try await at.pass(0.4)
+    try PrivateFile.replace(note.url, with: Data("---\ntitle: 改过的周报\ndescription: 你又核对了一次。\napplications: [com.apple.finder]\n---\n新的正文。".utf8))
+    try await at.comeBack()
+    at.expect(store.reader?.title == "改过的周报" && store.reader?.body.contains("新的正文") == true, "summaries: one that is written anew shows its new text")
+    store.back()
+    try await at.pass(0.4)
+    store.byTopic = true
+    try await at.pass()
+    store.openedTopics = ["topic/核对周报"]
+    try await at.pass(0.4)
+    let height = at.height
+    at.y = 600
+    try await at.pass(0.3)
+    try write("12:15", "核对周报 17")
+    try await at.comeBack()
+    at.expect(height > 1200 && at.lowest >= height - 1 && at.y >= 600, "summaries: nor does it close the topics (\(at.y), at least \(at.lowest) of \(height))")
+    return at.problems
+}
+
+/// Spec: storage.md 保留多久, 删除
+/// Spec: interface.md 能有什么
+@MainActor
+private func readingStays(_ place: URL) async throws -> [String] {
+    let at = try Reading(place) { day in
+        try day.session("10:00", "10:30", clips: (0..<10).map { clip(minute(10, $0 * 10), "early \($0)") })
+        try day.session("12:00", "12:30", clips: (0..<38).map { clip(minute(12, $0 * 10), "late \($0)") })
+        let folder = day.place.appendingPathComponent("Mac History/Data.noindex/Memory/resources")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let text = "---\ntitle: 核对周报\ndescription: 你核对了周报。\napplications: [com.apple.finder]\n---\n## Recording summary\n" + (0..<80).map { "第 \($0) 段，核对了原始材料。\n" }.joined()
+        try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, Day.at("10:00"))))
+    }
+    defer { at.close() }
+    let store = at.store
+    store.day = HistoryDay.offset(Day.at("10:20"))
+    try await at.pass()
+    guard let note = store.notes.first else { at.expect(false, "reading: the summary is there"); return at.problems }
+    // A suggestion whose text is being rewritten, and then the summary it comes from.
+    let card = Suggestion(["type": "skill", "name": "周报", "description": "核对周报"])!
+    store.visit(.ai)
+    try await at.pass(0.4)
+    store.composer.proposal = Idea(origin: note, suggestion: card, sources: [note])
+    store.composer.proposalDrafts[note.id] = (card, "改到一半的话")
+    let draft = { store.composer.proposal?.id == note.id && store.composer.proposalDrafts[note.id]?.text == "改到一半的话" }
+    let live = at.live
+    try live.keep(days: 90)
+    /// Everything before this moment is too old. Each time counts as another day.
+    var days = 0
+    func expire(before time: Date) async throws {
+        days += 2
+        try live.keep(days: 90 + days)
+        live.expire(now: time.addingTimeInterval(Double(90 + days) * 86400))
+        try await at.pass(0.6)
+    }
+    try await expire(before: Day.at("09:00"))
+    at.expect(draft(), "reading: a cleanup without a record that is too old leaves the draft of a suggestion")
+    try await expire(before: Day.at("10:00:05"))
+    let kept = draft()
+    at.expect(kept && live.preview(Day.at("10:00") ..< Day.at("10:00:05")).rows == 0, "reading: so does one that deletes")
+    store.composer.proposal = nil
+    store.visit(.summary)
+    store.openNote(note)
+    try await at.pass(0.6)
+    at.y = 400
+    try await at.pass(0.3)
+    try await expire(before: Day.at("09:30"))
+    at.expect(store.reader?.id == note.id && at.y == 400 && !store.history.isEmpty, "reading: a cleanup without a record that is too old leaves the summary that is open (\(at.y))")
+    try await expire(before: Day.at("10:00:15"))
+    at.expect(store.reader?.id == note.id && at.y == 400 && !store.history.isEmpty && store.composer.proposalDrafts[note.id] != nil, "reading: so does one that deletes")
+    at.live.erase(Day.at("10:00:20") ..< Day.at("10:00:40"))
+    try await at.pass(0.6)
+    at.expect(store.reader?.id == note.id && at.y == 400, "reading: and so does what the user clears")
+
+    // A list of another time has nothing to do with it.
+    store.back()
+    store.visit(.clips)
+    store.scale = .day
+    store.day = HistoryDay.offset(Day.at("12:10"))
+    let noon = HistoryDay.seconds(Day.at("12:00"))
+    store.setTime(store.day, seconds: noon ..< noon + 1800)
+    try await at.pass()
+    at.y = 400
+    try await at.pass(0.3)
+    let height = at.height
+    try await expire(before: Day.at("10:05"))
+    at.expect(height > 1000 && at.y == 400 && at.lowest >= height - 1, "reading: the cleanup of old records does not touch a newer list (\(at.y), at least \(at.lowest) of \(height))")
+
+    // A record that was found, and is deleted while it is looked at.
+    let scope = RecordScope(store, true)
+    guard let hit = store.source.clipGroups(scope, store.records).first(where: { $0.hit.previewText == "late 12" })?.hit else { at.expect(false, "reading: the record is there"); return at.problems }
+    store.openHit(hit)
+    try await at.pass()
+    let shown = store.target == hit.id
+    at.live.erase(hit.date ..< hit.date.addingTimeInterval(1))
+    at.expect(shown && store.target == nil && store.records.match == nil, "reading: one that was found is not kept once it is deleted")
+    try await at.pass()
+    at.expect(store.source.message.isEmpty && store.source.clipGroups(RecordScope(store, true), store.records).count == 37, "reading: and the page shows what is left of that time")
+    return at.problems
+}
+
+/// Spec: runtime.md 承诺和目标, 状态, 常驻
+/// Spec: interface.md 能有什么
+@MainActor
+private func quiet(_ place: URL) async throws -> [String] {
+    let at = try Reading(place, recording: true) { day in
+        try day.session("10:00", "10:30", rows: [typed("10:20:00", "example.A", "three")], clips: [clip("10:05:00", "one"), clip("10:15:00", "two")])
+    }
+    defer { at.close() }
+    let live = at.live
+    var bar = try await at.bar()
+    at.expect(!live.warns && live.updateMessage.isEmpty && bar == (false, true), "status: all is well, and the bar is green")
+    live.erase(Day.at("10:05") ..< Day.at("10:06"))
+    bar = try await at.bar()
+    at.expect(live.updateMessage.hasPrefix("已删除") && !live.warns && bar == (false, true), "status: what was cleared is said, and is no warning")
+    live.messageSeen()
+    at.expect(live.updateMessage.isEmpty, "status: it goes once it was seen")
+    // One that cannot be cleared.
+    let file = try at.day.file("clipboard.jsonl")
+    chflags(file.path, UInt32(UF_IMMUTABLE))
+    live.erase(Day.at("10:15") ..< Day.at("10:16"))
+    chflags(file.path, 0)
+    live.messageSeen()
+    bar = try await at.bar()
+    at.expect(live.warns && live.updateMessage.hasPrefix("没有删干净") && bar == (true, false), "status: what was not cleared is a warning, and stays")
+    live.erase(Day.at("10:15") ..< Day.at("10:16"))
+    at.expect(!live.warns, "status: until it has gone")
+    chmod(live.root.path, 0o500)
+    live.edit { $0.excludedApps.insert("example.Z") }
+    chmod(live.root.path, 0o700)
+    at.expect(live.warns, "status: a choice that was not saved is a warning")
+    live.edit { $0.excludedApps.insert("example.Z") }
+    at.expect(!live.warns, "status: and none after it was")
+    // Everything else that somebody has to know. Each by itself, and gone with its reason.
+    let allowed = live.access.read
+    live.access.read = { _ in CapturePermissions(accessibilityTrusted: false, secureInput: false, inputMonitoring: false) }
+    bar = try await at.bar()
+    at.expect(live.limited && live.warns && bar == (true, false), "status: a permission that is missing is a warning")
+    live.access.read = allowed
+    bar = try await at.bar()
+    at.expect(!live.warns && bar == (false, true), "status: until it is there")
+    let events = try at.day.file("events.jsonl", of: "10-20"), keeper = StatisticsKeeper(live: live.root, folder: live.statistics)
+    live.keepsStatistics = keeper
+    chmod(events.path, 0)
+    keeper.tick()
+    await keeper.task?.value
+    at.expect(keeper.isStuck && live.warns, "status: so is a cleanup that waits for statistics")
+    chmod(events.path, 0o600)
+    keeper.tick()
+    await keeper.task?.value
+    at.expect(!keeper.isStuck && !live.warns, "status: until they are kept")
+    live.keepsStatistics = nil
+    live.countsAtOnce = true
+    try live.keep(days: 3000)
+    let hold = live.root.appendingPathComponent(Live.hold)
+    try PrivateFile.replace(hold, with: Data("asks first\n".utf8))
+    live.expire(now: Day.at("11:00").addingTimeInterval(3000 * 86400))
+    at.expect((live.heldBack ?? 0) > 0 && live.warns, "status: and records that wait for the user (\(live.heldBack ?? 0))")
+    live.releaseHold()
+    at.expect(!live.warns, "status: until they have decided")
+    chmod(live.root.path, 0o500)
+    live.pause()
+    chmod(live.root.path, 0o700)
+    at.expect(live.forgetful && live.warns, "status: and a pause that a restart would forget")
+    live.resume()
+    at.expect(!live.warns && live.phase == .recording, "status: until it goes on")
+    let damaged = Live(parent: place.appendingPathComponent("Damaged"))
+    try FileManager.default.createDirectory(at: damaged.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try PrivateFile.replace(damaged.root.appendingPathComponent(DailyPreferences.filename), with: Data("damaged".utf8))
+    damaged.selectDaily()
+    at.expect(!damaged.readable && damaged.warns, "status: and settings that cannot be read")
+
+    // The user has closed the setup. The next login opens nothing, and opening the app goes on with it.
+    let base = place.appendingPathComponent("Mac History")
+    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    try FirstLaunch.begin(in: base)
+    at.expect(live.phase == .recording && !AppDelegate.showsWindow("--background", live), "status: a setup that was left does not open a window at login")
+    at.expect(AppDelegate.showsWindow("", live) && FirstLaunch.pending(in: base), "status: it goes on when the user opens the app")
+    // The very way that the start at login takes.
+    let login = AppDelegate(parent: place.appendingPathComponent("Login")), other = login.live.base
+    for folder in [login.live.root, other] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
+    try DailyPreferences(apps: [], computer: false, clipboard: false, sites: DailySites(), everyApp: false, excludedApps: []).save(login.live.root)
+    try FirstLaunch.begin(in: other)
+    login.live.access.read = { _ in CapturePermissions(accessibilityTrusted: false, secureInput: false, inputMonitoring: false) }
+    login.openInBackground()
+    try await at.pass(0.3)
+    at.expect(login.live.phase == .recording && FirstLaunch.pending(in: other) && !NSApp.windows.contains(where: \.isVisible) && !NSApp.isActive, "status: it records from the login on, without a window and without the focus")
+    login.live.finish()
+    live.stop()
+    at.expect(AppDelegate.showsWindow("--background", live), "status: without a recording the window says why")
+
+    // One name in each language.
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent(), files = try FileManager.default.contentsOfDirectory(at: source.appendingPathComponent("Desktop"), includingPropertiesForKeys: nil)
+    let texts = try files.filter { $0.pathExtension == "swift" }.map { try String(contentsOf: $0, encoding: .utf8) }
+    let mixed = texts.contains { $0.range(of: #"L\("[^"]*Mac History|Text\("Mac History"#, options: .regularExpression) != nil }
+    let guide = try String(contentsOf: source.appendingPathComponent("../../docs/installed-zh.md"), encoding: .utf8)
+    at.expect(!mixed && !guide.contains("Mac History"), "names: the Chinese interface and instructions say 电脑历史")
+    return at.problems
+}

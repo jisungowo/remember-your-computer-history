@@ -1,0 +1,75 @@
+import AppKit
+import RecorderCapture
+import RecorderStore
+
+/// Every credential here is made up.
+/// Spec: privacy.md 产品选择
+/// Spec: privacy.md 承诺和目标
+@MainActor
+func redactionChecks() throws {
+    let cases: [(String, String)] = [
+        ("export OPENAI=sk-abcdefghijklmnopqrstuvwx done", "export OPENAI=[REDACTED_API_KEY] done"),
+        ("id AKIAABCDEFGHIJKLMNOP.", "id [REDACTED_AWS_ACCESS_KEY]."),
+        ("Authorization: Bearer abcdefghijklmnop1234", "Authorization: Bearer [REDACTED_BEARER_TOKEN]"),
+        ("GITHUB_TOKEN=abcd1234 next", "GITHUB_TOKEN=[REDACTED_SECRET] next"),
+        (#"{"password": "hunter22", "a": 1}"#, #"{"password": "[REDACTED_SECRET]", "a": 1}"#),
+        ("https://x.invalid/?token=abcdef&page=2", "https://x.invalid/?token=[REDACTED_SECRET]&page=2"),
+        ("密码：abc12345 好", "密码：[REDACTED_SECRET] 好"),
+        // Written in Chinese, with quotation marks, or in the middle of a sentence.
+        ("密码：老王家的猫，别告诉别人", "密码：[REDACTED_SECRET]，别告诉别人"),
+        ("12 text 登录密码: 春眠不觉晓, Identifier: a", "12 text 登录密码: [REDACTED_SECRET], Identifier: a"),
+        ("密码：hunter22老王。", "密码：[REDACTED_SECRET]。"),
+        ("口令：“芝麻 开门 吧”。", "口令：“[REDACTED_SECRET]”。"),
+        ("新的密码是hunter22，明天换", "新的密码是[REDACTED_SECRET]，明天换"),
+        ("密碼為「天王蓋地虎」", "密碼為「[REDACTED_SECRET]」"),
+        ("パスワード：さくらさくら", "パスワード：[REDACTED_SECRET]"),
+        ("비밀번호: 무궁화꽃이", "비밀번호: [REDACTED_SECRET]"),
+        ("密钥：abcd1234efgh", "密钥：[REDACTED_SECRET]"),
+        (#"{"密码":"春眠不觉晓"}"#, #"{"密码":"[REDACTED_SECRET]"}"#),
+        (#"{\"password\":\"hunter22\"}"#, #"{\"password\":\"[REDACTED_SECRET]\"}"#),
+        (#"password: "correct horse battery", next"#, #"password: "[REDACTED_SECRET]", next"#),
+        (#""password": "hun\"ter22", "a""#, #""password": "[REDACTED_SECRET]", "a""#),
+        ("password: 123456", "password: [REDACTED_SECRET]"),
+        (#"token="482913004711""#, #"token="[REDACTED_SECRET]""#), ("token=abc.4096", "token=[REDACTED_SECRET]"),
+        ("token=482913004711", "token=[REDACTED_SECRET]"),
+        ("12 text 4111 1111 1111 1111 ok", "12 text [REDACTED_CREDIT_CARD] ok"),
+        ("12 4111111111111111", "12 [REDACTED_CREDIT_CARD]"),
+        ("postgres://me:p4ss@db.invalid/x", "postgres://me:[REDACTED_SECRET]@db.invalid/x"),
+        ("a -----BEGIN RSA PRIVATE\u{20}KEY-----\nMIIabc+/=\n-----END RSA PRIVATE KEY----- b", "a [REDACTED_PRIVATE_KEY] b"),
+        ("3 text -----BEGIN PRIVATE\u{20}KEY-----\n4 text next", "3 text [REDACTED_PRIVATE_KEY]\n4 text next")
+    ]
+    for (text, want) in cases {
+        try check("redacts \(want)", Redaction.clean(text) == want && Redaction.clean(want) == want)
+    }
+    for text in ["let token: String", "token count 4096", "password\nnot a value", "密码：请输入新的密码",
+                 // A setting or a sentence about it.
+                 "token=4096", #"max_token="4096""#, #"{"token":"4096"}"#, "max_token=4096.", "令牌：“4096”。", "token: 128000, next", "密码：不能为空", "密码：8-16位字符", "密码为8-16位", "密码是否正确", "密码是什么时候改的", "密码是 admin 给的", "密码：至少 8 位", "密码：和上次一样",
+                 "密码\n老王家的猫", "密钥：在设置里生成", "令牌：4096", #""password": "", "user": "someone""#, "口令：无", "忘记密码？", "密码：同上",
+"at 1765870000123 ms",
+                 "task-force-alpha-bravo-charlie", "commit 4111111111111112", "risk-assessment-and-planning-notes", "普通的一句话。",
+                 // Codes to sign in and to recover an account are left alone.
+                 "短信验证码：482913", "Your verification code is 482913", "recovery code: 8F2K-99QX-1LM0", "恢复码：8F2K-99QX", "https://x.invalid:8080/a?q=token&id=0508c5c6f7b24a70b0b459bbf388aa93#top", "-----BEGIN CERTIFICATE-----"] {
+        try check("keeps \(text.prefix(24))", Redaction.clean(text) == text)
+    }
+    try check("a credential selected alone is masked, other selections are kept",
+              Redaction.clean("hunter22", in: "password: hunter22 end") == "[REDACTED_SECRET]" &&
+              Redaction.clean("end", in: "password: hunter22 end") == "end" && Redaction.clean("gone", in: "other") == "gone")
+    // Rows are cleaned one by one, so a diff still rebuilds the full tree.
+    let rows = ["1 window A", "2 text password: hunter22", "3 text 4111111111111111"]
+    try check("line by line", Redaction.clean(rows.joined(separator: "\n")) == rows.map(Redaction.clean).joined(separator: "\n"))
+
+    let fixture = Fixture(), sink = Sink()
+    let session = local(sink)
+    try session.start(at: epoch)
+    fixture.text.string = "api_key=abcd-9876-zz"
+    try session.capture(window: fixture.window, target: fixture.text, action: .textInput("Bearer abcdefghijklmnop1234"), at: epoch)
+    try session.capture(window: fixture.window, target: fixture.text, at: epoch)
+    let stored = sink.events.map { String(describing: $0.body) }.joined()
+    try check("captured rows never reach the store with a credential",
+              !stored.contains("9876") && !stored.contains("mnop1234") && stored.contains("[REDACTED_SECRET]") &&
+              stored.contains("[REDACTED_BEARER_TOKEN]"))
+    let long = String(repeating: "12 static text 普通内容 ordinary words token\n", count: 12_000)
+    let began = Date()
+    try check("large text stays unchanged", Redaction.clean(long) == long)
+    print("scanned \(long.utf8.count / 1024) KB in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+}

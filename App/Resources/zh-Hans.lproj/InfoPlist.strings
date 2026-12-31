@@ -1,0 +1,8 @@
+"CFBundleDisplayName" = "Mac History";
+"CFBundleName" = "Mac History";
+"NSDesktopFolderUsageDescription" = "写摘要的 AI 想打开你当时在用的文件，帮助看懂记录。读到的内容会发给它。不允许也照样写摘要。";
+"NSDocumentsFolderUsageDescription" = "写摘要的 AI 想打开你当时在用的文件，帮助看懂记录。读到的内容会发给它。不允许也照样写摘要。";
+"NSDownloadsFolderUsageDescription" = "写摘要的 AI 想打开你当时在用的文件，帮助看懂记录。读到的内容会发给它。不允许也照样写摘要。";
+"NSFileProviderDomainUsageDescription" = "写摘要的 AI 想打开你当时在用的云盘文件，帮助看懂记录。读到的内容会发给它。不允许也照样写摘要。";
+"NSNetworkVolumesUsageDescription" = "写摘要的 AI 想打开你当时在用的文件，帮助看懂记录。读到的内容会发给它。不允许也照样写摘要。";
+"NSRemovableVolumesUsageDescription" = "写摘要的 AI 想打开你当时在用的文件，帮助看懂记录。读到的内容会发给它。不允许也照样写摘要。";

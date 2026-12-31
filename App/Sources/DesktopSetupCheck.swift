@@ -1,0 +1,161 @@
+import AppKit
+import RecorderCapture
+import SwiftUI
+
+/// What somebody meets on the first day: the steps of the setup, the menu and
+/// the settings, in windows that are never shown.
+/// Spec: runtime.md 安装, 权限
+/// Spec: access.md 来查记录的 AI
+/// Spec: privacy.md 承诺和目标
+/// Spec: interface.md 在哪里, 能有什么
+@MainActor
+func checkSetup(in parent: URL) async throws {
+    var failed = false
+    func expect(_ ok: Bool, _ about: String) {
+        print((ok ? "PASS " : "FAIL ") + "setup: " + about)
+        failed = failed || !ok
+    }
+    func pass(_ seconds: Double = 0.4) async throws { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+    let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"), was = UILanguage.current
+    NSApp.accessibilitySetValue(true, forAttribute: spoken)
+    defer { NSApp.accessibilitySetValue(false, forAttribute: spoken); UILanguage.current = was }
+
+    /// Presses a button of our own window, inside this process.
+    func press(_ view: NSView, _ label: String) -> Bool {
+        var queue: [Any] = [view], seen = 0
+        while let next = queue.popLast(), seen < 5000 {
+            seen += 1
+            guard let item = next as? NSObject else { continue }
+            func ask(_ name: String) -> Any? { item.responds(to: Selector(name)) ? item.perform(Selector(name))?.takeUnretainedValue() : nil }
+            if ask("accessibilityLabel") as? String == label, ask("accessibilityRole") as? String == "AXButton", item.responds(to: Selector(("accessibilityPerformPress"))) {
+                _ = item.perform(Selector(("accessibilityPerformPress")))
+                return true
+            }
+            queue += ask("accessibilityChildren") as? [Any] ?? []
+        }
+        return false
+    }
+    func scroller(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first }
+    /// Nothing is below the edge.
+    func fits(_ window: NSWindow) -> Bool {
+        guard let view = window.contentView else { return false }
+        view.layoutSubtreeIfNeeded()
+        guard let area = scroller(view), let document = area.documentView else { return false }
+        return document.frame.height <= area.contentView.bounds.height + 1
+    }
+    func window(_ height: CGFloat = 600) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: height), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    for english in [false, true] {
+        let place = parent.appendingPathComponent(english ? "English" : "Chinese"), home = place.appendingPathComponent("Home"), live = Live(parent: place)
+        for folder in [".codex", ".copilot", ".grok", ".config/opencode", ".kimi-code", ".qwen"] { try FileManager.default.createDirectory(at: home.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        try FileManager.default.createDirectory(at: live.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("{}".utf8).write(to: home.appendingPathComponent(".claude.json"))
+        // One whose files cannot be written.
+        chmod(home.appendingPathComponent(".kimi-code").path, 0o500)
+        defer { chmod(home.appendingPathComponent(".kimi-code").path, 0o700) }
+        let agents = Agents(home: home, executable: "/Example/MacHistory", skill: "skill", shared: home, located: { ["com.todesktop.230313mzl4w4u92", "com.google.antigravity"].contains($0) }, program: { _ in nil }, run: { _, _ in false })
+        live.agents = { agents }
+        live.launch = ({ true }, { _ in true })
+        live.keeper = { .works }
+        var allowed = CapturePermissions(accessibilityTrusted: false, secureInput: false, inputMonitoring: false)
+        live.access = .init(source: .inProcess(bundleIdentifier: "example.none", permissionProvider: { allowed }), read: { _ in allowed }, askForInterface: {}, askForKeys: { true })
+        live.selectDaily()
+        (live.computer, live.clipboardEnabled, live.everyApp, live.selectedApps) = (true, false, false, ["example.none"])
+        live.start()
+        defer { live.finish() }
+        let summaries = Summaries(live: live.root, memory: place.appendingPathComponent("Mac History/Data.noindex/Memory"), choice: (saved: { false }, save: { _ in }))
+        live.summaries = summaries
+        let defaults = DesktopOptions.defaults(for: live.root)
+        defer { for key in DesktopOptions.keys.values { defaults.removeObject(forKey: key) } }
+        defaults.set(english ? "english" : "chinese", forKey: "ui.language")
+        let language = english ? "English" : "Chinese"
+
+        // Step by step, with everything that can be there.
+        try FirstLaunch.begin(in: place.appendingPathComponent("Mac History"))
+        let first = window(), shell = Shell(first, live: live, summaries: summaries)
+        try await pass()
+        expect(fits(first), "the permissions fit the window in \(language)")
+        allowed = CapturePermissions(accessibilityTrusted: true, secureInput: false, inputMonitoring: true)
+        for _ in 0..<20 where !words(first.contentView!).contains(L("权限都开好了", "You’re all set")) { try await pass(0.25) }
+        expect(fits(first) && words(first.contentView!).contains(L("权限都开好了", "You’re all set")), "and say when they are given")
+        guard press(first.contentView!, Words.common.continue) else { print(words(first.contentView!)); expect(false, "there is a way on"); throw PrivateFile.invalid }
+        try await pass()
+        expect(fits(first) && words(first.contentView!).contains("Kimi Code"), "the assistants fit, all of them")
+        guard press(first.contentView!, Words.common.continue) else { expect(false, "there is a way on from the assistants"); throw PrivateFile.invalid }
+        try await pass(1)
+        // One of them cannot be connected here, so the step stays and says so. In few words.
+        let said = words(first.contentView!)
+        expect(!["~/", ".md", ".json", ".toml", "MCP"].contains(where: said.contains), "what was written where is not told")
+        expect(said.contains(L("没设好", "couldn’t be set up")) && fits(first), "what went wrong is, in one line")
+        expect(agents.catalog.contains { $0.agent == .copilot && $0.state == .on } && (try? String(contentsOf: home.appendingPathComponent(".copilot/copilot-instructions.md"), encoding: .utf8))?.contains(Agents.sentences[0]) == true, "the reminder is written all the same")
+        guard press(first.contentView!, Words.common.continue) else { expect(false, "there is a way on from there"); throw PrivateFile.invalid }
+        try await pass()
+        let last = words(first.contentView!)
+        expect(fits(first) && last.contains(L("由哪个 AI 写摘要？", "Which AI should write summaries?")) && last.contains("Cursor"), "the last step fits, and names those that have to be opened again")
+        shell.close()
+        first.close()
+        _ = FirstLaunch.finish(in: place.appendingPathComponent("Mac History"))
+
+        // Who gets it, and no more than that.
+        var draft = WriterDraft(summaries)
+        for option in [WriterDraft.Option(.codex, from: summaries), .init(.assistant(.cursor), from: summaries), .init(service: ModelService(name: "A", url: "https://a.invalid/v1", model: "m"), key: "k")] {
+            draft.set(option, spare: false)
+            expect(draft.enable && draft.notices.count == 1 && draft.notices[0].contains(option.writer.company) && draft.notices[0].contains(option.model), "one sentence says who gets the records: \(option.writer.name)")
+        }
+
+        // The settings of a usual setup are seen at once.
+        let second = window(), regular = Shell(second, live: live, summaries: summaries)
+        for tab in [PrefTab.pages, .recording] {
+            regular.store.prefTab = tab
+            let sheet = window(700)
+            let view = NSHostingView(rootView: PreferencesView(store: regular.store))
+            sheet.contentView = view
+            sheet.setContentSize(view.fittingSize)
+            try await pass()
+            let there = words(view)
+            // A small screen has less room, and scrolls.
+            let small = (NSScreen.main?.visibleFrame.height ?? 800) < 700
+            expect(small || fits(sheet), "the settings fit in \(language): \(tab.label)")
+            if tab == .recording {
+                expect([L("清除最近的记录", "Clear recent records"), L("只记录指定应用", "Only Listed Apps")].allSatisfy(there.contains), "what the menu no longer has is in the settings")
+                // Paused, so that the clipboard of the user is not looked at.
+                live.pause()
+                live.clipboardEnabled = true
+                try await pass()
+                expect(words(view).contains(L("在跳过的应用、网站或隐身窗口里复制也会记录。开启自动摘要后，这些内容也可能发给写摘要的 AI。", "Copies from excluded apps, websites and private windows are recorded too. If you enable automatic summaries, these copies may also be sent to your summary provider.")), "that the clipboard goes by no exclusion is told next to it")
+                live.clipboardEnabled = false
+                live.resume()
+            }
+            sheet.close()
+        }
+
+        // The menu.
+        let menu = DailyMenu(live, show: {})
+        func titles() -> [String] { menu.menuNeedsUpdate(menu.menu); return menu.menu.items.filter { !$0.isSeparatorItem }.map(\.title) }
+        let hide = L("隐藏菜单栏图标", "Hide Menu Bar Icon"), open = L("打开电脑历史", "Open Mac History"), quit = L("退出", "Quit")
+        expect(titles() == [L("暂停", "Pause"), open, hide, quit], "the menu has four things in \(language)")
+        live.pause()
+        expect(titles() == [L("继续记录", "Resume Recording"), open, hide, quit], "and the first goes on while it is paused")
+        live.resume()
+        allowed = CapturePermissions(accessibilityTrusted: false, secureInput: false, inputMonitoring: false)
+        try await pass(1)
+        expect(titles() == [L("开启系统权限…", "Turn On Permissions…"), L("暂停", "Pause"), open, hide, quit], "a missing permission comes first")
+        DailyMenu.hide(live) { false }
+        expect(!defaults.bool(forKey: "desktop.hideMenuIcon"), "the icon stays unless that is agreed to")
+        DailyMenu.hide(live) { true }
+        expect(defaults.bool(forKey: "desktop.hideMenuIcon"), "and goes when it is")
+        regular.store.prefTab = .pages
+        let back = window(700), view = NSHostingView(rootView: PreferencesView(store: regular.store))
+        back.contentView = view
+        try await pass()
+        expect(words(view).contains(L("显示菜单栏图标", "Show menu bar icon")), "the settings bring it back")
+        back.close()
+        regular.close()
+        second.close()
+    }
+    if failed { throw PrivateFile.invalid }
+}

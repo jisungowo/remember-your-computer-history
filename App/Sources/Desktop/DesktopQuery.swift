@@ -1,0 +1,52 @@
+import Foundation
+
+/// The window reads the same source as the recorder and the AI tools. Tests
+/// can bind it to their private home without starting another application.
+enum DesktopQuery {
+    private static let lock = NSLock()
+    private static var binding: Query?
+
+    static func use(_ query: Query) {
+        lock.withLock { binding = query }
+    }
+
+    static func get() -> Query {
+        lock.withLock { binding } ?? .installed
+    }
+
+    static func date(_ text: String) -> Date? { Query.date(text) }
+    static func stamp(_ date: Date) -> String { Limits.text(Limits.micros(date), .current) }
+
+    enum Failure: LocalizedError {
+        case invalid, error(String)
+        var errorDescription: String? {
+            switch self {
+            case .invalid: return L("无法读取查询结果，请刷新后重试。", "Couldn’t read results. Refresh to try again.")
+            case .error("reference_missing_or_changed"): return L("这条记录已更改或删除。", "This record changed or was deleted.")
+            case .error("field_absent"): return L("记录里没有这一项。", "This field is unavailable.")
+            case .error: return L("无法读取记录，请刷新后重试。", "Couldn’t load records. Refresh to try again.")
+            }
+        }
+    }
+
+    static func read<T>(_ work: @escaping (Query) throws -> T) async throws -> T {
+        let query = get()
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let answer = try work(query)
+            try Task.checkCancellation()
+            return answer
+        }
+        do {
+            return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+        } catch let failure as Query.Problem { throw Failure.error(failure.code) }
+    }
+
+    static func stats(_ range: Range<Date>) async throws -> StatPeriod {
+        try await read { query in
+            let now = query.now()
+            guard let span = Statistics.whole(range.lowerBound, range.upperBound, now: now) else { throw Failure.invalid }
+            return StatPeriod(Statistics.figures(query.root, query.statistics, span, now: now))
+        }
+    }
+}

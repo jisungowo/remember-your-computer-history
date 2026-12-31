@@ -1,0 +1,17 @@
+.DS_Store
+.env*
+*.log
+*.sqlite*
+*.jsonl
+*.zip
+*.key
+*.pem
+private/
+archive/
+messages/
+prompts/
+dialogues/
+__pycache__/
+.build/
+.swiftpm/
+AGENTS.local.md

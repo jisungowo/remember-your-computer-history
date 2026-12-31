@@ -1,0 +1,8 @@
+"CFBundleDisplayName" = "Mac History";
+"CFBundleName" = "Mac History";
+"NSDesktopFolderUsageDescription" = "Your chosen summary assistant can read files you used to understand the activity. It will receive their contents. Summaries also work without file access.";
+"NSDocumentsFolderUsageDescription" = "Your chosen summary assistant can read files you used to understand the activity. It will receive their contents. Summaries also work without file access.";
+"NSDownloadsFolderUsageDescription" = "Your chosen summary assistant can read files you used to understand the activity. It will receive their contents. Summaries also work without file access.";
+"NSFileProviderDomainUsageDescription" = "Your chosen summary assistant can read files you used to understand the activity. It will receive their contents. Summaries also work without file access.";
+"NSNetworkVolumesUsageDescription" = "Your chosen summary assistant can read files you used to understand the activity. It will receive their contents. Summaries also work without file access.";
+"NSRemovableVolumesUsageDescription" = "Your chosen summary assistant can read files you used to understand the activity. It will receive their contents. Summaries also work without file access.";
