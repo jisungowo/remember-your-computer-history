@@ -38,7 +38,22 @@ func checkSetup(in parent: URL) async throws {
         print((ok ? "PASS " : "FAIL ") + "setup: " + about)
         failed = failed || !ok
     }
-    func pass(_ seconds: Double = 0.4) async throws { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+    func wait(_ line: Int = #line, until ready: () -> Bool) async throws {
+        let limit = ContinuousClock.now + .seconds(5)
+        while !ready() {
+            guard ContinuousClock.now < limit else {
+                expect(false, "setup transition at line \(line) did not finish")
+                throw PrivateFile.invalid
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+    func see(_ text: String, in view: NSView, line: Int = #line) async throws {
+        try await wait(line) {
+            view.layoutSubtreeIfNeeded()
+            return words(view).contains(text)
+        }
+    }
     let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"), was = UILanguage.current
     NSApp.accessibilitySetValue(true, forAttribute: spoken)
     defer { NSApp.accessibilitySetValue(false, forAttribute: spoken); UILanguage.current = was }
@@ -86,23 +101,24 @@ func checkSetup(in parent: URL) async throws {
         // Step by step, with everything that can be there.
         try FirstLaunch.begin(in: place.appendingPathComponent("Mac History"))
         let first = window(), shell = Shell(first, live: live, summaries: summaries)
-        try await pass()
+        try await see(L("请开启两项系统权限", "Two permissions to turn on"), in:first.contentView!)
         expect(fits(first), "the permissions fit the window in \(language)")
         allowed = CapturePermissions(accessibilityTrusted: true, secureInput: false, inputMonitoring: true)
-        for _ in 0..<20 where !words(first.contentView!).contains(L("权限都开好了", "You’re all set")) { try await pass(0.25) }
+        try await see(L("权限都开好了", "You’re all set"), in:first.contentView!)
         expect(fits(first) && words(first.contentView!).contains(L("权限都开好了", "You’re all set")), "and say when they are given")
         guard press(first.contentView!, Words.common.continue) else { print(words(first.contentView!)); expect(false, "there is a way on"); throw PrivateFile.invalid }
-        try await pass()
-        expect(fits(first) && words(first.contentView!).contains("Kimi Code"), "the assistants fit, all of them")
+        try await see("Kimi Code", in:first.contentView!)
+        expect(fits(first), "the assistants fit, all of them")
         guard press(first.contentView!, Words.common.continue) else { expect(false, "there is a way on from the assistants"); throw PrivateFile.invalid }
-        try await pass(1)
+        try await see(L("没设好", "couldn’t be set up"), in:first.contentView!)
         // One of them cannot be connected here, so the step stays and says so. In few words.
         let said = words(first.contentView!)
         expect(!["~/", ".md", ".json", ".toml", "MCP"].contains(where: said.contains), "what was written where is not told")
         expect(said.contains(L("没设好", "couldn’t be set up")) && fits(first), "what went wrong is, in one line")
         expect(agents.catalog.contains { $0.agent == .copilot && $0.state == .on } && (try? String(contentsOf: home.appendingPathComponent(".copilot/copilot-instructions.md"), encoding: .utf8))?.contains(Agents.sentences[0]) == true, "the reminder is written all the same")
         guard press(first.contentView!, Words.common.continue) else { expect(false, "there is a way on from there"); throw PrivateFile.invalid }
-        try await pass()
+        try await see(L("由哪个 AI 写摘要？", "Which AI should write summaries?"), in:first.contentView!)
+        try await see("Cursor", in:first.contentView!)
         let last = words(first.contentView!)
         expect(fits(first) && last.contains(L("由哪个 AI 写摘要？", "Which AI should write summaries?")) && last.contains("Cursor"), "the last step fits, and names those that have to be opened again")
         expect(!setup.usedMain, "setup discovers the installed assistant files off the main thread")
@@ -148,7 +164,7 @@ func checkSetup(in parent: URL) async throws {
                         view.layoutSubtreeIfNeeded()
                         let text = words(view)
                         if text.contains(button) && text.contains(title) == expanded { return true }
-                        try await pass(0.02)
+                        try await Task.sleep(for:.milliseconds(20))
                     }
                     return false
                 }
@@ -160,8 +176,9 @@ func checkSetup(in parent: URL) async throws {
                 }
                 let before = probes.listings
                 NotificationQueue.default.enqueue(Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp), postingStyle: .now)
-                for _ in 0..<100 where probes.listings == before { try await pass(0.02) }
-                try await pass(0.16)
+                try await wait { probes.listings > before }
+                // Watch for a second listing triggered by the same notification.
+                try await Task.sleep(for:.milliseconds(160))
                 let stillOpen = try await showsOthers(true)
                 expect(before == 1 && probes.listings == before + 1 && stillOpen && probes.onlyBackground && probes.asked == 0,
                        "a single background listing on activation leaves the other assistants open in \(language) (\(before) to \(probes.listings))")
@@ -170,7 +187,12 @@ func checkSetup(in parent: URL) async throws {
                 expect(pressed && closed, "the other assistants open and close on successive presses in \(language)")
                 continue
             }
-            try await pass()
+            if tab == .recording {
+                try await wait { probes.asked > 0 }
+                try await see(L("清除最近的记录", "Clear recent records"), in:view)
+            } else {
+                try await see(Words.prefs.language, in:view)
+            }
             let there = words(view)
             expect(!probes.usedMain && probes.asked == (tab == .recording ? 1 : 0), "only recording checks background startup, once: \(tab.label)")
             // A small screen has less room, and scrolls.
@@ -190,8 +212,9 @@ func checkSetup(in parent: URL) async throws {
         expect(titles() == [L("继续记录", "Resume Recording"), open, hide, quit], "and the first goes on while it is paused")
         live.resume()
         allowed = CapturePermissions(accessibilityTrusted: false, secureInput: false, inputMonitoring: false)
-        try await pass(1)
-        expect(titles() == [L("开启系统权限…", "Turn On Permissions…"), L("暂停", "Pause"), open, hide, quit], "a missing permission comes first")
+        let permissionTitle = L("开启系统权限…", "Turn On Permissions…")
+        try await wait { titles().first == permissionTitle }
+        expect(titles() == [permissionTitle, L("暂停", "Pause"), open, hide, quit], "a missing permission comes first")
         DailyMenu.hide(live) { false }
         expect(!defaults.bool(forKey: "desktop.hideMenuIcon"), "the icon stays unless that is agreed to")
         DailyMenu.hide(live) { true }
@@ -199,7 +222,7 @@ func checkSetup(in parent: URL) async throws {
         regular.store.prefTab = .pages
         let back = window(700), view = NSHostingView(rootView: PreferencesView(store: regular.store))
         back.contentView = view
-        try await pass()
+        try await see(L("显示菜单栏图标", "Show menu bar icon"), in:view)
         expect(words(view).contains(L("显示菜单栏图标", "Show menu bar icon")), "the settings bring it back")
         back.close()
         regular.close()
