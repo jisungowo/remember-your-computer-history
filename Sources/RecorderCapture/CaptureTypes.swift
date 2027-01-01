@@ -262,7 +262,7 @@ public enum CaptureError: Error {
 
 /// Explicit action callbacks from the host. No system observation is needed.
 public enum CaptureAction {
-    public enum Button: String { case left, right, middle }
+    public enum Button: String, Sendable { case left, right, middle }
     public enum Modifier: String { case command, option, control, shift, function }
     public enum Shortcut: String { case returnKey = "return", escape, tab }
 

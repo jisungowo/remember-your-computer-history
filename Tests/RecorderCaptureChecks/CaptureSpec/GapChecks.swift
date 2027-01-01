@@ -331,6 +331,7 @@ func unreadChecks(_ app: FixtureApplication) throws {
 /// The first window lookup is already in progress when capture pauses.
 /// Hold it past the closing deadline and wait for the old reader to retire
 /// before counting later window lookups, hit tests and paste callbacks.
+/// Spec: capture.md 排除
 @MainActor
 private func retiredPressChecks() throws {
     final class Lifetime: Sendable {

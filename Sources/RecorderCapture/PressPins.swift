@@ -276,9 +276,9 @@ final class PressPins: @unchecked Sendable {
     var windowsAt: (CGPoint) -> [(pid: pid_t, layer: Int, number: Int64)] = PressPins.windows
     /// Whether secure input is on. Then nothing about keys is read.
     private let secure: () -> Bool
-    private let ready: @MainActor () -> Void
-    private let report: @MainActor (PinCheck) -> Void
-    private let pasting: @MainActor () -> Void
+    private let ready: @MainActor @Sendable () -> Void
+    private let report: @MainActor @Sendable (PinCheck) -> Void
+    private let pasting: @MainActor @Sendable () -> Void
     private let lock = NSLock()
     private var entries: [UInt64: Entry] = [:]
     private var order: [UInt64] = []
@@ -290,6 +290,7 @@ final class PressPins: @unchecked Sendable {
     private var watched = Set<pid_t>()
     // Every observed application by process, for a press seen in the session.
     private var observed: [pid_t: AppInfo] = [:]
+    private var observedWhileActive: [pid_t: AppInfo]? { lock.withLock { stopped ? nil : observed } }
     // Candidate lists of input methods. Other processes announce them again.
     private var candidateLists = Set<String>()
     // Confined to the reading queue.
@@ -318,8 +319,8 @@ final class PressPins: @unchecked Sendable {
 
     private let known: KnownPages
 
-    init(policy: Policy, inline: Bool = false, known: KnownPages = KnownPages(), ready: @escaping @MainActor () -> Void,
-         report: @escaping @MainActor (PinCheck) -> Void, pasting: @escaping @MainActor () -> Void = {}, secure: (() -> Bool)? = nil) {
+    init(policy: Policy, inline: Bool = false, known: KnownPages = KnownPages(), ready: @escaping @MainActor @Sendable () -> Void,
+         report: @escaping @MainActor @Sendable (PinCheck) -> Void, pasting: @escaping @MainActor @Sendable () -> Void = {}, secure: (() -> Bool)? = nil) {
         self.pasting = pasting
         self.policy = policy
         self.known = known
@@ -441,11 +442,11 @@ final class PressPins: @unchecked Sendable {
     }
 
     /// In the order in which it arrived.
-    private func queue(_ step: @escaping () -> Void) {
+    private func queue(_ step: @escaping @Sendable () -> Void) {
         if let work, let gate { gate.async { work.async(execute: step) } } else { step() }
     }
 
-    private func onMain(_ body: @escaping @MainActor () -> Void) {
+    private func onMain(_ body: @escaping @MainActor @Sendable () -> Void) {
         if work == nil {
             if active { MainActor.assumeIsolated(body) }
         } else {
@@ -489,7 +490,7 @@ final class PressPins: @unchecked Sendable {
             scrolls[port]?.run.add(wheel)
             scrolls[port]?.generation = current
         }
-        let end = { [weak self] in
+        let end: @Sendable () -> Void = { [weak self] in
             guard let self, self.scrolls[port]?.generation == current else { return }
             self.closeScroll(port)
         }
@@ -501,7 +502,8 @@ final class PressPins: @unchecked Sendable {
     /// control there has to name its window. The focused window never stands
     /// in for it. Nil leaves the scroll out.
     private func scrolled(_ wheel: Wheel, app named: AppInfo?) -> PressPin? {
-        let target = pid_t(truncatingIfNeeded: wheel.facts.target), apps = lock.withLock { observed }
+        guard let apps = observedWhileActive else { return nil }
+        let target = pid_t(truncatingIfNeeded: wheel.facts.target)
         // The pointer may supply a missing target but cannot override an
         // explicit one. Leave a known excluded process (including this app)
         // out before listing windows or asking the main thread for an AX hit.
@@ -532,14 +534,28 @@ final class PressPins: @unchecked Sendable {
                             pointerWindow: 0, facts: run.facts))
     }
 
+    /// Retain only the native identifier, never an AppKit object or a
+    /// mutable answer. The producer finishes with the reference before
+    /// handing it to the serial reading queue, which verifies it again.
+    private struct ElementRef: @unchecked Sendable {
+        let value: AXUIElement
+    }
+
     /// Where a key went, and whether keys may be recorded there.
-    private struct Standing {
-        let focus: AXUIElement?, open: Bool
+    private struct Standing: Sendable {
+        private let reference: ElementRef?
+        let open: Bool
+        var focus: AXUIElement? { reference?.value }
+
+        init(focus: AXUIElement?, open: Bool) {
+            reference = focus.map(ElementRef.init)
+            self.open = open
+        }
     }
 
     private func receive(_ key: Key, app: AppInfo) {
         guard active else { return }
-        let step = { [self] (standing: Standing) in
+        let step: @Sendable (Standing) -> Void = { [self] standing in
             guard active else { return }
             if let name = key.command { command(name, key, app: app, at: standing) } else { type(key, app: app, at: standing) }
         }
@@ -642,7 +658,7 @@ final class PressPins: @unchecked Sendable {
         let full = run.buffer.append(text)
         runs[app.pid] = run
         if full { closeRun(app.pid); return }
-        let end = { [weak self] in
+        let end: @Sendable () -> Void = { [weak self] in
             guard let self, self.runs[app.pid]?.generation == current else { return }
             self.closeRun(app.pid)
         }
@@ -723,10 +739,13 @@ final class PressPins: @unchecked Sendable {
     @MainActor
     func selected(_ element: AXUIElement, app: AppInfo) {
         guard active else { return }
+        let reference = ElementRef(value: element)
         let step: @Sendable () -> Void = { [self] in
+            let element = reference.value
             guard active, lists.count < 16, !lists.contains(where: { $0.element == element }) else { return }
             lists.append((element, app.pid))
             let end: @Sendable () -> Void = { [weak self] in
+                let element = reference.value
                 guard let self else { return }
                 self.lists.removeAll { $0.element == element }
                 self.selection(element, app: app)
@@ -759,7 +778,9 @@ final class PressPins: @unchecked Sendable {
     @MainActor
     func selectedText(_ element: AXUIElement, app: AppInfo) {
         guard policy.configuration.recordContent, active else { return }
+        let reference = ElementRef(value: element)
         let step: @Sendable () -> Void = { [self] in
+            let element = reference.value
             guard active else { return }
             generation &+= 1
             let current = generation
@@ -767,6 +788,7 @@ final class PressPins: @unchecked Sendable {
             else if texts.count < 16 { texts.append((element, current)) }
             else { return }
             let end: @Sendable () -> Void = { [weak self] in
+                let element = reference.value
                 guard let self, let index = self.texts.firstIndex(where: { $0.element == element }),
                       self.texts[index].generation == current else { return }
                 self.texts.remove(at: index)
@@ -801,9 +823,11 @@ final class PressPins: @unchecked Sendable {
     func window(_ element: AXUIElement?, app: AppInfo) {
         let time = Moment.now, stamp = DispatchTime.now().uptimeNanoseconds
         let delays: [TimeInterval] = element == nil ? [0, 0.3, 0.8, 1.6] : [0]
+        let reference = element.map(ElementRef.init)
         for (index, delay) in delays.enumerated() {
             let step: @Sendable () -> Void = { [weak self] in
                 guard let self, self.active, index == 0 || self.unopened[app.pid] == stamp else { return }
+                let element = reference?.value
                 self.unopened[app.pid] = element == nil ? stamp : nil
                 // The next wheel can go to this one.
                 if index == 0 { self.closeScrolls() }
@@ -824,12 +848,13 @@ final class PressPins: @unchecked Sendable {
     func candidate(_ list: AXUIElement, of method: AppInfo, into front: AppInfo) {
         guard policy.configuration.recordKeyboardText,
               active else { return }
+        let reference = ElementRef(value: list)
         let step: @Sendable () -> Void = { [self] in
             guard active else { return }
             var items: [Element] = []
             // Each word belongs to what has the focus while it is shown.
             let before = admits(front), focus = focus(front)
-            let pin = resolve(method, at: .control(list), items: &items)
+            let pin = resolve(method, at: .control(reference.value), items: &items)
             if policy.configuration.settlesBursts, let id = pin?.fields["identifier"] { candidateLists.insert(id) }
             let opening = words[method.pid] == nil, allowed = before && admits(front) && self.focus(front) == focus
             if words[method.pid].map({ $0.front != front || $0.focus != focus }) ?? true || !allowed {
@@ -956,9 +981,11 @@ final class PressPins: @unchecked Sendable {
     /// is no substitute. Of an application outside the scope only its process
     /// is learned.
     private func receiver(of sample: Sample) -> Receiver {
-        let apps = lock.withLock { observed }, windows = windowsAt(sample.point)
+        guard let apps = observedWhileActive else { return .elsewhere }
+        let windows = windowsAt(sample.point)
         guard active else { return .elsewhere }
         guard let owner = owner(at: sample.point, windows) ?? owner(at: sample.point, windows) else {
+            guard active else { return .elsewhere }
             // One without an application behind it, as of the window server, is no rule's concern.
             return policy.titles.exclusions.isEmpty && windows.allSatisfy { apps[$0.pid] != nil || NSRunningApplication(processIdentifier: $0.pid) == nil } ? .unknown : .elsewhere
         }
@@ -1546,13 +1573,12 @@ extension PressPins.Key {
 
 /// What a press at this point would be recorded as. For the diagnostic
 /// that reports roles and counts only.
+@MainActor
 package func pressCheck(pid: pid_t, bundle: String, point: CGPoint, configuration: CaptureConfiguration) -> (element: AXUIElement, role: String, named: Bool)? {
-    MainActor.assumeIsolated {
-        let app = AppInfo(bundle: bundle, name: bundle, pid: pid, in: configuration)
-        let pins = PressPins(policy: .init(configuration: configuration, titles: TitlePolicy(exclusions: [], browsersOnly: true)),
-                             ready: {}, report: { _ in })
-        return pins.look(at: point, in: app).map { pin in
-            (pin.element, pin.fields["role"] ?? "-", ["title", "description", "value"].contains { nonemptyTitle(pin.fields[$0]) != nil })
-        }
+    let app = AppInfo(bundle: bundle, name: bundle, pid: pid, in: configuration)
+    let pins = PressPins(policy: .init(configuration: configuration, titles: TitlePolicy(exclusions: [], browsersOnly: true)),
+                         ready: {}, report: { _ in })
+    return pins.look(at: point, in: app).map { pin in
+        (pin.element, pin.fields["role"] ?? "-", ["title", "description", "value"].contains { nonemptyTitle(pin.fields[$0]) != nil })
     }
 }
