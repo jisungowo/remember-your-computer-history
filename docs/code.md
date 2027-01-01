@@ -41,6 +41,7 @@
 - `DesktopQuery.swift` 把查询交给后台任务，页面切换时取消过期读取。`RecordsIndex.swift` 负责应用与动作筛选、剪贴板和原始记录的分组。`RecordsSearch.swift` 在编辑关键词时短暂等待，主动翻页直接取下一批。首次全文搜索仍需读取范围内的文件。
 - `SummarySource.swift` 在刷新时核对各文件的身份和修改情况，只重新解析需要更新的文件头。`NoteIndex.swift` 按标识和时间查找，`SummaryReader.swift` 让正文和目录共用同一次解析。搜索命中和建议只沿用仍有效的来源。`Topics.swift` 从标题和小标题提取重复词组，保留原摘要和段落入口。
 - `HistoryDay.swift` 给时间条、列表和跳转提供共同的日期基准。`PageScroll.swift` 在内容更新时按可见行和行内偏移对齐。多日列表按需排版，跳转后要核对实际位置，手动滚动或后来的跳转优先。
+- 从单日时间列表点进正文时，`SummaryDay` 只保留已显示的这一天。底下的行不能拦截点击、朗读或参与正文定位。从搜索结果直接进入正文时，跳过日列表。使用 `./check.sh refresh` 同时检查返回位置、换日和后台新增内容。
 - `StatsData.swift` 从同一份时段结果计算各列和应用高亮，先用微秒合计，最后再取整。`Figures.swift` 每次查询只列一次统计目录，分别处理主动删除、文件损坏和未记录。目录不可读时不能假定从未保存过统计。
 
 ### 后台变动怎样到达窗口
@@ -104,6 +105,8 @@
   - 明确发往自身等范围外进程的滚动，在检查窗口和控件前就能排除。系统没有给出目标时仍要核对指针下的窗口。
   - 改这里要量被问的应用，不能只看自己占多少 CPU。`LightChecks.swift` 守着打字时不去问窗口的其他部分。
 - 要先确认的操作，应用在 `App/Sources/Management.swift` 里记着告知过什么。**告知以后，请求涉及的状态有任何变化，确认就作废，重新告知。** 不去判断变化要不要紧：按情况放行的写法，每加一条就冒出一个新反例。变化包括暂停、设置、记录，以及 AI 的设置文件这些应用外面的东西；参数照 `Assistant.swift` 里工具声明的格式核对，两边只写一份。
+- `CaptureTimer.swift` 让延迟采样跟着发起任务结束。`AXSubscription.swift` 在回调到达时按登记号找接收者。暂停、换窗或重启可能发生在等待系统答复的过程中，旧回调返回时要重新核对归属，尤其不能把旧任务的重试时间写回新窗口。
+- `Live.records` 和采集配置都排除应用自身。剪贴板有独立开关，前台应用被排除也不会改变这项设置。`MVPDaily.swift` 读取当时的剪贴板，`Clipboard.Preparation` 在后台给大段普通文本打码并编码，一次只处理一份。写入前后顺序由日常记录器控制。暂停、停止、收到下一次变化或删除时可能需要等上一份处理完成。删除预览和确认还要检查范围内有没有等待重试的写入。
 - `Control.swift` 把应用状态与需要查看助手文件的工作分开。`Management.swift` 的助手配置写入和设置页共用串行队列，排队后再次核对调用方及要写入的配置。读取状态无需等待这条写队列。
 - MCP 服务和应用通过只有本人能访问的 `control.sock` 交换状态和控制指令。普通记录查询不走这里。个人提示词由 `Management.swift` 单独处理，确认请求与文件版本后才经这个连接返回。每次确认只用一次，`Control.swift` 不把选择条件、确认编号或回答写入状态记录。
 - 给 AI 的说明只有一份全文，在 `App/Agent/Everywhere.md`：装成技能，也由 `mac_history_guide` 给出。MCP 开头那段短说明在 `Assistant.swift`，要在 2000 字节以内，有的客户端会截断。
@@ -123,7 +126,7 @@
 
 以上是现有检查的子集。`ui` 和 `refresh` 都包含在 `desktop` 里，`audit` 包含在 `capture` 里。改升级和安装时可以运行 `./check.sh daily-update install package`。组名见 `./check.sh --help`。指定分组只报告这些组的结果。发版前仍跑一次不带参数的完整检查，再用 `App/release.sh` 生成并检验双架构安装包。
 
-常规 Swift 构建和 `./check.sh` 保留全部测试入口。`App/build.sh` 和 `App/release.sh` 编译应用时设置 `MAC_HISTORY_DISTRIBUTION=1`，SwiftPM 会跳过 `DevelopmentChecks` 目录及对应命令，手动发往模型的开发测试也不随包分发。安装前的自检、包内验收和现场诊断仍能运行。`App/release.sh --from` 使用已有程序，适合测试打包流程。
+常规 Swift 构建和 `./check.sh` 保留全部测试入口。`App/build.sh` 和 `App/release.sh` 编译应用时设置 `MAC_HISTORY_DISTRIBUTION=1`，SwiftPM 会跳过 `DevelopmentChecks` 目录及对应命令，手动发往模型的开发测试也不随包分发。安装前的自检、包内验收和现场诊断仍能运行。`/bin/bash App/release.sh --from` 使用已有程序，适合测试打包流程。
 
 | 检查 | 位置 |
 |---|---|
