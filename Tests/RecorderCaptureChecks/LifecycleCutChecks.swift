@@ -43,8 +43,9 @@ func lifecycleCuts(_ app: FixtureApplication, path: String) throws {
         func drain(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
         var failures = [String](), archives = [[[Record]]]()
         var control = [String]()
-        var firstReview: Int?
-        @MainActor func run(_ mode: String, _ index: Int) throws {
+        let reviews = ["InFlightOnly", "LaterReviewOnly", "FinalReviewOnly"]
+        var boundaries = [Int]()
+        @MainActor func run(_ mode: String, _ index: Int, followup: Bool = false) throws {
             item.text.string = "InitialEditor"
             item.text.setSelectedRange(NSRange(location: 0, length: 0))
             page.stringValue = "InitialPage"
@@ -56,8 +57,8 @@ func lifecycleCuts(_ app: FixtureApplication, path: String) throws {
             var extraReads = 0, later = false, validState = true
             var postControl = false, requests = 0, received = 0
             let marker = "GeneratedOnlyAfterControl"
-            let old = "InFlightOnly", final = "LaterReviewOnly"
-            var committedEarly = false
+            let old = reviews[0]
+            var committed = 0
             let fresh = "FreshAfterBoundary"
             let rows = try storedEvents { store in
                 let sink = CutStore(store)
@@ -107,13 +108,13 @@ func lifecycleCuts(_ app: FixtureApplication, path: String) throws {
                     try session.captureOwnAX(window: window)
                 }
                 if path == "click" {
-                    // A click can write two independent observations. The
-                    // first may already be durable when the second is cut.
+                    // The early snapshot and each review are independent
+                    // writes. Change the page only after the previous write.
                     sink.callback = { label in
-                        guard armed, !cut, !committedEarly, label == "exit-local.interface_snapshot" else { return }
-                        committedEarly = true
-                        if mode == "control" { firstReview = names.count }
-                        page.stringValue = final
+                        guard armed, !cut, label == "exit-local.interface_snapshot" else { return }
+                        if mode == "control" { boundaries.append(names.count) }
+                        committed += 1
+                        if committed < reviews.count { page.stringValue = reviews[committed] }
                     }
                 }
                 switch path {
@@ -144,7 +145,7 @@ func lifecycleCuts(_ app: FixtureApplication, path: String) throws {
                         armed = true
                         // Allow the full late review even if an earlier
                         // read was cut. No stale timer may read after it.
-                        drain(path == "click" ? 2.2 : 0.22)
+                        drain(path == "click" ? (followup ? 4.4 : 2.2) : 0.22)
                     }
                 case "editor":
                     try session.watchOwnAXChanges(window: window)
@@ -203,10 +204,10 @@ func lifecycleCuts(_ app: FixtureApplication, path: String) throws {
                     throw Failed(label: "control \(path) did not reach real write \(names.count) \(kinds)")
                 }
                 if path == "click" {
-                    guard let firstReview, firstReview < names.count, body.contains(final) else {
-                        throw Failed(label:"click control must cover both committed snapshots")
+                    guard boundaries.count == reviews.count, reviews.allSatisfy(body.contains) else {
+                        throw Failed(label:"click control missed an early, late or final snapshot: \(boundaries)")
                     }
-                    print("TRACE click first review ends at \(firstReview)")
+                    print("TRACE click review boundaries \(boundaries)")
                 }
                 print("TRACE \(path) callouts=\(names.count)")
                 return
@@ -214,13 +215,18 @@ func lifecycleCuts(_ app: FixtureApplication, path: String) throws {
             let leak = body.contains("ForbiddenOnly")
             let written = body.contains(marker)
             let stale: Bool
-            if committedEarly {
-                let earlier = try events.filter {
-                    String(decoding:try JSONSerialization.data(withJSONObject:$0), as:UTF8.self).contains(old)
+            if path == "click" {
+                // Only observations already committed before the cut
+                // can appear, once each, in the original order.
+                let seen = try events.flatMap { event -> [String] in
+                    let text = String(decoding: try JSONSerialization.data(withJSONObject:event), as:UTF8.self)
+                    let values = reviews.filter(text.contains)
+                    guard !values.isEmpty else { return [] }
+                    return event["kind"] as? String == "local.interface_snapshot" ? values : ["unexpected"]
                 }
-                stale = earlier.count != 1 || earlier.first?["kind"] as? String != "local.interface_snapshot" || body.contains(final)
+                stale = seen != Array(reviews.prefix(committed))
             } else {
-                stale = path != "sink" && (body.contains(old) || body.contains(final))
+                stale = path != "sink" && body.contains(old)
             }
             let normal = mode == "normal"
             let ok = cut && !error && validState && extraReads == 0 && !leak && !afterEnd &&
@@ -232,19 +238,27 @@ func lifecycleCuts(_ app: FixtureApplication, path: String) throws {
             if !normal { archives.append(rows.map(\.events)) }
         }
         defer { app.fixtureHit = nil; app.fixtureAXActive = false }
-        try run("control", 0)
+        try run("control", 0, followup: path == "click")
         let content = control.firstIndex { $0.contains("AXHelp") || (path == "editor" && $0.contains("/AXValue/")) }
         if let content {
             try run("normal", path == "editor" ? content : content + 1)
         }
-        if let firstReview {
-            guard let later = control.indices.first(where: { $0 >= firstReview && control[$0].contains("AXHelp") }) else {
-                throw Failed(label:"missing content read in the second review")
+        // Exercise both full paths, then cut the repeated final review
+        // at its content read without repeating the whole matrix.
+        let exhaustive = path == "click" ? boundaries[1] : control.count
+        let modes = ["pause", "stop", "resume", "restart"]
+        for (offset, boundary) in boundaries.dropLast().enumerated() {
+            guard let later = control.indices.first(where: { $0 >= boundary && control[$0].contains("AXHelp") }) else {
+                throw Failed(label:"missing content read after click review")
             }
-            try run("normal", later + 1)
+            let last = offset == 1
+            try run("normal", later + 1, followup:last)
+            if last {
+                for mode in modes { try run(mode, later + 1, followup:true) }
+            }
         }
-        for mode in ["pause","stop","resume","restart"] {
-            for i in 1...control.count where mode == "pause" || mode == "stop" || i == control.count || path == "action" {
+        for mode in modes {
+            for i in 1...exhaustive where mode == "pause" || mode == "stop" || i == exhaustive || path == "action" {
                 try run(mode, i)
             }
         }
