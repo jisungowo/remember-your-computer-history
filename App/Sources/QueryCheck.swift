@@ -30,6 +30,7 @@ private let queries: [(String, @MainActor (Store) throws -> [String])] = [
     ("only consecutive clipboard changes can put an earlier value back, even in a filtered list", neighbors),
     ("a time is told by its long summaries first", overview),
     ("a long summary uses one revision for its text, dates and headings", summaryRevision),
+    ("a damaged body cannot suppress a readable suggestion", damagedSuggestion),
     ("record search preserves the page and exposes verified session metadata only in the inspector", desktopSearch),
     ("search groups span pages, keeping record identities, source and day", searchGroups),
     ("the desktop retains folded suggestions, reloading only changed summaries", desktopNotes),
@@ -994,6 +995,29 @@ private func overview(_ store: Store) throws -> [String] {
 /// Spec: processing.md 摘要
 /// Spec: access.md 给 AI 的说明
 @MainActor
+private func damagedSuggestion(_ store: Store) throws -> [String] {
+    let folder = store.query.summaries
+    try FileManager.default.createDirectory(at:folder, withIntermediateDirectories:true)
+    let start = Query.date("2026-01-01T00:00:00Z")!
+    let name = SummaryFile.name(.short,start)
+    let other = folder.appendingPathComponent(SummaryFile.name(.short,start.addingTimeInterval(3600)))
+    let head = "---\ntitle: Short\ndescription: Summary\napplications: []\nsuggestion:\n  type: skill\n  name: Example\n  description: Repeat\n---\n"
+    try PrivateFile.create(Data((head + "Body").utf8), at:folder.appendingPathComponent(name))
+    try PrivateFile.create(Data(head.utf8) + Data([0xff]), at:other)
+    let limited = store.rows("summaries", ["suggestions":true,"before":"2026-01-01T00:30:00Z"])
+    let all = store.rows("summaries", ["suggestions":true])
+    let one = store.ask("summary", ["ref":name])["untrusted"] as? Row
+    guard limited.compactMap({ $0["ref"] as? String }) == [name],
+          all.compactMap({ $0["ref"] as? String }) == [name],
+          (one?["suggestion"] as? Row)?["name"] as? String == "Example" else {
+        return ["inconsistent suggestions across time ranges"]
+    }
+    return []
+}
+
+/// Spec: processing.md 摘要
+/// Spec: access.md 给 AI 的说明
+@MainActor
 private func summaryRevision(_ store: Store) throws -> [String] {
     let folder = store.query.summaries
     try FileManager.default.createDirectory(at:folder, withIntermediateDirectories:true)
@@ -1008,7 +1032,7 @@ private func summaryRevision(_ store: Store) throws -> [String] {
           let revision = SummaryFile.Revision(file),
           SummaryFile.head(head)?.title == "First", SummaryFile.header(file) == head + "\n",
           first.body == "Body", first.end == start.addingTimeInterval(21600),
-          SummaryFile(file)?.end == first.end else { return ["bad initial heading"] }
+          let snapshot = SummaryFile(file), snapshot.end == first.end else { return ["bad initial heading"] }
     let date = try file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate!
     let after = before.replacingOccurrences(of:"06:",with:"05:").replacingOccurrences(of:"First",with:"Again").replacingOccurrences(of:"Body",with:"Next")
     let handle = try FileHandle(forWritingTo:file)
@@ -1017,7 +1041,7 @@ private func summaryRevision(_ store: Store) throws -> [String] {
     try FileManager.default.setAttributes([.modificationDate:date], ofItemAtPath:file.path)
     guard let new = SummaryFile.Revision(file), revision.inode == new.inode, revision.size == new.size,
           SummaryFile.preview(file, revision:revision)?.readable == false,
-          first.body.isEmpty, SummaryFile(file)?.end == start.addingTimeInterval(18000),
+          first.body.isEmpty, snapshot.text == nil, SummaryFile(file)?.end == start.addingTimeInterval(18000),
           let change = try Notes.changes(in:folder, from:index), let note = change.all.first,
           note.end == start.addingTimeInterval(18000), note.title == "Again", note.body == "Next" else {
         return ["a same-length edit retained stale dates or text"]

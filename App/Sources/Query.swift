@@ -626,7 +626,7 @@ struct Query {
         // Only look for embedded duplicates elsewhere when this range has one.
         let cards = readable.isEmpty ? [:] : SummaryFile.suggestions(all, now: now()) { file in
             if legacy.isEmpty || (file.start < span.upperBound && file.end > span.lowerBound) { return legacy[file.id] }
-            return SummaryFile.header(file.url).flatMap(SummaryFile.embedded)
+            return file.embeddedSuggestion
         }
         let files = readable.filter { item in
             if suggestionsOnly && cards[item.file.id] == nil { return false }

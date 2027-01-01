@@ -700,7 +700,7 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
         let level = index % 24 == 0 ? SummaryLevel.long : .short, start = Date(timeIntervalSince1970: 1_767_225_600 + Double(index) * 900)
         return SummaryFile(URL(fileURLWithPath: "/x/" + SummaryFile.name(level, level.start(start))))!
     }.map { file in var file = file; file.head = .init(title: "A", detail: "B", apps: []); return file }
-    let yearNotes = year.reversed().map { Note(file: $0, mark: nil, readable: true) }
+    let yearNotes = year.reversed().map { Note(file: $0, readable: true) }
     let began = Date()
     let index = NoteIndex(newestFirst: yearNotes)
     let shown = Notes.timeline(index.overlapping(year[0].start ..< year[year.count - 1].end))

@@ -50,6 +50,9 @@ struct SummaryFile: Identifiable, Equatable {
     let parts: Set<Date>?
     var head: Head?
     let id: String
+    /// Present when the header determined the window or the displayed
+    /// title. Never join that metadata to a different version of the body.
+    let revision: Revision?
     /// Replacing a file can leave its size and modification time intact.
     /// The window and the reader use the same identity, even across edits
     /// in place. Keep no content or paths in the window cache.
@@ -76,7 +79,10 @@ struct SummaryFile: Identifiable, Equatable {
 
     /// The check and the read refer to the same open file. A link at
     /// this path can never redirect a header or body read.
-    var text: String? { Self.read(url, headerOnly:false) }
+    var text: String? {
+        guard level != .long || revision != nil else { return nil }
+        return Self.read(url, headerOnly:false, matching:revision)
+    }
     static func header(_ url: URL) -> String? { read(url, headerOnly:true) }
 
     private static func read(_ url: URL, headerOnly: Bool, matching revision: Revision? = nil) -> String? {
@@ -117,8 +123,10 @@ struct SummaryFile: Identifiable, Equatable {
         return (level, start)
     }
 
-    private init(_ url: URL, _ identity: (level:SummaryLevel, start:Date), _ window: Window?, head: Head? = nil) {
+    private init(_ url: URL, _ identity: (level:SummaryLevel, start:Date),
+                 revision: Revision?, window: Window?, head: Head? = nil) {
         self.url = url
+        self.revision = revision
         id = url.lastPathComponent
         (level, start) = identity
         (end, parts) = (window?.end ?? level.end(start), window?.parts)
@@ -127,7 +135,9 @@ struct SummaryFile: Identifiable, Equatable {
 
     init?(_ url: URL) {
         guard let identity = Self.identify(url) else { return nil }
-        self.init(url, identity, identity.level == .long ? Self.window(url) : nil)
+        let revision = identity.level == .long ? Revision(url) : nil
+        let window = revision.flatMap { Self.window(url, revision:$0) }
+        self.init(url, identity, revision:revision, window:window)
     }
 
     /// A malformed header and an unreadable file mean different things in
@@ -135,11 +145,11 @@ struct SummaryFile: Identifiable, Equatable {
     static func preview(_ url: URL, revision: Revision?) -> (file: Self, readable: Bool)? {
         guard let identity = identify(url) else { return nil }
         guard let revision, let text = read(url, headerOnly:true, matching:revision) else {
-            return (Self(url, identity, nil), false)
+            return (Self(url, identity, revision:revision, window:nil), false)
         }
         let window = identity.level == .long ? Window(text) : nil
         if let window { windows.setObject(window, forKey:revision.key) }
-        return (Self(url, identity, window, head:head(text)), true)
+        return (Self(url, identity, revision:revision, window:window, head:head(text)), true)
     }
 
     /// A long summary says which quarters it covers. The scheduler often
@@ -168,8 +178,7 @@ struct SummaryFile: Identifiable, Equatable {
         return cache
     }()
 
-    private static func window(_ url: URL) -> Window? {
-        guard let revision = Revision(url) else { return nil }
+    private static func window(_ url: URL, revision: Revision) -> Window? {
         if let hit = windows.object(forKey:revision.key) { return hit }
         guard let text = read(url, headerOnly:true, matching:revision) else { return nil }
         let result = Window(text)
@@ -212,6 +221,13 @@ struct SummaryFile: Identifiable, Equatable {
         return head(text)?.suggestion
     }
 
+    /// A damaged body cannot own a suggestion. Only a candidate with an
+    /// embedded card warrants a full read outside the requested interval.
+    var embeddedSuggestion: Suggestion? {
+        guard let header = Self.header(url), Self.embedded(header) != nil else { return nil }
+        return text.flatMap(Self.embedded)
+    }
+
     /// Prefer a visible owner for duplicate legacy suggestions. A unique
     /// suggestion in a folded short note remains queryable on its own file.
     static func suggestions(_ files: [SummaryFile], now: Date,
@@ -236,7 +252,7 @@ struct SummaryFile: Identifiable, Equatable {
         guard let head else { return nil }
         if head.suggestion != nil {
             let files = Self.list(url.deletingLastPathComponent())
-            return Self.suggestions(files, now: now, legacy: { Self.header($0.url).flatMap(Self.embedded) })[id]
+            return Self.suggestions(files, now: now, legacy: { $0.embeddedSuggestion })[id]
         }
         return WorkflowBatch.suggestion(self, now: now)
     }

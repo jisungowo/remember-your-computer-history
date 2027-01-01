@@ -4,15 +4,9 @@ import Foundation
 /// file retains its own reference even when several share a time window.
 struct Note: Identifiable, Hashable, Sendable {
     let file: SummaryFile
-    fileprivate let mark: SummaryFile.Revision?
     let readable: Bool
     var url: URL { file.url }
     var id: String { file.id }
-    init(file: SummaryFile, mark: SummaryFile.Revision?, readable: Bool) {
-        self.file = file
-        self.mark = mark
-        self.readable = readable
-    }
     var start: Date { file.start }
     var end: Date { file.end }
     var long: Bool { file.level == .long }
@@ -27,8 +21,8 @@ struct Note: Identifiable, Hashable, Sendable {
         readable ? (file.head?.detail ?? "") : L("文件可能已移除或无权访问，请刷新后重试。", "File missing or inaccessible. Refresh to try again.")
     }
     var body: String { Notes.body(self) ?? "" }
-    static func == (a: Note, b: Note) -> Bool { a.file == b.file && a.mark == b.mark && a.readable == b.readable }
-    func hash(into hasher: inout Hasher) { hasher.combine(url); hasher.combine(mark) }
+    static func == (a: Note, b: Note) -> Bool { a.file == b.file && a.readable == b.readable }
+    func hash(into hasher: inout Hasher) { hasher.combine(url); hasher.combine(file.revision) }
     func holds(_ short: Note) -> Bool {
         long && readable && !short.long && start <= short.start && short.end <= end && file.holds(short.file)
     }
@@ -58,12 +52,12 @@ enum Notes {
             try Task.checkCancellation()
             guard url.pathExtension == "md" else { continue }
             let mark = SummaryFile.Revision(url), old = previous[url.lastPathComponent]
-            if let old, old.url == url, mark != nil, old.mark == mark, old.readable {
+            if let old, old.url == url, mark != nil, old.file.revision == mark, old.readable {
                 current.append(old)
                 continue
             }
             guard let preview = SummaryFile.preview(url, revision:mark) else { continue }
-            let next = Note(file:preview.file, mark:mark, readable:preview.readable)
+            let next = Note(file:preview.file, readable:preview.readable)
             if old != next { changed = true }
             current.append(next)
         }
@@ -75,7 +69,7 @@ enum Notes {
     /// The reader, search and local topic view ask for text only when needed.
     /// A deleted or replaced file must not surface from a cached search hit.
     static func body(_ note: Note) -> String? {
-        guard let mark = note.mark, note.readable, mark == SummaryFile.Revision(note.url) else { return nil }
+        guard let mark = note.file.revision, note.readable, mark == SummaryFile.Revision(note.url) else { return nil }
         let key = mark.key
         if let text = bodies.object(forKey: key) { return text as String }
         guard let text = note.file.text, mark == SummaryFile.Revision(note.url) else { return nil }
