@@ -52,7 +52,7 @@ private final class Reading {
         print((ok ? "PASS " : "FAIL ") + about)
         if !ok { problems.append(about) }
     }
-    private var scroller: NSScrollView? { (store.reader == nil ? store.pageMarker : store.readerMarker)?.enclosingScrollView }
+    private var scroller: NSScrollView? { store.scroller }
     var height: CGFloat { scroller?.documentView?.frame.height ?? 0 }
     var y: CGFloat {
         get { scroller?.contentView.bounds.minY ?? -1 }
@@ -755,6 +755,11 @@ private func denseDay(_ place: URL) async throws -> [String] {
     store.openNote(last)
     try await at.until { store.reading.document != nil }
     at.expect(store.reading.document != nil, "summaries: a note near the end opens")
+    try await at.until { at.depth(last.id) == nil && words(view).contains(last.title) }
+    let spoken = words(view)
+    at.expect(at.depth(last.id) == nil && spoken.contains(last.title) && !spoken.contains("Check 47") &&
+              !spoken.contains(Words.summaries.byTime) && !press(view, Words.summaries.showMore),
+              "summaries: the covered timeline exposes no row, picker or introduction action")
     store.back()
     try await at.until { reached() && abs(at.y - y) < 1 }
     try await at.pass(0.24)
@@ -780,6 +785,19 @@ private func denseDay(_ place: URL) async throws -> [String] {
     try await at.until(latestVisible)
     try await at.pass(0.16)
     at.expect(latestVisible() && store.anchor == latest?.id, "summaries: the latest of two rapid requests wins")
+    store.query = "Check 47"
+    try await at.until { !store.results.busy && !store.results.notes.isEmpty }
+    guard let hit = store.results.notes.first else { throw PrivateFile.invalid }
+    store.openFound(hit)
+    try await at.until { store.reading.document != nil && store.scroller != nil && words(view).contains(hit.note.title) }
+    let attached = store.rowSpots.allObjects.filter { $0.window != nil }
+    at.expect(store.reader?.id == hit.id && words(view).contains(hit.note.title) && attached.count < 48,
+              "summaries: opening a search result does not build the day behind the reader")
+    store.back()
+    try await at.until { store.query == "Check 47" && !store.results.busy && !store.results.notes.isEmpty }
+    store.closeSearch()
+    try await at.until { store.reader == nil && store.query.isEmpty && latestVisible() }
+    at.expect(latestVisible(), "summaries: closing the search returns to the day")
     try await longWeek(at, folder: folder)
     return at.problems
 }
@@ -994,7 +1012,8 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     let matches = store.results
     store.query = "核对周报"
     try await at.until { !matches.busy && !matches.notes.isEmpty }
-    at.expect(!matches.notes.isEmpty, "summaries: a search before the failure has results")
+    at.expect(!matches.notes.isEmpty && store.scroller != nil && store.scroller === store.pageMarker?.enclosingScrollView,
+              "summaries: a search over the reader uses the results scroll view")
     let aside = place.appendingPathComponent("Aside")
     try FileManager.default.moveItem(at: folder, to: aside)
     try PrivateFile.create(Data("unavailable".utf8), at: folder)

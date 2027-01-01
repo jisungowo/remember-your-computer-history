@@ -144,6 +144,31 @@ private struct EmptySummaries: View {
     }
 }
 
+/// Keep the current day mounted during a short trip into the reader.
+/// A direct link into a note must never construct a list behind it.
+struct SummaryDay: View {
+    let store: DesktopStore
+    @State private var mounted: Range<Date>?
+
+    var body: some View {
+        let note = store.reader, interval = store.interval
+        VStack(alignment: .leading, spacing: 0) {
+            if note == nil || mounted == interval {
+                SummaryBlock(store: store)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(height: note == nil ? nil : 0, alignment: .top)
+                    .opacity(note == nil ? 1 : 0)
+                    .accessibilityHidden(note != nil)
+                    .allowsHitTesting(note == nil)
+                    .disabled(note != nil)
+                    .onChange(of: interval, initial: true) { _, range in mounted = range }
+                    .onDisappear { mounted = nil }
+            }
+            if let note { ReaderView(store: store, note: note) }
+        }
+    }
+}
+
 struct SummaryBlock: View {
     let store: DesktopStore
 
@@ -460,7 +485,7 @@ struct ReaderView:View {
                     }
                 }
             }
-        }.destination("para\(p.id)",store)
+        }.destination("para\(p.id)",store, reader: true)
     }
     /// 引用里可能只有文件名，也可能是数据搬家以前的路径。文件名不会重复，按它在现有的摘要里找。
     static func cited(_ url: URL, in notes: NoteIndex) -> Note? {

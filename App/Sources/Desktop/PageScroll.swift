@@ -43,7 +43,10 @@ extension DesktopStore {
             return ReadingPosition(y: y, row: row)
         }
     }
-    fileprivate var scroller: NSScrollView? { (reader == nil ? pageMarker : readerMarker)?.enclosingScrollView }
+    // A search can cover a reader, which can in turn cover a retained day.
+    // Only the currently visible layer supplies the scroll position.
+    private var displayingReader: Bool { query.isEmpty && reader != nil }
+    var scroller: NSScrollView? { (displayingReader ? readerMarker : pageMarker)?.enclosingScrollView }
     /// Call it before a list is replaced by a newer one, and `settle` after.
     /// The rows in view stay where they are, whatever was added above them.
     /// At the very top the newest rows are what one wants to see.
@@ -214,9 +217,10 @@ struct PageNavigation: ViewModifier {
 /// Where a row is, asked of the view itself. What SwiftUI reports about it
 /// stays away for a row that goes and comes back to the same place.
 private struct RowSpot: NSViewRepresentable {
-    let id: String, store: DesktopStore
+    let id: String, store: DesktopStore, reader: Bool
     final class Spot: NSView {
         var id = ""
+        var reader = false
         override func hitTest(_ point:NSPoint) -> NSView? { nil }
     }
     func makeNSView(context: Context) -> Spot {
@@ -224,27 +228,33 @@ private struct RowSpot: NSViewRepresentable {
         store.rowSpots.add(view)
         return view
     }
-    func updateNSView(_ view:Spot, context:Context) { view.id = id }
+    func updateNSView(_ view:Spot, context:Context) {
+        view.id = id
+        view.reader = reader
+    }
 }
 extension DesktopStore {
     fileprivate func rowFrame(_ id: String, in scroller: NSScrollView) -> CGRect? {
         guard let doc = scroller.documentView else { return nil }
-        for case let spot as RowSpot.Spot in rowSpots.allObjects where spot.id == id && spot.enclosingScrollView === scroller {
+        let reading = displayingReader
+        for case let spot as RowSpot.Spot in rowSpots.allObjects
+            where spot.reader == reading && spot.id == id && spot.enclosingScrollView === scroller {
             return spot.convert(spot.bounds, to:doc)
         }
         return nil
     }
     /// The rows that are laid out, in the coordinates of the page.
     var rowFrames: [String:CGRect] {
-        rowSpots.allObjects.reduce(into:[:]) { out, view in
-            guard let spot = view as? RowSpot.Spot, spot.window != nil, let page = spot.enclosingScrollView?.documentView else { return }
+        let reading = displayingReader
+        return rowSpots.allObjects.reduce(into:[:]) { out, view in
+            guard let spot = view as? RowSpot.Spot, spot.reader == reading, spot.window != nil, let page = spot.enclosingScrollView?.documentView else { return }
             out[spot.id] = spot.convert(spot.bounds,to:page)
         }
     }
 }
 extension View {
-    @MainActor func destination(_ id:String,_ store:DesktopStore) -> some View {
-        background { RowSpot(id:id,store:store).allowsHitTesting(false).accessibilityHidden(true) }
+    @MainActor func destination(_ id:String,_ store:DesktopStore, reader: Bool = false) -> some View {
+        background { RowSpot(id:id,store:store,reader:reader).allowsHitTesting(false).accessibilityHidden(true) }
             .id(id)
     }
 }

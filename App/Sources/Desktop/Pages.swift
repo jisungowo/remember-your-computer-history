@@ -99,7 +99,9 @@ struct MainView: View {
                         Color.clear.frame(height:0).id("top").background(PageScrollMark(store:store))
                         VStack(alignment: .leading, spacing: Look.section) {
                         if !store.query.isEmpty { SearchResults(store: store) }
-                        else if let note = store.reader { ReaderView(store:store, note:note) }
+                        else if store.page == .summary && store.scale == .day && !store.byTopic {
+                            SummaryDay(store: store)
+                        } else if let note = store.reader { ReaderView(store:store, note:note) }
                         else {
                             switch store.page {
                             case .summary: SummaryBlock(store: store)
