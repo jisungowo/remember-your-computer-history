@@ -31,13 +31,17 @@ enum DesktopQuery {
     }
 
     static func read<T>(_ work: @escaping (Query) throws -> T) async throws -> T {
+        try await run { query in try work(query) }
+    }
+
+    private static func run<T>(_ work: @escaping (Query) async throws -> T) async throws -> T {
         // GCD file readers do not inherit Swift task cancellation.
         let stop = OSAllocatedUnfairLock(initialState: false)
         var query = get()
         query.cancelled = { stop.withLock { $0 } }
         let task = Task.detached(priority: .userInitiated) { [query] in
             try Task.checkCancellation()
-            let answer = try work(query)
+            let answer = try await work(query)
             try Task.checkCancellation()
             return answer
         }
@@ -49,11 +53,21 @@ enum DesktopQuery {
         } catch let failure as Query.Problem { throw Failure.error(failure.code) }
     }
 
+    // A cancelled range may still be finishing a file. Queue only the
+    // statistics reads here, so searches and record pages remain independent.
+    private static let reports = Reports()
     static func stats(_ range: Range<Date>) async throws -> StatPeriod {
-        try await read { query in
+        try await run { query in try await reports.period(query, range) }
+    }
+
+    private actor Reports {
+        func period(_ query: Query, _ range: Range<Date>) throws -> StatPeriod {
+            try Task.checkCancellation()
             let now = query.now()
             guard let span = Statistics.whole(range.lowerBound, range.upperBound, now: now) else { throw Failure.invalid }
-            let result = Statistics.report(query.root, query.statistics, span, now: now)
+            let result = try Statistics.report(query.root, query.statistics, span, now: now) {
+                if query.cancelled() { throw CancellationError() }
+            }
             try Task.checkCancellation()
             return StatPeriod(result.figures, shown: result.shown)
         }

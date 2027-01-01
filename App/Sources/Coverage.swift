@@ -25,20 +25,33 @@ enum Coverage {
     /// All of that time, in order and without holes. `now`: where it goes on
     /// until this moment, the next word of the recorder is still to come.
     static func spans(_ live: URL, _ range: Range<Int64>, now: Int64? = nil) -> [Span] {
+        spans(live, range, now: now, check: {})
+    }
+
+    static func spans(_ live: URL, _ range: Range<Int64>, now: Int64?,
+                      check: () throws -> Void) rethrows -> [Span] {
         guard !range.isEmpty else { return [] }
         var all = [Span]()
         for run in ((try? FileManager.default.contentsOfDirectory(atPath: live.path)) ?? []).sorted() where UUID(uuidString: run) != nil {
+            try check()
             let file = live.appendingPathComponent(run + "/health.jsonl"), near = Limits(Limits.date(range.lowerBound - beat * 2) ..< Limits.date(range.upperBound + beat * 2))
             var info = stat()
             guard lstat(file.path, &info) == 0, Int64(info.st_mtimespec.tv_sec) * 1_000_000 >= near.from, let data = Records.map(file) else { continue }
             // Those of that time, with the one before and the one after them: nothing is written during sleep.
             var lines = [(at: Int64, line: Data)]()
-            for line in Rows(data) {
+            for (index, line) in Rows(data).enumerated() {
+                if index.isMultiple(of: 64) { try check() }
                 guard let at = autoreleasepool(invoking: { Seen(line)?.from }) else { continue }
                 if at < near.from { lines = [(at, line)] } else { lines.append((at, line)) }
                 if at >= near.to { break }
             }
-            let beats = lines.compactMap { at, line in autoreleasepool { Records.row(line).flatMap(state) }.map { (at: at, state: $0) } }
+            var beats = [(at: Int64, state: State)]()
+            for (index, row) in lines.enumerated() {
+                if index.isMultiple(of: 64) { try check() }
+                if let state = autoreleasepool(invoking: { Records.row(row.line).flatMap(state) }) {
+                    beats.append((row.at, state))
+                }
+            }
             for (index, (at, state)) in beats.enumerated() where state != .nothing {
                 // The next word of the same session says that a sleep is over. Without one nobody knows how long it was.
                 if state == .resting {

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import RecorderStore
 
 /// A day that was made up: what the recorder would have written, half minute
@@ -220,6 +221,25 @@ func checkKept(in root: URL) async throws {
 
     // Kept or not, whole or cut anywhere, the figures are the same. And they are there when the records are gone, which is said.
     let day = try new("Same"), cuts = [("10:00", "12:00"), ("10:07", "11:52"), ("10:16", "10:17"), ("11:09", "11:23")], before = cuts.map { day.figures($0.0, $0.1) }
+    // Stop partway through the actual read, both when raw rows are
+    // needed and when retained quarters and their bases can be used.
+    func interrupt() throws {
+        let counter = OSAllocatedUnfairLock(initialState: 0)
+        let span = before[0].span, now = Day.at("23:00")
+        let complete = Statistics.report(day.live, day.statistics, span, now: now) {
+            counter.withLock { $0 += 1 }
+        }
+        let work = counter.withLock { count in defer { count = 0 }; return count }
+        try require(complete.figures == before[0])
+        do {
+            _ = try Statistics.report(day.live, day.statistics, span, now: now) {
+                if counter.withLock({ $0 += 1; return $0 >= work / 2 }) { throw CancellationError() }
+            }
+            try require(false)
+        } catch is CancellationError {}
+        try require(counter.withLock { $0 } < work && day.figures("10:00", "12:00") == before[0])
+    }
+    try interrupt()
     let one = keeper(day, "11:40")
     await run(one)
     try require(try StatisticsStore(folder: day.statistics).quarters(everything).count == 6 && one.isDone(before: Limits.micros(Day.at("11:30"))) && !one.isDone(before: Limits.micros(Day.at("11:46"))))
@@ -232,6 +252,7 @@ func checkKept(in root: URL) async throws {
     one.clock = { Day.at("23:00") }
     await run(one)
     try require(try StatisticsStore(folder: day.statistics).quarters(everything).count == 8 && cuts.map { day.figures($0.0, $0.1) } == before)
+    try interrupt()
     try require(before[0].apps.count == 2 && before[0].clipboard == 1 && before[0].unrecordedActs == 3 && before[0].unrecorded == 600_000_000 && before[0].away > 0 && !before[0].gaps.isEmpty)
     let text = try String(contentsOf: StatisticsStore(folder: day.statistics).files[0], encoding: .utf8)
     try require(text.contains(#""start":"2026-01-05T10:00:00Z""#) && text.contains(#""site":"one.invalid""#) && !text.contains("Passwords"))
@@ -467,11 +488,12 @@ func checkFigures(in root: URL) async throws {
         let whole = day.figures(from, to), edges = [from] + cuts + [to], parts = zip(edges, edges.dropFirst()).map { day.figures($0, $1) }
         // Every chart column, including an application or site crossing
         // its edge, must match a separately issued statistics query.
-        let report = Statistics.report(day.live, day.statistics, whole.span, now: Day.at("23:00"))
+        let report = Statistics.report(day.live, day.statistics, whole.span, now: Day.at("23:00"), check: {})
         let period = StatPeriod(report.figures, shown: report.shown)
         for (start, part) in zip(edges, parts) {
             let span = Day.at(start)..<Limits.date(part.span.upperBound)
             try require(period.duration(span) == Int((Double(part.present) / 1_000_000).rounded()), line)
+            try require(period.unavailable(span) == (part.unknown > 0 && part.present == 0 && part.away == 0), line)
             for row in period.apps + period.sites {
                 let time = row.site ? part.sites.first(where: { $0.site == row.id })?.time : part.apps.first(where: { $0.app == row.id })?.time
                 try require(period.duration(span, focus: row) == Int((Double(time ?? 0) / 1_000_000).rounded()), line)

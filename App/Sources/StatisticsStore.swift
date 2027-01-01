@@ -40,7 +40,7 @@ struct StatisticsStore: Sendable {
     struct Entry {
         let file: URL, day: Range<Int64>
     }
-    func inventory() throws -> [Entry] {
+    func inventory(check: () throws -> Void = {}) throws -> [Entry] {
         // Until the first write there is no folder. In any other failure
         // we cannot know which quarters contain a deletion marker.
         let names: [String]
@@ -50,7 +50,8 @@ struct StatisticsStore: Sendable {
             if lstat(folder.path, &info) != 0 && errno == ENOENT { return [] }
             throw Unreadable(file: folder)
         }
-        return names.filter { $0.hasSuffix(".jsonl") }.sorted().compactMap { name in
+        return try names.filter { $0.hasSuffix(".jsonl") }.sorted().compactMap { name in
+            try check()
             let file = folder.appendingPathComponent(name)
             guard let start = Self.start(of: file) else { return nil }
             return Entry(file: file, day: start..<start + Self.day)
@@ -60,10 +61,10 @@ struct StatisticsStore: Sendable {
 
     /// Read deletion markers, damaged lines and valid quarters from the
     /// same bytes. An unplaceable line might cover the entire UTC day.
-    func contents(_ span: Range<Int64>, in entries: [Entry]? = nil) throws -> (quarters: [Quarter], strange: [Range<Int64>]) {
+    func contents(_ span: Range<Int64>, in entries: [Entry]? = nil, check: () throws -> Void = {}) throws -> (quarters: [Quarter], strange: [Range<Int64>]) {
         var quarters = [Quarter](), strange = [Range<Int64>]()
         for entry in try entries ?? inventory() where entry.day.overlaps(span) {
-            let day = try read(entry.file)
+            let day = try read(entry.file, check: check)
             quarters += day.quarters.filter { $0.span.overlaps(span) }
             if !day.strange.isEmpty { strange.append(entry.day) }
         }
@@ -72,10 +73,11 @@ struct StatisticsStore: Sendable {
 
     func quarters(_ span: Range<Int64>) throws -> [Quarter] { try contents(span).quarters }
 
-    private func read(_ file: URL) throws -> Day {
+    private func read(_ file: URL, check: () throws -> Void = {}) throws -> Day {
         guard let data = try? PrivateFile.read(file) else { throw Unreadable(file: file) }
         var out = Day()
         for line in Rows(data) {
+            try check()
             autoreleasepool {
                 let row = Records.row(line)
                 if let one = row.flatMap(Self.quarter) { out.quarters.append(one) } else { out.strange.append(line) }
@@ -198,7 +200,7 @@ extension Statistics {
         for run in runs(live) {
             all += ((try? FileManager.default.contentsOfDirectory(atPath: live.path + "/" + run + "/segments")) ?? []).compactMap { Erase.segmentStart($0).map(Limits.micros) }.map { $0 ..< $0 + 600_000_000 }.filter { $0.overlaps(span) }
         }
-        all += sidecars(live, span).map { $0 ..< $0 + 1 }
+        all += sidecars(live, span, check: {}).map { $0 ..< $0 + 1 }
         return Spans.merged(all.map { StatisticsStore.start($0.lowerBound) ..< StatisticsStore.start($0.upperBound - 1) + StatisticsStore.quarter })
     }
 
@@ -259,7 +261,7 @@ extension Statistics {
 
     /// Throws where not all of the records could be read.
     static func quarters(_ live: URL, _ span: Range<Int64>, rule: AwayRule) throws -> [StatisticsStore.Quarter] {
-        let made = made(live, span, rule: rule)
+        let made = made(live, span, rule: rule, check: {})
         if let file = made.unread.first { throw StatisticsStore.Unreadable(file: live.appendingPathComponent(file)) }
         return stride(from: span.lowerBound, to: span.upperBound, by: Int64.Stride(StatisticsStore.quarter)).compactMap { start in
             let span = start ..< start + StatisticsStore.quarter, line = made.line.part(span)

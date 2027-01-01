@@ -92,26 +92,42 @@ extension Statistics {
     }
 
     /// The beginning of the first session.
-    static func beginning(_ live: URL) -> Int64? {
-        ((try? FileManager.default.contentsOfDirectory(atPath: live.path)) ?? []).filter { UUID(uuidString: $0) != nil }.compactMap { Query.run(in: live.appendingPathComponent($0)).map { Limits.micros($0.started) } }.min()
+    static func beginning(_ live: URL) -> Int64? { beginning(live, check: {}) }
+    private static func beginning(_ live: URL, check: () throws -> Void) rethrows -> Int64? {
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: live.path)) ?? []
+        var first: Int64?
+        for folder in folders where UUID(uuidString: folder) != nil {
+            try check()
+            if let run = Query.run(in: live.appendingPathComponent(folder)) {
+                first = min(first ?? .max, Limits.micros(run.started))
+            }
+        }
+        return first
     }
 
     /// Any time, up to now: what is kept of it, and the rest from the
     /// records, a day at a time and several at once.
     static func figures(_ live: URL, _ folder: URL, _ span: Range<Int64>, now: Date) -> Figures {
-        report(live, folder, span, now: now).figures
+        report(live, folder, span, now: now, check: {}).figures
     }
 
     /// The chart needs the exact foreground intervals behind the totals,
     /// not a new disk query for each column. The other readers drop them.
-    static func report(_ live: URL, _ folder: URL, _ span: Range<Int64>, now: Date) -> (figures: Figures, shown: [Timeline.Shown]) {
+    static func report(_ live: URL, _ folder: URL, _ span: Range<Int64>, now: Date,
+                       check: @Sendable () throws -> Void) rethrows -> (figures: Figures, shown: [Timeline.Shown]) {
+        try check()
         let rule = rule(folder), now = Limits.micros(now), store = StatisticsStore(folder: folder)
-        guard let inventory = try? store.inventory() else {
+        func unavailable() -> (Figures, [Timeline.Shown]) {
             let unknown = Timeline(gaps: [.init(span: span, why: .unreadable)])
             return (Figures(unknown, span, rule: rule), [])
         }
+        guard let inventory = try? store.inventory(check: check) else {
+            try check()
+            return unavailable()
+        }
         // Nothing was recorded before the first session, however far back that is.
-        let begin = min(max(span.lowerBound, StatisticsStore.start(min(beginning(live) ?? .max / 2, inventory.first?.day.lowerBound ?? .max))), span.upperBound)
+        let first = try beginning(live, check: check) ?? .max / 2
+        let begin = min(max(span.lowerBound, StatisticsStore.start(min(first, inventory.first?.day.lowerBound ?? .max))), span.upperBound)
         var parts = [(span: Range<Int64>, line: Timeline)](), others = [Figures.Other](), bare = [Range<Int64>]()
         if span.lowerBound < begin { parts.append((span.lowerBound ..< begin, Timeline(gaps: [.init(span: span.lowerBound ..< begin, why: .nothing)]))) }
         func blank(_ span: Range<Int64>, _ why: Timeline.Why) { parts.append((span, Timeline(gaps: [.init(span: span, why: why)]))) }
@@ -121,9 +137,10 @@ extension Statistics {
         let files = Dictionary(grouping: inventory.filter { $0.day.overlaps(requested) }, by: \.day)
         var checked = [StatisticsStore.Quarter]()
         for (date, entries) in files.sorted(by: { $0.key.lowerBound < $1.key.lowerBound }) {
+            try check()
             let day = date.clamped(to: requested)
             do {
-                let (all, strange) = try store.contents(day, in: entries)
+                let (all, strange) = try store.contents(day, in: entries, check: check)
                 for one in all {
                     let part = one.span.clamped(to: day)
                     kept.append(part)
@@ -146,18 +163,32 @@ extension Statistics {
         }
         // Checking the basis reads the session sidecars. Do that once
         // across the entire request, including its first and last quarters.
-        let complete = whole(checked, live)
+        try check()
+        let complete = try whole(checked, live, check: check)
         for one in checked where !complete.contains(one.start) { bare.append(one.span.clamped(to: requested)) }
         let rest = days(Spans.without([begin ..< span.upperBound].filter { !$0.isEmpty }, Spans.merged(kept)))
         var done = [Made?](repeating: nil, count: rest.count)
         done.withUnsafeMutableBufferPointer { done in
             nonisolated(unsafe) let done = done
-            // What is only just over can still change as well.
-            DispatchQueue.concurrentPerform(iterations: rest.count) { done[$0] = made(live, rest[$0], rule: rule, now: now - rest[$0].upperBound < rule.micros + settling ? now : nil) }
+            // Bound simultaneous file scans, including for a long range.
+            let workers = min(rest.count, 4)
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                for i in stride(from: worker, to: rest.count, by: workers) {
+                    let recent = now - rest[i].upperBound < rule.micros + settling
+                    do { done[i] = try made(live, rest[i], rule: rule, now: recent ? now : nil, check: check) }
+                    catch { return }
+                }
+            }
         }
+        // GCD workers stop independently. Never publish a partial total.
+        try check()
+        guard done.allSatisfy({ $0 != nil }) else { return unavailable() }
         parts += zip(rest, done).compactMap { span, made in made.map { (span, $0.line) } }
         var line = Timeline()
-        for part in parts.sorted(by: { $0.span.lowerBound < $1.span.lowerBound }) { line.add(part.line) }
+        for part in parts.sorted(by: { $0.span.lowerBound < $1.span.lowerBound }) {
+            try check()
+            line.add(part.line)
+        }
         var out = Figures(line, span, rule: rule)
         (out.others, out.bare, out.unread) = (others, Spans.merged(bare), done.compactMap { $0?.unread }.reduce(Set()) { $0.union($1) }.count)
         return (out, line.shown)

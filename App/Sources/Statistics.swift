@@ -170,10 +170,18 @@ enum Statistics {
     }
     /// Of those quarters of an hour, the ones that all is still there of.
     static func whole(_ quarters: [StatisticsStore.Quarter], _ live: URL) -> Set<Int64> {
+        whole(quarters, live, check: {})
+    }
+    static func whole(_ quarters: [StatisticsStore.Quarter], _ live: URL, check: () throws -> Void) rethrows -> Set<Int64> {
         let kept = quarters.filter { $0.line != nil }
         guard let first = kept.map({ $0.basis.around($0.span).lowerBound }).min(), let last = kept.map({ $0.basis.around($0.span).upperBound }).max() else { return [] }
-        let rows = sidecars(live, first ..< last)
-        return Set(kept.filter { $0.basis.holds(live, $0.span, rows) }.map(\.start))
+        let rows = try sidecars(live, first ..< last, check: check)
+        var complete = Set<Int64>()
+        for part in kept {
+            try check()
+            if part.basis.holds(live, part.span, rows) { complete.insert(part.start) }
+        }
+        return complete
     }
     fileprivate static let segment: Int64 = 600_000_000
     fileprivate static func size(_ file: URL) -> Int? { var info = stat(); return lstat(file.path, &info) == 0 ? Int(info.st_size) : nil }
@@ -187,12 +195,16 @@ enum Statistics {
     }
     private static let small = ["clipboard.jsonl", "system.jsonl", "health.jsonl"]
     /// When every row of the small files was seen, in order.
-    static func sidecars(_ live: URL, _ span: Range<Int64>) -> [Int64] {
+    static func sidecars(_ live: URL, _ span: Range<Int64>, check: () throws -> Void) rethrows -> [Int64] {
         var out = [Int64]()
         for run in runs(live) {
             for name in small {
+                try check()
                 guard let data = Records.map(live.appendingPathComponent(run + "/" + name)) else { continue }
-                for line in Rows(data) { autoreleasepool { if let seen = Seen(line), span.contains(seen.from) { out.append(seen.from) } } }
+                for (i, line) in Rows(data).enumerated() {
+                    if i.isMultiple(of: 64) { try check() }
+                    autoreleasepool { if let seen = Seen(line), span.contains(seen.from) { out.append(seen.from) } }
+                }
             }
         }
         return out.sorted()
@@ -227,17 +239,22 @@ enum Statistics {
     private static let establishing: Set<String> = ["window.changed", "app.activated", "local.interface_snapshot", "local.interface_returned"]
     private static let hands: Set<String> = ["mouse", "shortcuts", "typing"]
 
-    static func timeline(_ live: URL, _ range: Range<Int64>, rule: AwayRule, now: Int64? = nil) -> Timeline { made(live, range, rule: rule, now: now).line }
+    static func timeline(_ live: URL, _ range: Range<Int64>, rule: AwayRule, now: Int64? = nil) -> Timeline { made(live, range, rule: rule, now: now, check: {}).line }
 
     /// The same for every time, however it is cut: whatever is taken over from
     /// before is looked for as far back as it goes. `now`: the time ends about now.
-    static func made(_ live: URL, _ range: Range<Int64>, rule: AwayRule, now: Int64? = nil) -> Made {
+    static func made(_ live: URL, _ range: Range<Int64>, rule: AwayRule, now: Int64? = nil,
+                     check: () throws -> Void) rethrows -> Made {
         var made = Made(), facts = Facts(), out = Timeline()
         guard !range.isEmpty else { return made }
-        for run in runs(live) { read(live, run, range, rule, now, &facts, &made) }
+        try check()
+        for run in runs(live) {
+            try check()
+            try read(live, run, range, rule, now, &facts, &made, check: check)
+        }
         // Also from when the window came to the front that was there at the beginning.
         let since = facts.entries.map(\.at).filter { $0 < range.lowerBound }.min() ?? range.lowerBound
-        let covered = Coverage.spans(live, since ..< range.upperBound, now: now)
+        let covered = try Coverage.spans(live, since ..< range.upperBound, now: now, check: check)
 
         var going = [Range<Int64>](), resting = [Range<Int64>](), blind = [Range<Int64>](), untold = [Range<Int64>]()
         func gap(_ span: Range<Int64>, _ why: Timeline.Why, _ missing: Set<String> = []) { if !span.isEmpty { out.gaps.append(.init(span: span, why: why, missing: missing)) } }
@@ -259,6 +276,7 @@ enum Statistics {
             case .nothing: gap(span, .nothing)
             }
         }
+        try check()
         going = Spans.merged(going)
         let locked = Spans.both(Spans.merged(facts.locked), going), active = Spans.merged(facts.inputs.map { $0.lowerBound ..< max($0.upperBound, $0.lowerBound) + rule.micros })
         out.present = Spans.without(Spans.both(active, going), locked)
@@ -271,6 +289,7 @@ enum Statistics {
         let entries = (facts.entries + made.barriers.map { ($0, -3, .unknown, "") }).sorted { ($0.at, $0.order) < ($1.at, $1.order) }, seen = Spans.without(out.present, Spans.merged(blind))
         var current: (app: String, window: Int64?)?, front: Timeline.Front?, last: String?
         for (index, one) in entries.enumerated() {
+            if index.isMultiple(of: 256) { try check() }
             switch one.entry {
             case .window(let app, let window, let site):
                 // Between two that are recorded, whatever came in between.
@@ -307,16 +326,21 @@ enum Statistics {
         return clean.hasPrefix("www.") ? String(clean.dropFirst(4)) : clean
     }
 
-    private static func read(_ live: URL, _ name: String, _ range: Range<Int64>, _ rule: AwayRule, _ now: Int64?, _ facts: inout Facts, _ made: inout Made) {
+    private static func read(_ live: URL, _ name: String, _ range: Range<Int64>, _ rule: AwayRule, _ now: Int64?, _ facts: inout Facts, _ made: inout Made,
+                             check: () throws -> Void) rethrows {
         let folder = live.appendingPathComponent(name)
-        func rows(_ file: String, _ look: (Data, Seen) -> Void) {
+        func rows(_ file: String, _ look: (Data, Seen) -> Void) throws {
+            try check()
             let place = folder.appendingPathComponent(file)
             guard let data = Records.map(place) else {
                 var info = stat()
                 if lstat(place.path, &info) == 0 || errno != ENOENT { made.unread.insert(name + "/" + file) }
                 return
             }
-            for line in Rows(data) where line.last == 10 { autoreleasepool { if let seen = Seen(line) { look(line, seen) } } }
+            for (i, line) in Rows(data).enumerated() {
+                if i.isMultiple(of: 64) { try check() }
+                if line.last == 10 { autoreleasepool { if let seen = Seen(line) { look(line, seen) } } }
+            }
         }
         guard let run = Query.run(in: folder) else { return }
         // One that ended before, or began after it, has nothing to say.
@@ -330,10 +354,10 @@ enum Statistics {
         }
 
         // The windows and what was done in them.
-        func events(_ segment: String) {
+        func events(_ segment: String) throws {
             let file = "segments/\(segment)/events.jsonl", id = name + "/" + segment
             made.segments.append(.init(name: id, start: Erase.segmentStart(segment).map(Limits.micros) ?? 0, size: size(folder.appendingPathComponent(file)) ?? 0))
-            rows(file) { line, seen in
+            try rows(file) { line, seen in
                 guard let row = Record(line, seen: seen), row.isMarker || row.isCovered(run) else { return }
                 func note(_ entry: Entry) { facts.entries.append((seen.from, facts.entries.count, entry, id)) }
                 let window = row.body["window"] as? [String: Any], number = (window?["windowID"] as? NSNumber)?.int64Value, site = row.isProtected ? nil : site(window?["url"])
@@ -354,20 +378,20 @@ enum Statistics {
             if name == "typing" { act(row.seen.from, row.app, "typed_characters", (row.texts.first { $0.name == "input" }?.text ?? "").count) }
         }
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path + "/segments")) ?? []).compactMap { one in Erase.segmentStart(one).map { (one, Limits.micros($0)) } }.sorted { $0.1 < $1.1 }
-        for (one, start) in names where start + segment > near.lowerBound && start < near.upperBound { events(one) }
+        for (one, start) in names where start + segment > near.lowerBound && start < near.upperBound { try events(one) }
         // What was in front when it began can have come there long before.
         for (one, _) in names.filter({ $0.1 + segment <= near.lowerBound }).reversed() {
             if facts.entries.contains(where: { $0.at < range.lowerBound && $0.entry.isWindow && $0.segment.hasPrefix(name) }) { break }
-            events(one)
+            try events(one)
         }
         let drag = Data(#""mouse.drag""#.utf8)
         for (one, start) in names where start >= near.upperBound && start < range.upperBound + longest {
-            rows("segments/\(one)/events.jsonl") { line, seen in if range.contains(seen.from), line.range(of: drag) != nil, let row = Record(line, seen: seen), row.isCovered(run) { hand(row) } }
+            try rows("segments/\(one)/events.jsonl") { line, seen in if range.contains(seen.from), line.range(of: drag) != nil, let row = Record(line, seen: seen), row.isCovered(run) { hand(row) } }
         }
         // Nothing is taken over from the session before, whatever became of that.
         facts.entries.append((Limits.micros(run.started), -2, .unknown, ""))
 
-        rows("clipboard.jsonl") { line, seen in
+        try rows("clipboard.jsonl") { line, seen in
             if seen.from < near.upperBound { made.rows.append(seen.from) }
             guard range.contains(seen.from), let row = Record(line, seen: seen) else { return }
             // Whatever was in front then is not said: it need not be one that is recorded.
@@ -378,7 +402,7 @@ enum Statistics {
         // How many acts went to something that is not recorded, by the word of
         // the recorder. It lies between two words, and is lost with one of them.
         var before: (at: Int64, count: Int)?, latest: Int64 = 0
-        rows("health.jsonl") { line, seen in
+        try rows("health.jsonl") { line, seen in
             latest = max(latest, seen.from)
             if seen.from < near.upperBound { made.rows.append(seen.from) }
             guard seen.from >= range.lowerBound - after, seen.from < near.upperBound, let row = Records.row(line) else { return }
@@ -391,7 +415,7 @@ enum Statistics {
         // before, and is over with the session that told about it.
         var all = [(at: Int64, last: Int64)](), since: Int64?
         let state = Data(#""system.state""#.utf8)
-        rows("system.jsonl") { line, seen in
+        try rows("system.jsonl") { line, seen in
             if seen.from < near.upperBound { made.rows.append(seen.from) }
             guard near.contains(seen.from) || line.range(of: state) != nil, let row = Records.row(line) else { return }
             if let locked = (row["state"] as? [String: Any])?["locked"] as? String {
