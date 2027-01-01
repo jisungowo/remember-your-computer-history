@@ -181,20 +181,23 @@ public enum Redaction {
         at = run(b, at) { blank($0) || quote($0) }
         let end = run(b, at) { $0 > 0x20 && $0 < 0x7f && !quote($0) && ![38, 41, 44, 59].contains($0) }
         let value = String(decoding: b[at..<end], as: UTF8.self), digits = value.utf8.filter(digit).count
-        if value.hasPrefix("[REDACTED_") || plain.contains(value.lowercased().trimmingCharacters(in: .punctuationCharacters)) { return nil }
+        if value.hasPrefix("[REDACTED_") { return nil }
         // A change of script in a password is not a delimiter. Preserve
         // text after punctuation or whitespace and the existing prose rules.
         if end < b.count, b[end] >= 0x80, passwords.contains(name) {
-            let limit = token(b, at)
-            if limit > end {
-                let text = String(decoding: b[at..<limit], as: UTF8.self).prefix { !$0.isWhitespace }
-                let stop = at + text.utf8.count
-                if stop > end, text.utf8.contains(where: word), text.count >= 4,
+            let stop = token(b, at)
+            if stop > end {
+                let text = String(decoding: b[at..<stop], as: UTF8.self)
+                // A few digits inside a length requirement are not enough.
+                let letters = text.utf8.contains { upper($0) || (97...122).contains($0) }
+                if (end - at >= 4 || letters), text.count >= 4,
                    !sentence.contains(where: text.hasPrefix), !about.contains(where: text.contains) {
                     return at..<stop
                 }
             }
         }
+        // A prefix such as "none" inside a longer password is not a placeholder.
+        if plain.contains(value.lowercased().trimmingCharacters(in: .punctuationCharacters)) { return nil }
         if spoken.contains(name) {
             let whole = token(b, at)
             // A length such as 8-16位 is no value.
@@ -235,16 +238,19 @@ public enum Redaction {
     /// Where a word in any script ends: at a space, a quotation mark, a
     /// bracket or the punctuation of a sentence.
     private static func token(_ b: UnsafeBufferPointer<UInt8>, _ i: Int) -> Int {
-        var at = i
-        while at < b.count, b[at] > 0x20, !quote(b[at]), ![38, 40, 41, 44, 59].contains(b[at]) {
-            let length = b[at] < 0x80 ? 1 : b[at] < 0xe0 ? 2 : b[at] < 0xf0 ? 3 : 4
-            guard at + length <= b.count else { break }
-            if length == 3, stops.contains(Array(b[at..<at + 3])) { break }
-            at += length
+        // Stop on the first separator, including non-ASCII whitespace. Decoding
+        // the rest of a long line for each password can take quadratic time.
+        var bytes = b[i...].makeIterator(), decoder = UTF8(), at = i
+        while case .scalarValue(let scalar) = decoder.decode(&bytes) {
+            if scalar.isASCII {
+                let c = UInt8(scalar.value)
+                if c <= 0x20 || quote(c) || [38, 40, 41, 44, 59].contains(c) { break }
+            } else if scalar.properties.isWhitespace || stops.contains(scalar) { break }
+            at += scalar.utf8.count
         }
         return at
     }
-    private static let stops = Set("\u{3000}，。；、！？：（）【】「」『』《》“”‘’…—".map { Array(String($0).utf8) })
+    private static let stops = Set("，。；、！？：（）【】「」『』《》“”‘’…—".unicodeScalars)
 
     /// The password in `scheme://name:password@host`.
     private static func login(_ b: UnsafeBufferPointer<UInt8>, _ i: Int) -> Range<Int>? {

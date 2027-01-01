@@ -66,7 +66,7 @@ func redactionChecks() throws {
     let authorization = "📝BeArEr " + String(repeating: "a", count: 17)
     try check("case-insensitive bearer after another script",
               Redaction.clean(authorization) == "📝BeArEr [REDACTED_BEARER_TOKEN]")
-    for text in ["password=请输入8个字符", "password=请输入密码", "passwd: 不能为空", "password=none，留空",
+    for text in ["password: 最短8位", "password: 最长32位", "password=请输入8个字符", "password=请输入密码", "passwd: 不能为空", "password=none，留空",
                  "let token: String", "token count 4096", "password\nnot a value", "密码：请输入新的密码",
                  // A setting or a sentence about it.
                  "token=4096", #"max_token="4096""#, #"{"token":"4096"}"#, "max_token=4096.", "令牌：“4096”。", "token: 128000, next", "密码：不能为空", "密码：8-16位字符", "密码为8-16位", "密码是否正确", "密码是什么时候改的", "密码是 admin 给的", "密码：至少 8 位", "密码：和上次一样",
@@ -81,7 +81,7 @@ func redactionChecks() throws {
               Redaction.clean("hunter22", in: "password: hunter22 end") == "[REDACTED_SECRET]" &&
               Redaction.clean("end", in: "password: hunter22 end") == "end" && Redaction.clean("gone", in: "other") == "gone")
     for (field, sample) in [("password=", "abcd猫猫"), ("Passwd: ", "ab🪴3x"), ("PASSWORD：", "écho燕9"),
-                            ("passwd=", "测牌Ag57"), ("password=", "cafe\u{0301}猫")] {
+                            ("password=", "none猫7"), ("passwd=", "测牌Ag57"), ("password=", "cafe\u{0301}猫")] {
         let head = "📌" + field, tail = "，保留这句话"
         let whole = head + sample + tail
         let masked = head + Redaction.secret
@@ -92,11 +92,22 @@ func redactionChecks() throws {
                   Redaction.clean(whole, range: selection)?.text == Redaction.secret &&
                   Redaction.clean(whole, range: rest)?.location == masked.utf16.count)
     }
+    for separator in ["\u{00a0}", "\u{202f}", "\u{2002}", "\u{2028}", "\u{3000}"] {
+        let values = String(repeating: "passwd=ab🪴34" + separator, count: 100)
+        try check("Unicode whitespace separates adjacent assignments",
+                  Redaction.clean(values) == String(repeating: "passwd=" + Redaction.secret + separator, count: 100))
+    }
     let mixed = "passwd=ab🪴34\u{00a0}metadata; password=éxam猫"
     let pair = Redaction.secret + "\u{00a0}metadata; password=" + Redaction.secret
     let span = NSRange(location: "passwd=ab".utf16.count, length: mixed.utf16.count - "passwd=ab".utf16.count - 1)
     try check("selection across two passwords preserves the intervening text",
               Redaction.clean(mixed) == "passwd=" + pair && Redaction.clean(mixed, range: span)?.text == pair)
+    // All three have a valid check digit, but the last is too long.
+    for length in [13, 19, 20] {
+        let number = "4" + String(repeating: "0", count: length - 2) + (length == 20 ? "2" : "6")
+        try check("numeric boundary at \(length) digits",
+                  Redaction.clean(number) == (length == 20 ? number : "[REDACTED_CREDIT_CARD]"))
+    }
     let longNumber = String(repeating: "2", count: 10_000)
     try check("a long numeric identifier never extends a card immediately before it",
               Redaction.clean("4111111111111111 " + longNumber) == "[REDACTED_CREDIT_CARD] " + longNumber)
