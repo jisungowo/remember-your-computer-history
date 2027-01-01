@@ -188,11 +188,16 @@ struct PageNavigation: ViewModifier {
                         let inset = date ? 8 : top ? 0 : selected ? room * 0.25 : min(86, bounds.height * 0.2)
                         view.move(to:frame.minY - inset)
                     }
-                    if !acrossDays || previousY == view.contentView.bounds.minY { return }
-                    previousY = view.contentView.bounds.minY
+                    let reached = view.contentView.bounds.minY
+                    // Two requests for the same offset are not evidence that
+                    // the first one held. A lazy section may have moved again
+                    // between passes as its children became visible.
+                    if !acrossDays || previousY == reached && bounds.minY == reached { return }
+                    previousY = reached
                     continue
                 }
             }
+            previousY = nil
             if pass == 0, let day {
                 scroll.scrollTo("day\(max(day, store.days.first ?? day))", anchor:.top)
             } else if pass == 1, let parent {
