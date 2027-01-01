@@ -717,10 +717,10 @@ final class PressPins: @unchecked Sendable {
     @MainActor
     func selected(_ element: AXUIElement, app: AppInfo) {
         guard lock.withLock({ !stopped }) else { return }
-        let step = { [self] in
+        let step: @Sendable () -> Void = { [self] in
             guard lists.count < 16, !lists.contains(where: { $0.element == element }) else { return }
             lists.append((element, app.pid))
-            let end = { [weak self] in
+            let end: @Sendable () -> Void = { [weak self] in
                 guard let self else { return }
                 self.lists.removeAll { $0.element == element }
                 self.selection(element, app: app)
@@ -753,13 +753,13 @@ final class PressPins: @unchecked Sendable {
     @MainActor
     func selectedText(_ element: AXUIElement, app: AppInfo) {
         guard policy.configuration.recordContent, lock.withLock({ !stopped }) else { return }
-        let step = { [self] in
+        let step: @Sendable () -> Void = { [self] in
             generation &+= 1
             let current = generation
             if let index = texts.firstIndex(where: { $0.element == element }) { texts[index].generation = current }
             else if texts.count < 16 { texts.append((element, current)) }
             else { return }
-            let end = { [weak self] in
+            let end: @Sendable () -> Void = { [weak self] in
                 guard let self, let index = self.texts.firstIndex(where: { $0.element == element }),
                       self.texts[index].generation == current else { return }
                 self.texts.remove(at: index)
@@ -800,7 +800,7 @@ final class PressPins: @unchecked Sendable {
         let time = Moment.now, stamp = DispatchTime.now().uptimeNanoseconds
         let delays: [TimeInterval] = element == nil ? [0, 0.3, 0.8, 1.6] : [0]
         for (index, delay) in delays.enumerated() {
-            let step = { [weak self] in
+            let step: @Sendable () -> Void = { [weak self] in
                 guard let self, self.lock.withLock({ !self.stopped }), index == 0 || self.unopened[app.pid] == stamp else { return }
                 self.unopened[app.pid] = element == nil ? stamp : nil
                 // The next wheel can go to this one.
@@ -822,7 +822,7 @@ final class PressPins: @unchecked Sendable {
     func candidate(_ list: AXUIElement, of method: AppInfo, into front: AppInfo) {
         guard policy.configuration.recordKeyboardText,
               lock.withLock({ !stopped }) else { return }
-        let step = { [self] in
+        let step: @Sendable () -> Void = { [self] in
             guard lock.withLock({ !stopped }) else { return }
             var items: [Element] = []
             // Each word belongs to what has the focus while it is shown.
@@ -839,7 +839,7 @@ final class PressPins: @unchecked Sendable {
                 words[method.pid]?.time = .now
             }
             guard opening else { return }
-            let end = { [weak self] in
+            let end: @Sendable () -> Void = { [weak self] in
                 guard let self, let word = self.words.removeValue(forKey: method.pid), let last = word.reading else { return }
                 guard word.allowed, self.admits(word.front) else { self.note(.candidateBlocked); return }
                 self.note(.candidate)

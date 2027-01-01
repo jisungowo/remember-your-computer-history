@@ -72,7 +72,7 @@ enum Erase {
 
     static func segmentStart(_ name: String) -> Date? { names.date(from: name) }
     /// Every name of every session goes through this. It is never changed.
-    nonisolated(unsafe) private static let names: DateFormatter = {
+    private static let names: DateFormatter = {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = TimeZone(identifier: "UTC")

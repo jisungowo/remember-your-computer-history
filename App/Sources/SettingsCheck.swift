@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import RecorderCapture
+import struct os.OSAllocatedUnfairLock
 
 /// `--check-session settings`. What an Agent can read and change, and what it
 /// is told about the app. Sessions in a private folder with both groups off.
@@ -212,16 +213,17 @@ private func every(_ parent: URL) async throws -> [String] {
     defer { live.finish() }
     // Without a summary writer, and then with one that is off.
     if try ask(live, "update_settings", ["summaries": true], agreed: true)["error"] == nil { problems.append("summaries begin although there are none") }
-    var saved = false
+    let choice = OSAllocatedUnfairLock(initialState: false)
+    let saved: @Sendable () -> Bool = { choice.withLock { $0 } }
     let summaries = Summaries(live: live.root, memory: parent.appendingPathComponent("Memory"), instructions: { ("Write.", "test") },
-                              choice: (saved: { saved }, save: { saved = $0 })) { _, _ in Writing.Answer(text: note, model: "test") }
+                              choice: (saved: saved, save: { value in choice.withLock { $0 = value } })) { _, _ in Writing.Answer(text: note, model: "test") }
     live.summaries = summaries
     let settings = try ask(live, "get_settings")
     for name in Assistant.settings.keys where settings[name] == nil && !["summaries", "connectAgents", "disconnectAgents"].contains(name) { problems.append("\(name) cannot be read") }
     let asked = try ask(live, "update_settings", ["summaries": true])["error"] as? String ?? ""
     if !["OpenAI", "clipboard", "files of this Mac", "confirmed"].allSatisfy(asked.contains) || summaries.enabled { problems.append("records are sent before the user knows: \(asked)") }
-    if try ask(live, "update_settings", ["summaries": true, "confirmed": true])["summariesEnabled"] as? Bool != true || !summaries.enabled || !saved { problems.append("summaries do not begin") }
-    if try ask(live, "update_settings", ["summaries": false])["summariesEnabled"] as? Bool != false || summaries.enabled || saved { problems.append("ending them needs a question") }
+    if try ask(live, "update_settings", ["summaries": true, "confirmed": true])["summariesEnabled"] as? Bool != true || !summaries.enabled || !saved() { problems.append("summaries do not begin") }
+    if try ask(live, "update_settings", ["summaries": false])["summariesEnabled"] as? Bool != false || summaries.enabled || saved() { problems.append("ending them needs a question") }
     // Both groups on is more, off is less. Nothing is started here: the settings alone are looked at.
     let still = try open(parent.appendingPathComponent("Still"), start: false)
     for name in ["computer", "clipboard"] {
@@ -745,13 +747,22 @@ private func callers(_ parent: URL) async throws -> [String] {
     let last = log.list.first { $0["method"] as? String == "delete_records" }
     if last?["state"] as? String != "done" || (last?["answer"] as? [String: Any])?["deletedRows"] as? Int != 7 { problems.append("the answer is lost: \(String(describing: last))") }
     if seen.late != 0 || state("write_summaries")?.contains("nobody waited") != true { problems.append("a request goes on that nobody waits for: \(state("write_summaries") ?? "nothing")") }
-    // One that is already gone when it is its turn, before the main thread is free.
-    let gone = leave("pause")
-    Thread.sleep(forTimeInterval: 0.3)
-    close(gone)
-    Thread.sleep(forTimeInterval: 0.1)
-    try await Task.sleep(nanoseconds: 300_000_000)
-    if seen.paused != 1 { problems.append("a pause is made that nobody waits for") }
+    // Deliberately keep the main actor busy until the server has queued
+    // this request, then disconnect before it gets a turn.
+    func leaveDuringPause() -> Bool {
+        let gone = leave("pause")
+        defer { close(gone) }
+        let limit = ContinuousClock.now + .seconds(2)
+        while state("pause") != "running", ContinuousClock.now < limit {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        return state("pause") == "running"
+    }
+    if !leaveDuringPause() { problems.append("the pause never reached the queue") }
+    try await wait { state("pause") != "running" }
+    if seen.paused != 1 || state("pause")?.contains("nobody waited") != true {
+        problems.append("a pause is made that nobody waits for, or the cancellation is lost")
+    }
     withExtendedLifetime(server) {}
     return problems
 }

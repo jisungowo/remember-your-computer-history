@@ -232,7 +232,7 @@ func receiverChecks(_ app: FixtureApplication) throws {
             try session.stop()
             let row = sink.rows("mouse.drag").first
             try check("a drag to \(kept ? "nobody knows where" : "another application") does not end in the one it began in",
-                      (row != nil) == kept && row?.body["mouse"]?["destination"] == nil && (try !sink.rows("mouse.drag").contains { String(describing: $0.body).contains("sample-v1") }))
+                      (row != nil) == kept && row?.body["mouse"]?["destination"] == nil && !sink.rows("mouse.drag").contains { String(describing: $0.body).contains("sample-v1") })
         }
 
         let away = CGPoint(x: 40, y: 0), drags = try act([mine, nil], over: [mine], on: button, to: away).0.rows("mouse.drag")

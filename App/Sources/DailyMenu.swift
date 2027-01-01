@@ -55,7 +55,7 @@ final class DailyMenu: NSObject, NSMenuDelegate {
     }
 
     /// Said before, since afterwards there is no icon to ask.
-    static func hide(_ live: Live, agreed: () -> Bool = asksToHide) {
+    static func hide(_ live: Live, agreed: @MainActor () -> Bool = asksToHide) {
         guard agreed() else { return }
         DesktopOptions.apply(["hideMenuIcon": true], to: DesktopOptions.defaults(for: live.root))
     }

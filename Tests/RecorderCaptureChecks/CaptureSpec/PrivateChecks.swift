@@ -402,7 +402,7 @@ func privateChecks(_ app: FixtureApplication) throws {
         other.text.string = mark
         window.contentView?.addSubview(secret)
         app.setAccessibilityWindows([window, other.window])
-        func go(_ place: Fixture, _ focus: AnyObject? = nil) {
+        @MainActor func go(_ place: Fixture, _ focus: AnyObject? = nil) {
             app.fixtureWindow = place.window
             app.fixtureFocus = focus ?? place.text
             app.fixtureHit = focus ?? place.text

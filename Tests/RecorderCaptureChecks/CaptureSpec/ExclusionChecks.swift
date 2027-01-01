@@ -127,7 +127,7 @@ private func besidePageChecks(_ app: FixtureApplication) throws {
     try withHiddenWindow(app) { fixture in
         let window = fixture.window
         defer { app.fixtureHit = nil; app.fixtureFocus = fixture.text; window.setAccessibilityDocument(nil) }
-        func page(_ address: String?, holding: NSAccessibilityElement? = nil) -> (NSView, NSAccessibilityElement) {
+        @MainActor func page(_ address: String?, holding: NSAccessibilityElement? = nil) -> (NSView, NSAccessibilityElement) {
             let page = NSView(frame: window.contentView!.bounds), item = NSAccessibilityElement()
             page.setAccessibilityElement(true)
             page.setAccessibilityRole(.init(rawValue: "AXWebArea"))

@@ -92,10 +92,10 @@ struct TextSample<Node> {
     let selection: (range: NSRange?, text: String?, items: [Node]?)
 }
 
-@MainActor
 /// `perhaps`: a password is being typed, and nobody says where.
 enum Hiding { case no, perhaps, yes }
 
+@MainActor
 protocol CaptureNode {
     associatedtype Key: Hashable
     var key: Key { get }
@@ -395,7 +395,7 @@ extension Observation {
         var menuNodes = Set<Node.Key>()
         var areas: [(node: Node, dropping: Bool, primary: Bool)] = []
         var links = Set<Node.Key>()
-        var renderTree = scope == .tree
+        let renderTree = scope == .tree
         var budget = TreeBudget()
         var treeNodes = 0, truncated = false, unread: [MissingPart.Reason: Int] = [:]
         var passwords = Set<Node.Key>(), doubtful: [Node] = [], marked = false
