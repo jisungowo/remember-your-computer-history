@@ -479,10 +479,14 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     try PrivateFile.create(Data("---\ntitle: 汇总\ndescription: 上午。\napplications: [com.apple.finder]\n---\n上午核对。\n\n## Citations\n\n- `\(sources[0].id)`\n- \(old + sources[1].id)\n- \(old + gone)\n".utf8), at: whole)
     try await at.comeBack()
     guard let long = store.notes.first(where: \.long), let part = Passage.read(long.body).first(where: { $0.kind == "sources" }) else { at.expect(false, "summaries: the long one is there"); return at.problems }
-    let cited = part.text.map { ReaderView.cited(String($0.drop { "- ".contains($0) }).replacingOccurrences(of: "`", with: ""), in: store.notes)?.url }
+    let cited = part.text.map {
+        let path = String($0.drop { "- ".contains($0) }).replacingOccurrences(of: "`", with: "")
+        return ReaderView.cited(URL(fileURLWithPath: path), in: store.noteIndex)?.url
+    }
     at.expect(cited == [sources[0].url, sources[1].url, nil], "summaries: a source is found by its name in the folder that is used, and only there")
     try FileManager.default.removeItem(at: whole)
     try await at.comeBack()
+    at.expect(store.noteIndex[long.id] == nil, "summaries: a removed file leaves the lookup table too")
     store.byTopic = true
     try await at.pass()
     store.openedTopics = ["topic/核对周报"]

@@ -146,12 +146,11 @@ extension DesktopStore {
     }
     func refreshVisits() {
         // 重读后仍用原来的日期和阅读位置。只替换旧摘要引用，已移除的全文退回列表。
-        let index = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
         func refreshed(_ old:Location) -> Location {
             var item = old
             item.records.match = nil
             if let id = old.reader?.id {
-                item.reader = index[id]
+                item.reader = noteIndex[id]
                 if item.reader == nil {
                     item.section = ""; item.toggles = []; item.target = nil
                     item.anchor = nil; item.readingY = nil; item.term = ""
@@ -264,7 +263,7 @@ extension DesktopStore {
     private var locatedSummaryDay:Int? {
         guard let anchor else { return nil }
         if anchor.hasPrefix("day"), let d = Int(anchor.dropFirst(3)), days.contains(d) { return d }
-        if let id = anchor.split(separator:"/").last, let n = inTime.first(where: { $0.id == id }) {
+        if let n = noteIndex.row(anchor), n.end > interval.lowerBound && n.start < interval.upperBound {
             return max(days.first ?? day,n.day)
         }
         return nil
@@ -284,7 +283,7 @@ extension DesktopStore {
         let matches = all.filter { $0.start < span.upperBound && $0.end > span.lowerBound }
         // 只在旧档案没有下层明细时定位到六小时汇总，汇总内的空档不算命中。
         guard let note = matches.first(where:{ !$0.long }) ?? matches.first(where:{ n in
-            n.long && rows.contains(n) && !notes.contains(where:n.holds)
+            n.long && rows.contains(n) && !noteIndex.overlapping(n.start ..< max(n.start, n.end)).contains(where:n.holds)
         }) else { return }
         // 同一份摘要可能在多个主题出现。仅在命中具体时段后切到唯一的时间位置。
         if byTopic { byTopic = false }

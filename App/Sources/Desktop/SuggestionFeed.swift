@@ -35,12 +35,12 @@ struct SuggestionFeed {
 
     /// Use the same global evidence and legacy deduplication as the AI tools.
     /// Folding a summary, or moving to a different day, never expires a card.
-    static func load(notes: [Note], now: Date = Date()) async throws -> Self {
-        try await DesktopQuery.read { _ in try collect(notes: notes, now: now) }
+    static func load(_ index: NoteIndex, now: Date = Date()) async throws -> Self {
+        try await DesktopQuery.read { _ in try collect(index, now: now) }
     }
 
-    static func collect(notes: [Note], now: Date) throws -> Self {
-        let index = Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0) })
+    static func collect(_ index: NoteIndex, now: Date) throws -> Self {
+        let notes = index.all
         let cards = SummaryFile.suggestions(notes.map(\.file), now: now)
         var partial = notes.contains { !$0.readable }
         var items = [Idea]()

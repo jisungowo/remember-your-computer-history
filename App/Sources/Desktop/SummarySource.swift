@@ -8,7 +8,13 @@ struct Note: Identifiable, Hashable, Sendable {
     fileprivate let mark: Notes.Mark?
     let readable: Bool
     var url: URL { file.url }
-    var id: String { file.id }
+    let id: String
+    fileprivate init(file: SummaryFile, mark: Notes.Mark?, readable: Bool) {
+        self.file = file
+        self.mark = mark
+        self.readable = readable
+        id = file.id
+    }
     var start: Date { file.start }
     var end: Date { file.end }
     var long: Bool { file.level == .long }
@@ -63,8 +69,7 @@ enum Notes {
         }
     }
 
-    static func load() throws -> [Note] {
-        let folder = DesktopQuery.get().summaries
+    static func load(in folder: URL = DesktopQuery.get().summaries) throws -> [Note] {
         let (previous, ticket) = lock.withLock { generation += 1; return (known, generation) }
         let files: [URL]
         do { files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) }
@@ -103,10 +108,11 @@ enum Notes {
         return result
     }
 
+    /// Filtering preserves the order already established by load.
     static func timeline(_ all: [Note]) -> [Note] {
         let longs = SummaryFile.Longs(all.filter { $0.long && $0.readable }.map(\.file))
         return all.filter { note in
             note.long || !longs.around(note.file).contains { note.end <= $0.end && $0.holds(note.file) }
-        }.sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+        }
     }
 }

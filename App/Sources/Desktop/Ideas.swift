@@ -111,12 +111,12 @@ extension DesktopStore {
         let current = versions.notes
         composer.feed.status = .loading
         do {
-            let updated = try await SuggestionFeed.load(notes:notes)
+            let updated = try await SuggestionFeed.load(noteIndex)
             guard !Task.isCancelled, versions.notes == current else { return }
             composer.feed = updated
         } catch {
             guard !Task.isCancelled, versions.notes == current else { return }
-            let index = Dictionary(uniqueKeysWithValues: notes.map { ($0.id,$0) })
+            let index = noteIndex
             composer.feed.items.removeAll { item in
                 index[item.id] != item.origin || item.sources.contains { index[$0.id] != $0 }
             }

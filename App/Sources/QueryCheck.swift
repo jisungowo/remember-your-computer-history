@@ -929,15 +929,31 @@ private func desktopNotes(_ store: Store) throws -> [String] {
     try PrivateFile.create(Data(first.utf8), at: short)
     try PrivateFile.create(Data(second.utf8), at: long)
     let notes = try Notes.load()
-    let cards = try SuggestionFeed.collect(notes: notes, now: query.now())
+    let index = NoteIndex(newestFirst: notes)
+    let cards = try SuggestionFeed.collect(index, now: query.now())
     guard notes.count == 2, let note = notes.first(where: { !$0.long }), note.body == "Body",
           Notes.timeline(notes).map(\.id) == [long.lastPathComponent],
           cards.items.count == 1, cards.items.first?.origin.id == note.id else { return ["a folded legacy suggestion was lost"] }
+    guard index.row(note.id) == note, index.row("topic/a/" + note.id) == note,
+          index.row(note.id + "/") == nil, index.row("other" + note.id) == nil,
+          index.row("topic/missing") == nil, NoteIndex()[note.id] == nil else { return ["wrong note for row"] }
+    // Include coincident starts, overlapping long/short summaries, exact
+    // boundaries and times outside the list. Compare to the direct definitions.
+    for seconds in [-1, 0, 899, 900, 901, 21_599, 21_600, 21_601] {
+        let time = start.addingTimeInterval(Double(seconds))
+        let span = time ..< time.addingTimeInterval(1)
+        let matches = notes.filter { $0.end > span.lowerBound && $0.start < span.upperBound }
+        let previous = notes.first { $0.end <= time }
+        guard index.overlapping(span) == matches, index.previous(before: time) == previous else {
+            return ["wrong indexed window at \(seconds)"]
+        }
+    }
     try PrivateFile.replace(short, with: Data(first.replacingOccurrences(of: "Body", with: "Next").utf8))
     guard note.body.isEmpty, try Notes.load().first(where: { !$0.long })?.body == "Next" else { return ["stale body after rewrite"] }
     try FileManager.default.removeItem(at: short)
     let after = try Notes.load()
-    guard after.count == 1, try SuggestionFeed.collect(notes: after, now: query.now()).items.isEmpty else {
+    let current = NoteIndex(newestFirst: after)
+    guard after.count == 1, current[note.id] == nil, try SuggestionFeed.collect(current, now: query.now()).items.isEmpty else {
         return ["stale card after deletion"]
     }
     return []

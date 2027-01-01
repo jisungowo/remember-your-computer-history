@@ -139,7 +139,7 @@ struct SummaryBlock: View {
                 Button(Words.common.chooseAI) { store.settings(.ai) }
             }
             HStack(spacing:16) {
-                if let previous = store.notes.first(where:{ $0.end <= store.interval.lowerBound }) {
+                if let previous = store.noteIndex.previous(before: store.interval.lowerBound) {
                     Button(Words.summaries.previousSummary) { store.openNote(previous) }.buttonStyle(.link)
                 }
                 Button(Words.mainUI.viewRecords) {
@@ -442,14 +442,13 @@ struct ReaderView:View {
         }.destination("para\(p.id)",store)
     }
     /// 引用里可能只有文件名，也可能是数据搬家以前的路径。文件名不会重复，按它在现有的摘要里找。
-    static func cited(_ path:String,in notes:[Note]) -> Note? {
-        let name = URL(fileURLWithPath:path).lastPathComponent
-        return notes.first { $0.url.lastPathComponent == name }
+    static func cited(_ url: URL, in notes: NoteIndex) -> Note? {
+        notes[url.lastPathComponent]
     }
     @ViewBuilder private func citation(_ line:String,_ id:Int) -> some View {
         let written = String(line.drop(while:{ $0 == "-" || $0 == " " })).replacingOccurrences(of:"\u{60}",with:"")
         let url = URL(fileURLWithPath:written), name = url.lastPathComponent
-        let prior = Self.cited(written,in:store.notes), path = prior?.url.path ?? written
+        let prior = Self.cited(url, in: store.noteIndex), path = prior?.url.path ?? written
         let folder = url.deletingLastPathComponent().lastPathComponent
         let segment = DesktopQuery.date(String(folder.prefix(11)) + folder.dropFirst(11).replacingOccurrences(of:"-",with:":"))
         HStack {

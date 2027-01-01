@@ -137,7 +137,8 @@ final class DesktopStore {
     let stats = StatsSource()
     let results = Matches()
     var search = SearchState()
-    var notes = [Note]()
+    private(set) var noteIndex = NoteIndex()
+    var notes: [Note] { noteIndex.all }
     var reader: Note?
     var readerSection = ""
     /// Each goes up when its source has to be read again. What is shown stays
@@ -167,13 +168,19 @@ final class DesktopStore {
         loading = true
         reloadTask = Task {
             do {
-                let fetched = try await DesktopQuery.read { _ in try Notes.load() }
+                let previous = notes
+                let fetched = try await DesktopQuery.read { query -> NoteIndex? in
+                    let loaded = try Notes.load(in: query.summaries)
+                    return loaded == previous ? nil : NoteIndex(newestFirst: loaded)
+                }
                 guard !Task.isCancelled else { return }
-                let moves = page == .summary && query.isEmpty && notes != fetched
+                let moves = fetched != nil && page == .summary && query.isEmpty
                 if moves { keepPlace() }
-                notes = fetched; failure = ""; refreshVisits()
+                if let fetched { noteIndex = fetched }
+                failure = ""
+                refreshVisits()
                 if moves { settle() }
-                if let old = reader { reader = fetched.first { $0.id == old.id } }
+                if let old = reader { reader = noteIndex[old.id] }
             } catch { guard !Task.isCancelled else { return }; failure = L("无法读取摘要文件。请检查电脑历史的数据目录。","Couldn’t read summaries. Check your data folder.") }
             now = Date(); loading = false
             versions.notes += 1
@@ -210,7 +217,7 @@ final class DesktopStore {
         composer.feed = SuggestionFeed()
         composer.proposal = nil
         composer.proposalDrafts = [:]
-        notes.removeAll()
+        noteIndex = NoteIndex()
         reader = nil
         savedPages.removeAll()
         history.removeAll()
@@ -221,10 +228,7 @@ final class DesktopStore {
         loading = false
     }
 
-    var inTime:[Note] {
-        let span = interval
-        return notes.filter { $0.end > span.lowerBound && $0.start < span.upperBound }
-    }
+    var inTime: [Note] { noteIndex.overlapping(interval) }
     var shown:[Note] {
         let all = inTime
         if scale == .day && range != nil {

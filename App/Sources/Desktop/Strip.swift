@@ -279,7 +279,7 @@ private struct PointedStrip:View {
     let press:(Int)->Void
     var body:some View {
         let hovered = day && store.page == .summary ? (pointed.id ?? store.target).flatMap { id in
-            store.notes.first { $0.id == id || id.hasSuffix("/" + $0.id) }
+            store.noteIndex.row(id)
         } : nil
         StripPlot(points:points,measure:.duration,day:day,now:now,bounds:bounds,hovered:hovered,probe:nil,press:press)
     }
