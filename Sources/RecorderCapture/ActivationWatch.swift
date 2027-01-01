@@ -12,7 +12,7 @@ final class ActivationWatch {
     private let focus: ActivationFocus
     private(set) var sequence: UInt64 = 0
     private let registration: ActivationRegistration
-    private var observer: AXObserver?
+    private var observer: AXSubscription?
     private(set) var failed = false
     var ready: Bool { observer != nil }
 
@@ -34,10 +34,14 @@ final class ActivationWatch {
         Self.queue.addOperation(registration)
     }
 
-    fileprivate func attach(_ port: AXObserver?) {
+    fileprivate func attach(_ port: AXSubscription?) {
         guard let port, recipient.current else { failed = true; return }
         observer = port
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(port), .commonModes)
+        port.attach { [weak self] _, name in
+            guard let self else { return }
+            self.sequence &+= 1
+            self.changed(self, name == kAXApplicationDeactivatedNotification ? .inactive : .active)
+        }
         focus.check(self)
     }
 
@@ -47,15 +51,9 @@ final class ActivationWatch {
         changed(self, .initialFocus)
     }
 
-    fileprivate func receive(_ port: AXObserver, _ name: CFString) {
-        guard observer === port else { return }
-        sequence &+= 1
-        changed(self, name as String == kAXApplicationDeactivatedNotification ? .inactive : .active)
-    }
-
     deinit {
         registration.cancel()
-        if let observer { CFRunLoopSourceInvalidate(AXObserverGetRunLoopSource(observer)) }
+        observer?.invalidate()
     }
 }
 
@@ -130,23 +128,15 @@ private final class ActivationRegistration: Operation, @unchecked Sendable {
         }
     }
 
-    private func subscribe() -> AXObserver? {
-        var port: AXObserver?
-        guard AXObserverCreate(pid, { port, _, name, context in
-            guard let context else { return }
-            MainActor.assumeIsolated {
-                let work = Unmanaged<ActivationRegistration>.fromOpaque(context).takeUnretainedValue()
-                work.listener?.receive(port, name)
-            }
-        }, &port) == .success, let port else { return nil }
+    private func subscribe() -> AXSubscription? {
+        guard let port = AXSubscription(pid) else { return nil }
         let application = AXUIElementCreateApplication(pid)
         beforeAdding?()
         var subscribed = false
         for name in [kAXApplicationActivatedNotification, kAXFocusedWindowChangedNotification,
                      kAXFocusedUIElementChangedNotification, kAXApplicationDeactivatedNotification] {
             guard !isCancelled else { return nil }
-            if AXObserverAddNotification(port, application, name as CFString,
-                                         Unmanaged.passUnretained(self).toOpaque()) == .success,
+            if port.add(name, to: application) == .success,
                name != kAXApplicationDeactivatedNotification { subscribed = true }
         }
         return subscribed ? port : nil

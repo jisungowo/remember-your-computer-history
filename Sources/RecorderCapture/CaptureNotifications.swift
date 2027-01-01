@@ -5,35 +5,23 @@ import ApplicationServices
 @MainActor
 final class CandidateWatch {
     let app: AppInfo
-    private var observer: AXObserver?
+    private let observer: AXSubscription
     private let changed: (AXUIElement) -> Void
 
     init?(_ app: AppInfo, changed: @escaping (AXUIElement) -> Void) {
         self.app = app
         self.changed = changed
-        var port: AXObserver?
-        guard AXObserverCreate(app.pid, { port, element, _, context in
-            guard let context else { return }
-            MainActor.assumeIsolated {
-                let owner = Unmanaged<CandidateWatch>.fromOpaque(context).takeUnretainedValue()
-                guard owner.observer === port else { return }
-                owner.changed(element)
-            }
-        }, &port) == .success, let port else { return nil }
+        guard let port = AXSubscription(app.pid) else { return nil }
         let application = AXUIElementCreateApplication(app.pid)
         AXUIElementSetMessagingTimeout(application, 0.2)
         var subscribed = false
         for name in [kAXSelectedChildrenChangedNotification, kAXSelectedRowsChangedNotification, kAXSelectedCellsChangedNotification]
-        where AXObserverAddNotification(port, application, name as CFString, Unmanaged.passUnretained(self).toOpaque()) == .success {
+        where port.add(name, to: application) == .success {
             subscribed = true
         }
         guard subscribed else { return nil }
         observer = port
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(port), .commonModes)
-    }
-
-    deinit {
-        if let observer { CFRunLoopSourceInvalidate(AXObserverGetRunLoopSource(observer)) }
+        port.attach { [weak self] element, _ in self?.changed(element) }
     }
 }
 
@@ -44,7 +32,7 @@ final class CandidateWatch {
 final class CaptureNotifications {
     private var activation: (center: NotificationCenter, token: NSObjectProtocol)?
     private var deactivation: NSObjectProtocol?
-    private var observer: AXObserver?
+    private var observer: AXSubscription?
     private var app: AppInfo?
     // Registration can pump the run loop. Stopping or starting again for
     // the same application retires the earlier attempt, even before a port exists.
@@ -166,18 +154,7 @@ final class CaptureNotifications {
         // poll usable and retry registration on the next fresh observation.
         self.app = app
         self.changed = changed
-        var created: AXObserver?
-        let result = AXObserverCreate(app.pid, { observer, element, name, context in
-            guard let context else { return }
-            // The source below is installed only on the main run loop.
-            MainActor.assumeIsolated {
-                let receiver = Unmanaged<CaptureNotifications>.fromOpaque(context).takeUnretainedValue()
-                guard receiver.observer === observer else { return }
-                receiver.receive(name as String, element: element)
-            }
-        }, &created)
-        registration?("AXObserverCreate", result)
-        guard result == .success, let created, attempt == started else { return }
+        guard let created = AXSubscription(app.pid, report: registration), attempt == started else { return }
         self.observer = created
         self.sameFocus = sameFocus
         self.menuOpened = menuOpened
@@ -200,7 +177,7 @@ final class CaptureNotifications {
         attempts = 4 // Initial registration, then up to three independently successful AX observations.
         retryMissing(app: app, ownWindow: ownWindow)
         if observer === created {
-            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+            created.attach { [weak self] element, name in self?.receive(name, element: element) }
         }
     }
 
@@ -208,12 +185,11 @@ final class CaptureNotifications {
         guard !missing.isEmpty, attempts > 0, let observer, self.app == app,
               app.isCurrent(ownWindow: ownWindow), self.observer === observer else { return }
         let application = AXUIElementCreateApplication(app.pid)
-        let context = Unmanaged.passUnretained(self).toOpaque()
         let names = missing
         missing.removeAll()
         attempts -= 1
         for name in names {
-            let status = registrationFailure?(name) ?? AXObserverAddNotification(observer, application, name as CFString, context)
+            let status = registrationFailure?(name) ?? observer.add(name, to: application)
             guard self.observer === observer else { return }
             registration?(name, status)
             guard self.observer === observer else { return }
@@ -324,7 +300,7 @@ final class CaptureNotifications {
         selectedList = nil
         afterClick = nil
         cancelRetry()
-        if let observer { CFRunLoopSourceInvalidate(AXObserverGetRunLoopSource(observer)) }
+        observer?.invalidate()
         observer = nil
         missing.removeAll()
         attempts = 0
@@ -355,7 +331,7 @@ final class CaptureNotifications {
         selectedList?.invalidate()
         earlyClick?.invalidate()
         afterClick?.invalidate()
-        if let observer { CFRunLoopSourceInvalidate(AXObserverGetRunLoopSource(observer)) }
+        observer?.invalidate()
         retry?.invalidate()
         if let deactivation { activation?.center.removeObserver(deactivation) }
         if let activation { activation.center.removeObserver(activation.token) }

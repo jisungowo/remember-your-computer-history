@@ -1,45 +1,11 @@
 import CoreGraphics
 import Foundation
-import struct os.OSAllocatedUnfairLock
-
-/// Each event port carries an opaque number, never a pointer to an object.
-/// Allocate it before creating the port, then publish a complete handler
-/// before adding the source to its run loop. A stale number never works again.
-struct TapRegistry<Handler: Sendable>: Sendable {
-    private struct State: Sendable {
-        var last: UInt = 0
-        var handlers: [UInt: Handler] = [:]
-    }
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    func reserve() -> UInt? {
-        state.withLock {
-            guard $0.last < .max else { return nil }
-            $0.last += 1
-            return $0.last
-        }
-    }
-
-    func publish(_ handler: Handler, for id: UInt) {
-        state.withLock { $0.handlers[id] = handler }
-    }
-
-    func handler(_ id: UInt) -> Handler? {
-        state.withLock { $0.handlers[id] }
-    }
-
-    /// Release captured objects outside the lock, including during reentry.
-    func remove(_ id: UInt) -> Bool {
-        let old = state.withLock { $0.handlers.removeValue(forKey: id) }
-        return old != nil
-    }
-}
 
 /// Delivery belongs to the main actor. A deinitializer may remove a
 /// callback from a different thread.
 package final class PassiveTapCallback: Sendable {
     private typealias Receiver = @MainActor @Sendable (CGEventType, CGEvent) -> Void
-    private static let callbacks = TapRegistry<Receiver>()
+    private static let callbacks = CallbackRegistry<Receiver>()
     private let id: UInt
     package var context: UnsafeMutableRawPointer { UnsafeMutableRawPointer(bitPattern: id)! }
 

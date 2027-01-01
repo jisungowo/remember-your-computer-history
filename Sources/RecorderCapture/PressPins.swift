@@ -1479,7 +1479,7 @@ private final class PressThread: Thread, @unchecked Sendable {
         let disabled: @Sendable () -> Void
         let receive: @Sendable (CGEventType, CGEvent) -> Void
     }
-    private static let callbacks = TapRegistry<Box>()
+    private static let callbacks = CallbackRegistry<Box>()
 
     /// Without a process the port covers the whole login session.
     static func install(pid: pid_t?, mask: CGEventMask, disabled: @escaping @Sendable () -> Void,
