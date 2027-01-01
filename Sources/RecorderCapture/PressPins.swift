@@ -492,6 +492,10 @@ final class PressPins: @unchecked Sendable {
     /// in for it. Nil leaves the scroll out.
     private func scrolled(_ wheel: Wheel, app named: AppInfo?) -> PressPin? {
         let target = pid_t(truncatingIfNeeded: wheel.facts.target), apps = lock.withLock { observed }
+        // The pointer may supply a missing target but cannot override an
+        // explicit one. Leave a known excluded process (including this app)
+        // out before listing windows or asking the main thread for an AX hit.
+        if named == nil, target != 0, apps[target] == nil { note(.outOfScope); return nil }
         let answer = named?.pid ?? owner(at: wheel.point, windowsAt(wheel.point))
         guard let app = named ?? apps[target] ?? (target == 0 ? answer.flatMap { apps[$0] } : nil) else { note(.outOfScope); return nil }
         if answer == app.pid {

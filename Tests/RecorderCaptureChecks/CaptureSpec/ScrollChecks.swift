@@ -22,7 +22,31 @@ func scrollChecks(_ app: FixtureApplication) throws {
         app.fixtureFocus = fixture.button.cell
         app.fixtureHit = text
         defer { area.removeFromSuperview(); app.fixtureHit = nil; app.fixtureFocus = fixture.text }
-        func move(to y: CGFloat) {
+        // One declined gesture, not a hit test for each wheel event.
+        // A subsequent event with no target still needs the system's answer.
+        do {
+            let sink = Sink(), session = daily(sink)
+            try session.start(pollingInterval:nil)
+            try session.captureOwnAX(window:fixture.window)
+            var lists = 0, hits = 0
+            let send = try session.watchOwnSessionPress(windows:{ lists += 1; return [] }) { _ in hits += 1; return getpid() }
+            let before = sink.suppressed.count
+            for _ in 0..<12 {
+                let other = try wheel(-5)
+                other.setIntegerValueField(.eventTargetUnixProcessID, value:Int64(getpid()) + 1)
+                send(.scrollWheel, other)
+            }
+            try check("a known excluded scroll counts once without inspecting any windows",
+                      lists == 0 && hits == 0 && sink.suppressed.count == before + 1)
+            let unknown = try wheel(-10)
+            unknown.setIntegerValueField(.eventTargetUnixProcessID, value:0)
+            send(.scrollWheel, unknown)
+            try session.stop()
+            try check("a missing process uses the verified pointer and only its own gesture",
+                      lists == 1 && hits == 1 && sink.rows("mouse.scroll").count == 1 &&
+                      number(sink.rows("mouse.scroll").first?.body["scroll"]?["events"]) == 1)
+        }
+        @MainActor func move(to y: CGFloat) {
             area.contentView.scroll(to: NSPoint(x: 0, y: y))
             area.reflectScrolledClipView(area.contentView)
         }
