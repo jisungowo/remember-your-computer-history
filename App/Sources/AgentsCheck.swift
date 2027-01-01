@@ -95,6 +95,19 @@ func checkAgents(in parent: URL) throws {
         let before = try Data(contentsOf: codex), was = next.state(.codex), left = next.disconnect(.codex).left, now = try Data(contentsOf: codex)
         try require(was == state && now == before && next.state(.codex) == state && left.isEmpty == (state == .off) && next.doubts.isEmpty == (state != .unclear), "\(head.suffix(40).replacingOccurrences(of: "\n", with: " ")) is \(state), and stays")
     }
+    // Example text inside a real table cannot supply its command. A
+    // duplicate table or an unclosed value is never safe to edit.
+    let header = "[mcp_servers.mac-history]\n"
+    let example = "example = \"\"\"\ncommand = \"\(program)\"\nargs = [\"--mcp\"]\n\"\"\"\n"
+    let samples = (0..<600).map { "[projects.\"\($0)\"]\nactive = true\n" }.joined()
+    let invocation = "command = '\(program)'\nargs = ['--mcp', ]\n"
+    let beforeTable = samples + "[demo]\n" + example
+    guard let parsed = AgentTable(beforeTable + header + invocation + "[next]\nother = 1\n") else { throw PrivateFile.invalid }
+    try require(parsed.calls(program) && parsed.removingRegistration() == beforeTable + "[next]\nother = 1\n",
+                "only the matching table is removed from a large file")
+    try require(AgentTable(header + example)?.calls(program) == false &&
+                AgentTable(header + invocation + header) == nil && AgentTable(samples + "bad = [") == nil,
+                "example commands do not connect and ambiguous tables stay untouched")
     // All servers in one value leave no room for a table.
     for text in ["mcp_servers = { other = { command = \"/x\" } }\n", "mcp_servers.other.command = \"/x\"\n"] {
         try Data(text.utf8).write(to: codex)

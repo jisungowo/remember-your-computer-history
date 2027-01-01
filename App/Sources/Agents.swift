@@ -136,7 +136,7 @@ struct Agents: Sendable {
         return Agents(home: home, executable: executable, skill: skill, earlier: replaced, located: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0).map(isApplication) == true }, program: { agent in
             guard let command = agent.command else { return nil }
             return ((agent == .codex ? [Codex.bundled] : []) + places.map { $0 + "/" + command }).first(where: FileManager.default.isExecutableFile)
-        }, run: execute)
+        }, run: { execute($0, $1) })
     }
 
     // MARK: The places
@@ -194,7 +194,11 @@ struct Agents: Sendable {
             guard let there = try OthersFiles.read(file) else { return .nothing }
             text = there
         } catch { return .unclear }
-        if agent.place.toml { return Self.table(text).map { $0 == nil ? .nothing : Self.calls($0!, executable) ? .ours : .other } ?? .unclear }
+        if agent.place.toml {
+            guard let table = AgentTable(text) else { return .unclear }
+            guard table.present else { return .nothing }
+            return table.calls(executable) ? .ours : .other
+        }
         guard text.contains(where: { !$0.isWhitespace }) else { return .nothing }
         guard let found = member(text, of: agent) else { return .unclear }
         guard let entry = found else { return .nothing }
@@ -217,7 +221,7 @@ struct Agents: Sendable {
     /// The entry as it is now, to be compared with what was registered.
     private func registered(_ agent: Agent) -> String? {
         guard let file = settings(agent), let text = try? OthersFiles.read(file) else { return nil }
-        if agent.place.toml { return Self.table(text).flatMap { $0 }?.joined(separator: "\n") }
+        if agent.place.toml { return AgentTable(text)?.registration }
         guard let entry = member(text, of: agent) ?? nil else { return nil }
         return (try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys, .fragmentsAllowed])).map { String(decoding: $0, as: UTF8.self) }
     }
@@ -230,38 +234,6 @@ struct Agents: Sendable {
             // The user speaks of it in other words, or has changed the sentence.
             return text.contains("mac_history_") || text.contains("mac-history") ? .other : .nothing
         } catch { return .unclear }
-    }
-
-    /// The table of this server, as its lines. Nil inside if there is none, nil
-    /// if the file is written in a way that is not understood here.
-    private static func table(_ text: String) -> [String]?? {
-        guard let lines = OthersFiles.toml(text) else { return .none }
-        func bare(_ index: Int) -> String { lines[index].top ? lines[index].text.trimmingCharacters(in: .whitespacesAndNewlines) : "" }
-        let heads = lines.indices.filter { bare($0).hasPrefix("[") }, own = heads.filter { matches(bare($0), head) != nil }
-        // All servers in one value leave no room for another table.
-        guard !lines[..<(heads.first ?? lines.endIndex)].indices.contains(where: { matches(bare($0), root) != nil }) else { return .none }
-        guard let start = own.first else {
-            return lines.indices.contains { !bare($0).hasPrefix("#") && matches(bare($0), #"(?:^|[.\[{,\s])"# + name + #"\s*[.\]=]"#) != nil } ? .none : .some(nil)
-        }
-        guard own.count == 1 else { return .none }
-        var end = heads.first { $0 > start } ?? lines.endIndex
-        while bare(end - 1).isEmpty, lines[end - 1].top { end -= 1 }
-        return .some(lines[start..<end].map(\.text))
-    }
-    private static func calls(_ table: [String], _ executable: String) -> Bool {
-        var command: String?, arguments: String?
-        for line in table.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) {
-            if let found = matches(line, #"^command\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$"#) { command = found[1] + found[2] }
-            if let found = matches(line, #"^args\s*=\s*\[\s*(?:"([^"\\]*)"|'([^']*)')\s*,?\s*\]\s*(?:#.*)?$"#) { arguments = found[1] + found[2] }
-        }
-        return command == executable && arguments == "--mcp"
-    }
-    private static let root = #"^(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*[.=]"#
-    private static let name = #"(?:mac-history|"mac-history"|'mac-history')"#
-    private static let head = #"^\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*"# + name + #"\s*\]\s*(?:#.*)?$"#
-    private static func matches(_ line: String, _ pattern: String) -> [String]? {
-        guard let rule = try? NSRegularExpression(pattern: pattern), let found = rule.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return nil }
-        return (0..<found.numberOfRanges).map { Range(found.range(at: $0), in: line).map { String(line[$0]) } ?? "" }
     }
 
     // MARK: Who there is
@@ -475,7 +447,10 @@ struct Agents: Sendable {
             if lined {
                 let alone = kept.made.contains(file.path) && !new.contains { !$0.isWhitespace }
                 if new != old, (alone ? try? FileManager.default.removeItem(at: file) : try? OthersFiles.write(new, to: file)) == nil { out.left.append(englishReceipts ? "\(agent.receiptName): Couldn’t remove the reminder in \(short(file))." : "\(agent.name)：那句提示去不掉，在 \(short(file))。"); continue }
-                keep { ($0.made.remove(file.path), $0.lined.remove(file.path)) }
+                keep { saved in
+                    saved.made.remove(file.path)
+                    saved.lined.remove(file.path)
+                }
             }
             if new.contains("mac_history_") || new.contains("mac-history") {
                 out.left.append(englishReceipts ? "\(agent.receiptName): Kept other references to mac-history in \(short(file))." : "\(agent.name)：\(short(file)) 里还提到 mac-history，不是这个应用加的那一句，保留了。")
@@ -490,19 +465,15 @@ struct Agents: Sendable {
         guard let file = settings(agent), let old = try? OthersFiles.read(file) ?? "" else { return }
         if agent.place.toml {
             // Only where the whole is understood.
-            guard let now = Self.table(old), (now == nil) == on else { return }
+            guard let now = AgentTable(old), now.present != on else { return }
             let fresh = !exists(file) && !isLink(file), table = "\n[mcp_servers.\(Self.entry)]\ncommand = \"\(executable)\"\nargs = [\"--mcp\"]\n"
             if on {
                 guard (try? OthersFiles.write(old + (old.isEmpty || old.utf8.last == 10 ? "" : "\n") + table, to: file)) != nil, fresh else { return }
                 keep { $0.made.insert(file.path) }
                 return
             }
-            guard let own = now, let all = OthersFiles.toml(old), let start = all.indices.first(where: { all[$0].top && all[$0...].prefix(own.count).map(\.text) == own }) else { return }
-            var rest = all.map(\.text)
-            rest.removeSubrange(start..<start + own.count)
-            // The blank line that came with it.
-            if start > 0, rest[start - 1].isEmpty, rest[start...].first.map(\.isEmpty) ?? true { rest.remove(at: start - 1) }
-            let new = rest.joined(separator: "\n"), alone = kept.made.contains(file.path) && !new.contains { !$0.isWhitespace }
+            guard let new = now.removingRegistration() else { return }
+            let alone = kept.made.contains(file.path) && !new.contains { !$0.isWhitespace }
             guard (alone ? try? FileManager.default.removeItem(at: file) : try? OthersFiles.write(new, to: file)) != nil else { return }
             keep { $0.made.remove(file.path) }
             return
