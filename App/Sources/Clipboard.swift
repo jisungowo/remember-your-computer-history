@@ -3,6 +3,7 @@ import CryptoKit
 import Foundation
 import RecorderCapture
 import RecorderStore
+import struct os.OSAllocatedUnfairLock
 
 /// One row per observed clipboard change, whatever wrote it. Rows are never
 /// merged here. Formats and marks are kept as the writer gave them. What a
@@ -111,6 +112,13 @@ enum Clipboard {
         let seen: Moment
         let count, done: Int
 
+        // Count and mask the *whole* text, even when only its prefix is
+        // saved. Small copies and concealed values stay on the direct path.
+        var largeText: Bool {
+            guard let contents, let text = contents.text else { return false }
+            return text.utf16.count > Clipboard.limit && !isHidden(contents.types)
+        }
+
         func encoded() -> Data? {
             let (body, missing) = Clipboard.row(contents)
             var row = body, facts = RecordFacts(.clipboard, seen)
@@ -121,6 +129,34 @@ enum Clipboard {
             row["change"] = count
             if count - done > 1 { row["missed"] = count - done - 1 }
             return try? JSONSerialization.data(withJSONObject: row)
+        }
+    }
+
+    /// One immutable input. A caller can collect it synchronously at a
+    /// session boundary. The worker never calls the main thread or writes.
+    @MainActor final class Preparation {
+        let date: Date
+        let count: Int
+        private let result = OSAllocatedUnfairLock<Data?>(initialState: nil)
+        private let work: DispatchWorkItem
+
+        init(_ change: Change) {
+            date = change.seen.date
+            count = change.count
+            work = DispatchWorkItem(qos: .userInitiated) { [result] in
+                let data = change.encoded()
+                result.withLock { $0 = data }
+            }
+            DispatchQueue.global(qos: .userInitiated).async(execute: work)
+        }
+
+        func whenReady(_ collect: @escaping @MainActor @Sendable () -> Void) {
+            work.notify(queue: .main) { collect() }
+        }
+
+        func collect() -> Data? {
+            work.wait()
+            return result.withLock { $0 }
         }
     }
 

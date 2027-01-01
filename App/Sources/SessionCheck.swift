@@ -53,6 +53,9 @@ func sessionCheck(_ test: String) async throws {
         let recovery = parent.appendingPathComponent("Recovery")
         try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
         try DailyStatus.recoveryCheck(in: recovery)
+        #if !MAC_HISTORY_DISTRIBUTION
+        try await checkLargeCopies(in: parent.appendingPathComponent("LargeCopies"))
+        #endif
     case "settings": try await checkSettings(in: parent)
     case "query": try checkQuery(in: parent)
     case "install": try checkInstall(in: parent)

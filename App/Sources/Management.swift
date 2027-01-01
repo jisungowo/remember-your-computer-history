@@ -599,7 +599,7 @@ extension Live {
             return json(told(result, ["deletedRows": result.rows, "complete": result.left.isEmpty].merging(result.left.isEmpty ? [:] : ["notDeleted": Self.list(result.left)]) { own, _ in own }))
         case .asks(let refused):
             // What there is at this moment, however long the counting takes.
-            let extent = Erase.extent(root), previews = previews, turn = previews.turn(notice.method), root = root
+            let extent = deletionExtent(), previews = previews, turn = previews.turn(notice.method), root = root
             return .later {
                 let result = Erase.run(root, span, within: extent, apply: false)
                 guard let id = previews.issue(notice, extent.mark, extent, since: turn, named: refused != nil) else { return .failed(Self.moved) }

@@ -50,6 +50,7 @@ final class DailyStatus {
     private var waiting: (row: Data, change: Int, next: Date)?
     private var lastFailure: Date?
     private var reading = false
+    private var preparing: Clipboard.Preparation?
     private(set) var clips = 0
     private(set) var clipError = false
     private(set) var systemError = false
@@ -91,6 +92,7 @@ final class DailyStatus {
     }
 
     func suspend(_ label: String) {
+        finishClipboard()
         if waiting != nil { put(nil, at: .distantFuture) }
         if !suspended { handedOver = written }
         suspended = true
@@ -104,6 +106,7 @@ final class DailyStatus {
     /// `change` is the last one that the session before this one has seen, if
     /// the clipboard was recorded until now.
     func begin(after change: Int? = nil) {
+        finishClipboard()
         epoch &+= 1
         suspended = false
         lastChange = change
@@ -156,25 +159,46 @@ final class DailyStatus {
         observe(.general, foreground: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
     }
 
-    private func observe(_ board: NSPasteboard, foreground: String?, at now: Date = Date()) {
+    func observe(_ board: NSPasteboard, foreground: String?, at now: Date = Date()) {
         guard !suspended && !reading else { return }
         let count = board.changeCount
         // What was there when recording began is not a change.
         guard let previous = lastChange else { (lastChange, written) = (count, count); return }
         guard count != previous else {
-            if waiting != nil { put(nil, at: now) }
+            if preparing == nil && waiting != nil { put(nil, at: now) }
             return
         }
         let revision = epoch
         reading = true
         defer { reading = false }
         let seen = Moment(now), contents = Clipboard.read(board)
-        let change = Clipboard.Change(contents: contents, foreground: foreground, seen: seen,
-                                      count: count, done: written ?? previous)
-        let data = change.encoded()
         // Overwritten while it was read. The next row counts it as missed.
         guard !suspended, epoch == revision, board.changeCount == count else { return }
+        // Capture the next change first. Commit the prior one before deciding
+        // what was missed. Never build up a queue of unmasked text.
+        finishClipboard()
         lastChange = count
+        let change = Clipboard.Change(contents: contents, foreground: foreground, seen: seen,
+                                      count: count, done: written ?? previous)
+        if change.largeText {
+            let pending = Clipboard.Preparation(change)
+            preparing = pending
+            pending.whenReady { [weak self, weak pending] in
+                guard let self, let pending, self.preparing === pending else { return }
+                self.finishClipboard()
+            }
+        } else {
+            commit(change.encoded(), count: count, at: now)
+        }
+    }
+
+    func finishClipboard() {
+        guard let pending = preparing else { return }
+        preparing = nil
+        commit(pending.collect(), count: pending.count, at: pending.date)
+    }
+
+    private func commit(_ data: Data?, count: Int, at now: Date) {
         guard let data else { clipError = true; return }
         put((data, count), at: now)
     }

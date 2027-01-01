@@ -169,7 +169,7 @@ final class Live: ObservableObject {
     @Published private(set) var limited = false
     /// What should be recorded and is not, in a word for the menu bar.
     @Published private(set) var trouble = ""
-    private var statusFile: DailyStatus?
+    private(set) var statusFile: DailyStatus?
     /// Where the statistics are, next to the summaries.
     var statistics: URL { root.deletingLastPathComponent().appendingPathComponent("Statistics") }
     /// Keeps them while the app runs. Set by the installed app only.
@@ -831,6 +831,7 @@ final class Live: ObservableObject {
             say("正在更新，没有删除。", failed: true)
             return nil
         }
+        statusFile?.finishClipboard()
         // Files are about to be cut, and what was counted of them no longer holds.
         changed(.records)
         // A running summary may be reading them.
@@ -861,9 +862,17 @@ final class Live: ObservableObject {
     /// The last minutes, as a menu means them.
     static func recent(_ seconds: TimeInterval, now: Date = Date()) -> Erase.Span { now.addingTimeInterval(-seconds) ..< now }
 
+    /// Record the lengths *after* the last observed copy is on disk. A
+    /// copy made later, while the user decides, is outside the preview.
+    func deletionExtent() -> Erase.Extent {
+        statusFile?.finishClipboard()
+        return Erase.extent(root)
+    }
+
     /// What a deletion would do, without doing it.
     func preview(_ span: Erase.Span, within extent: Erase.Extent? = nil, expiring: Bool = false) -> Erase.Result {
-        Erase.run(root, span, within: extent, apply: false, expiring: expiring)
+        statusFile?.finishClipboard()
+        return Erase.run(root, span, within: extent, apply: false, expiring: expiring)
     }
 
     static func told(_ result: Erase.Result) -> String {
