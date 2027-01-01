@@ -816,6 +816,34 @@ private func longWeek(_ at: Reading, folder: URL) async throws {
     try await at.pass(0.2)
     at.expect(abs((at.depth(i) ?? -999) - prior + 60) < 1, "summaries: scrolling by hand cancels a pending jump")
 
+    // Reproduce two estimate corrections between layout passes, without
+    // needing a particular frame rate. A real gesture takes priority.
+    func disturbed(byHand: Bool) async throws -> Bool {
+        let clip = scroll.contentView
+        let posted = clip.postsBoundsChangedNotifications
+        clip.postsBoundsChangedNotifications = true
+        var remaining = byHand ? 1 : 2
+        let target = prior + (byHand ? 36 : 0)
+        let observer = NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: clip).sink { _ in
+            guard remaining > 0, abs((at.depth(i) ?? -999) - target) < 1 else { return }
+            remaining -= 1
+            DispatchQueue.main.async {
+                if byHand {
+                    NotificationQueue.default.enqueue(Notification(name: NSScrollView.willStartLiveScrollNotification, object: scroll), postingStyle: .now)
+                }
+                at.y += 28
+            }
+        }
+        defer { observer.cancel(); clip.postsBoundsChangedNotifications = posted }
+        store.scrollTo(i, position: ReadingPosition(y: at.y, row: (i, target)))
+        let expected = target - (byHand ? 28 : 0)
+        try await at.until { remaining == 0 && abs((at.depth(i) ?? -999) - expected) < 1 }
+        try await at.pass(0.16)
+        return remaining == 0 && abs((at.depth(i) ?? -999) - expected) < 1
+    }
+    at.expect(try await disturbed(byHand:false), "summaries: restoring a row survives repeated changes in estimated height")
+    at.expect(try await disturbed(byHand:true), "summaries: a gesture after the first correction stops further scrolling")
+
     // A folded child is not itself a top-level lazy row.
     let start = HistoryDay.start(-6,6*3600), end = HistoryDay.start(-6,9*3600)
     let shorts = store.notes.filter { $0.start >= start && $0.end <= end }
