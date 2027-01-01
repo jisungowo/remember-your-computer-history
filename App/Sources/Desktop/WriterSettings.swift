@@ -15,7 +15,12 @@ struct FirstWriter: View {
             }
             if !reopen.isEmpty { ReopenNote(agents: reopen) }
         }.disabled(live.transferring)
-        .onAppear { reopen = ReopenNote.connected(live) }
+        .task {
+            let list = await live.inspectAgents { agents in
+                agents?.catalog.filter { $0.state == .on && $0.agent.restarts }.map(\.agent) ?? []
+            }
+            if !Task.isCancelled { reopen = list }
+        }
     }
 }
 
@@ -292,6 +297,7 @@ struct WriterSettings: View {
             if first { firstActions.padding(.top, Look.compact) }
         }
         .onAppear(perform: reconcile)
+        .onDisappear { looking?.cancel() }
         .onChange(of: summaries.agreed) { reconcile() }
         .onChange(of: summaries.language) { reconcile() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reconcile() }

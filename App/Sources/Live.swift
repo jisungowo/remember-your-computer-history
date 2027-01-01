@@ -123,7 +123,12 @@ final class Live: ObservableObject {
     }
     var readable: Bool { !unreadable }
     /// The AIs that may look things up. Only the checks put others here.
-    var agents: () -> Agents? = { Agents.installed }
+    var agents: @Sendable () -> Agents? = { Agents.installed }
+    /// Loading the installed skill also examines previous installations.
+    /// Take the provider on the main actor, run the entire probe off it.
+    func inspectAgents<T: Sendable>(_ read: @escaping @Sendable (Agents?) -> T) async -> T {
+        await Task.detached(priority: .userInitiated) { [agents] in read(agents()) }.value
+    }
     /// As the window last saw them.
     var assistants: Agents.Seen?
     /// End of a pause with a time limit.

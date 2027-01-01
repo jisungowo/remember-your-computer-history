@@ -177,11 +177,6 @@ struct PreferencesView: View {
             }
         }.padding(18).frame(width:SettingsSize.width)
         .background { Button("") { store.dialog = nil }.keyboardShortcut(.cancelAction).opacity(0) }
-        // Asking launchd takes a moment.
-        .task(id: live.outside) {
-            let ask = live.keeper
-            keeper = await Task.detached { ask() }.value
-        }
     }
 
     private var general: some View {
@@ -242,6 +237,12 @@ struct PreferencesView: View {
                     .disabled(!Resident.installed)
                 Line()
                 AwayControl(store:store)
+            }
+            // Only this section needs to ask launchd.
+            .task(id: live.outside) {
+                let ask = live.keeper
+                let status = await Task.detached { ask() }.value
+                if !Task.isCancelled { keeper = status }
             }
             if keeper != .works || loginFailed {
                 Label(keeper == .forbidden ? L("请在系统设置的「登录项」中允许后台运行。","Allow background activity in System Settings > Login Items.") : L("后台启动设置未生效。","Background startup settings couldn’t be applied."),systemImage:"exclamationmark.triangle")

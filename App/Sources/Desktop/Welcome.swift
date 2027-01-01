@@ -14,11 +14,22 @@ struct Welcome: View {
     @State private var visitedLookup = false
     @State private var finishFailed = false
     @State private var advancing = false
-    private var lookupChosen: Bool { live.agents()?.kept.chosen == true }
     private var writerChosen: Bool { summaries.skipped || summaries.chose != nil || summaries.unread }
 
     private func advance() {
-        if step == .permissions && !lookupChosen { visitedLookup = true; step = .lookup; return }
+        guard !advancing else { return }
+        guard step == .permissions else { advanceToWriter(); return }
+        advancing = true
+        Task {
+            let chosen = await live.inspectAgents { $0?.kept.chosen == true }
+            advancing = false
+            guard !live.transferring else { return }
+            if !chosen { visitedLookup = true; step = .lookup }
+            else { advanceToWriter() }
+        }
+    }
+
+    private func advanceToWriter() {
         if step != .writer && !writerChosen { step = .writer; return }
         guard FirstLaunch.finish(in:live.base) else { finishFailed = true; return }
         advancing = true
@@ -52,7 +63,7 @@ struct Welcome: View {
                     } else {
                         switch step {
                         case .permissions: PermissionPanel(live:live, next:advance)
-                        case .lookup: FirstAssistants(live:live, done:advance)
+                        case .lookup: DesktopAISettings(live:live, done:advance)
                         case .writer: FirstWriter(live:live, done:advance)
                         }
                     }

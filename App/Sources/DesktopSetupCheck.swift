@@ -5,11 +5,24 @@ import SwiftUI
 /// Helper
 private final class AssistantProbes: @unchecked Sendable {
     private let lock = NSLock()
-    private var observed = false, onMain = false
-    func record() {
-        lock.withLock { observed = true; onMain = onMain || Thread.isMainThread }
+    private var onMain = false, probes = 0, inquiries = 0
+    func askKeeper() -> Resident.Keeper {
+        lock.withLock {
+            inquiries += 1
+            onMain = onMain || Thread.isMainThread
+        }
+        return .works
     }
-    var onlyBackground: Bool { lock.withLock { observed && !onMain } }
+    var asked: Int { lock.withLock { inquiries } }
+    func record(_ bundle: String? = nil) {
+        lock.withLock {
+            if bundle == "com.anthropic.claudefordesktop" { probes += 1 }
+            onMain = onMain || Thread.isMainThread
+        }
+    }
+    var listings: Int { lock.withLock { probes } }
+    var usedMain: Bool { lock.withLock { onMain } }
+    var onlyBackground: Bool { lock.withLock { probes > 0 && !onMain } }
 }
 
 /// What somebody meets on the first day: the steps of the setup, the menu and
@@ -68,7 +81,8 @@ func checkSetup(in parent: URL) async throws {
         chmod(home.appendingPathComponent(".kimi-code").path, 0o500)
         defer { chmod(home.appendingPathComponent(".kimi-code").path, 0o700) }
         let agents = Agents(home: home, executable: "/Example/MacHistory", skill: "skill", shared: home, located: { ["com.todesktop.230313mzl4w4u92", "com.google.antigravity"].contains($0) }, program: { _ in nil }, run: { _, _ in false })
-        live.agents = { agents }
+        let setup = AssistantProbes()
+        live.agents = { setup.record(); return agents }
         live.launch = ({ true }, { _ in true })
         live.keeper = { .works }
         var allowed = CapturePermissions(accessibilityTrusted: false, secureInput: false, inputMonitoring: false)
@@ -106,6 +120,7 @@ func checkSetup(in parent: URL) async throws {
         try await pass()
         let last = words(first.contentView!)
         expect(fits(first) && last.contains(L("由哪个 AI 写摘要？", "Which AI should write summaries?")) && last.contains("Cursor"), "the last step fits, and names those that have to be opened again")
+        expect(!setup.usedMain, "setup discovers the installed assistant files off the main thread")
         shell.close()
         first.close()
         _ = FirstLaunch.finish(in: place.appendingPathComponent("Mac History"))
@@ -122,17 +137,18 @@ func checkSetup(in parent: URL) async throws {
         for tab in [PrefTab.pages, .recording, .ai] {
             regular.store.prefTab = tab
             let sheet = window(700)
-            defer { sheet.close() }
+            defer { sheet.contentView = nil; sheet.close() }
             let probes = AssistantProbes()
+            live.keeper = { probes.askKeeper() }
             if tab == .ai {
                 // Only watch this tab's own lookup, with no result left from setup.
                 var checked = agents
                 checked.located = { id in
-                    probes.record()
+                    probes.record(id)
                     return agents.located(id)
                 }
                 live.assistants = nil
-                live.agents = { [checked] in checked }
+                live.agents = { [checked] in probes.record(); return checked }
             }
             let view = NSHostingView(rootView: PreferencesView(store: regular.store))
             sheet.contentView = view
@@ -157,6 +173,13 @@ func checkSetup(in parent: URL) async throws {
                     expect(false, "the other assistants start folded and open on press in \(language)")
                     continue
                 }
+                let before = probes.listings
+                NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+                for _ in 0..<100 where probes.listings == before { try await pass(0.02) }
+                try await pass(0.16)
+                let stillOpen = try await showsOthers(true)
+                expect(before == 1 && probes.listings == before + 1 && stillOpen && probes.onlyBackground && probes.asked == 0,
+                       "a single background listing on activation leaves the other assistants open in \(language) (\(before) to \(probes.listings))")
                 let pressed = press(view, button)
                 let closed = try await showsOthers(false)
                 expect(pressed && closed, "the other assistants open and close on successive presses in \(language)")
@@ -164,6 +187,7 @@ func checkSetup(in parent: URL) async throws {
             }
             try await pass()
             let there = words(view)
+            expect(!probes.usedMain && probes.asked == (tab == .recording ? 1 : 0), "only recording checks background startup, once: \(tab.label)")
             // A small screen has less room, and scrolls.
             let small = (NSScreen.main?.visibleFrame.height ?? 800) < 700
             expect(small || fits(sheet), "the settings fit in \(language): \(tab.label)")

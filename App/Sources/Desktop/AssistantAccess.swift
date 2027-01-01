@@ -1,17 +1,35 @@
 import SwiftUI
 
+/// Setup and Settings share the same lookup, including the initial disk
+/// access needed to locate the installed app. Neither opens a second scan.
 struct DesktopAISettings: View {
     @ObservedObject var live: Live
+    var done: (() -> Void)? = nil
     @State private var agents: Agents?
     @State private var asked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Look.section) {
+            if done != nil {
+                StepHeading(title: L("哪些 AI 可以查你的记录？", "Which assistants can search your history?"))
+            }
             if let agents {
-                AssistantAccess(live: live, agents: agents)
-            } else if asked { Text(unavailable).foregroundStyle(.secondary) }
-            if let summaries = live.summaries { WriterSettings(live: live, summaries: summaries) }
-        }.disabled(live.transferring).onAppear { agents = live.agents()?.forDisplay; asked = true }
+                AssistantAccess(live: live, agents: agents, done: done)
+            } else if asked {
+                Text(unavailable).foregroundStyle(.secondary)
+                if let done { Button(Words.common.continue, action: done) }
+            } else {
+                ProgressView().controlSize(.small).padding(Look.inset)
+            }
+            if done == nil, let summaries = live.summaries { WriterSettings(live: live, summaries: summaries) }
+        }
+        .disabled(live.transferring)
+        .task {
+            let result = await live.inspectAgents { $0 }
+            guard !Task.isCancelled else { return }
+            agents = result?.forDisplay
+            asked = true
+        }
     }
 }
 
@@ -24,25 +42,6 @@ struct StepHeading: View {
     let title: String
     var body: some View {
         Text(title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct FirstAssistants: View {
-    @ObservedObject var live: Live
-    let done: () -> Void
-
-    @State private var agents: Agents?
-    @State private var asked = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: Look.section) {
-            StepHeading(title: L("哪些 AI 可以查你的记录？", "Which assistants can search your history?"))
-            if let agents {
-                AssistantAccess(live: live, agents: agents, done: done)
-            } else if asked {
-                Text(unavailable).foregroundStyle(.secondary)
-                Button(Words.common.continue, action: done)
-            }
-        }.disabled(live.transferring).onAppear { agents = live.agents()?.forDisplay; asked = true }
     }
 }
 
@@ -63,11 +62,11 @@ private struct AssistantAccess: View {
     @ObservedObject var live: Live
     let agents: Agents
     var done: (() -> Void)? = nil
-    @State private var catalog: [Agents.Listing] = []
+    @State private var seen: Seen?
+    private var catalog: [Agents.Listing] { seen?.catalog ?? [] }
     @State private var proposal: Set<Agent>?
     @State private var refused: Set<Agent> = []
-    @State private var silent: [(agent: Agent, file: String)] = []
-    @State private var looked = false
+    private var silent: [(agent: Agent, file: String)] { seen?.silent ?? [] }
     @State private var looking: Task<Void, Never>?
     fileprivate typealias Seen = Agents.Seen
     @State private var busy = false
@@ -93,10 +92,8 @@ private struct AssistantAccess: View {
         live.assistants = seen
     }
     private func show(_ seen: Seen) {
-        catalog = seen.catalog
+        self.seen = seen
         proposal = Agents.proposal(catalog, chosen: seen.chosen, keeping: proposal, without: refused)
-        silent = seen.silent
-        looked = true
         retry = retry.filter { agent, connect in catalog.contains { $0.agent == agent && $0.state == (connect ? .off : .on) } }
     }
     private func look() {
@@ -107,13 +104,13 @@ private struct AssistantAccess: View {
     private func change(initial: Bool = false, requested: [Agent: Bool] = [:], _ work: @escaping @Sendable (Agents) -> Agents.Report) {
         guard !busy, !live.transferring else { return }
         busy = true
+        looking?.cancel()
         Task {
             left = await Task.detached(priority: .userInitiated) { [agents] in work(agents) }.value.left
-            looking?.cancel()
             await refresh()
             live.changedOutside()
             if initial {
-                if agents.kept.chosen {
+                if seen?.chosen == true {
                     saved = true
                     proposal = nil
                 } else {
@@ -182,7 +179,7 @@ private struct AssistantAccess: View {
 
     private var grid: some View {
         Box {
-            if !looked { ProgressView().controlSize(.small).padding(Look.inset) }
+            if seen == nil { ProgressView().controlSize(.small).padding(Look.inset) }
             else if found.isEmpty { Text(Words.aiPrefs.empty).foregroundStyle(.secondary).padding(Look.inset) }
             else {
                 LazyVGrid(columns: columns, spacing: 10) {
@@ -237,7 +234,7 @@ private struct AssistantAccess: View {
             HStack {
                 Spacer()
                 Button(Words.common.continue) {
-                    if !saved && !agents.kept.chosen && !catalog.contains(where: { $0.state == .on }) { accept([]) }
+                    if !saved && seen?.chosen == false && !catalog.contains(where: { $0.state == .on }) { accept([]) }
                     else { done?() }
                 }.buttonStyle(.borderedProminent).controlSize(.large)
             }
@@ -249,22 +246,19 @@ private struct AssistantAccess: View {
             if !first { header }
             grid
             messages
-            if looked { actions }
+            if seen != nil { actions }
         }.disabled(busy)
         .onAppear { visible = true; if let last = live.assistants { show(last) }; look() }
-        .onDisappear { visible = false }
-        .onChange(of: live.outside) { if !busy { look() } }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in if !busy { look() } }
+        .onDisappear { visible = false; looking?.cancel() }
+        // The window already reports app activation through outside.
+        // An edit refreshes its own result before sending the same signal.
+        .onReceive(live.$outside.dropFirst()) { _ in if visible && !busy { look() } }
     }
 }
 
 /// The one thing only the user can do.
 struct ReopenNote: View {
     let agents: [Agent]
-    /// Those that were connected and need it.
-    @MainActor static func connected(_ live: Live) -> [Agent] {
-        live.agents()?.catalog.filter { $0.state == .on && $0.agent.restarts }.map(\.agent) ?? []
-    }
     var body: some View {
         let names = isEnglish ? agents.map(\.title).formatted(.list(type: .and).locale(interfaceLocale)) : agents.map(\.title).joined(separator: "、")
         Text(L("\(names) 要重新打开一次才能查。", "Reopen \(names) to start searching."))
