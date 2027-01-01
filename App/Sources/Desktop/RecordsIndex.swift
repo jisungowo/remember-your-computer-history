@@ -17,7 +17,7 @@ struct DesktopRows {
         let ask = Query.Ask(session: session, action: domain == .clips ? "clipboard" : nil,
                             since: interval?.lowerBound, before: interval?.upperBound, term: term)
         self.ask = ask
-        let result = try query.scan(ask, clipboardFilesOnly: domain == .clips, includeSystem: includeSystem || kinds.contains("system"), indexTimes: true)
+        let result = try query.scan(ask, clipboardFilesOnly: domain == .clips, includeSystem: includeSystem || kinds.contains("system"), indexTimes: true, folding: domain == .clips)
         try Task.checkCancellation()
         // Free maps of files with no results. The indices of the others
         // must stay the same for Query.describe.
@@ -30,7 +30,6 @@ struct DesktopRows {
             (kinds.isEmpty || kinds.contains(hit.action))
         }
         issues = result.issues.json != nil
-        restores = domain != .clips ? [:] : Dictionary(uniqueKeysWithValues: Set(result.hits.map(\.file)).map { ($0, Query.restores(result.scans[$0].data)) })
     }
 
     func subset(_ hits: [Query.Hit]) -> Self {
@@ -38,9 +37,6 @@ struct DesktopRows {
         part.rows = hits
         return part
     }
-
-    private let restores: [Int: Set<Int>]
-    func isRestore(_ hit: Query.Hit) -> Bool { restores[hit.file]?.contains(hit.number) == true }
 
     func session(_ hit: Query.Hit) -> String { scans[hit.file].session.id }
 
@@ -89,7 +85,7 @@ enum ClipIndex {
         for row in rows.rows.reversed() {
             try Task.checkCancellation()
             guard var hit = autoreleasepool(invoking: { rows.item(row) }) else { issue = true; continue }
-            hit.possibleRestore = rows.isRestore(row)
+            hit.possibleRestore = row.possibleRestore
             if interval.contains(hit.date) || hit.id == target { list.append(hit) }
         }
         return RecordBatch(hits: list.reversed(), issues: issue, focused: target != nil, total: list.count)

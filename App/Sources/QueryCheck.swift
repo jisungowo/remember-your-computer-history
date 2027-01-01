@@ -25,6 +25,7 @@ private let queries: [(String, @MainActor (Store) throws -> [String])] = [
     ("a clock that was set back hides nothing", setBack),
     ("the desktop filters before paging and preserves ties across sessions", desktopRows),
     ("a list says once what repeats, and what was put back is not the latest copy", folded),
+    ("only consecutive clipboard changes can put an earlier value back, even in a filtered list", neighbors),
     ("a time is told by its long summaries first", overview),
     ("record search preserves the page and exposes verified session metadata only in the inspector", desktopSearch),
     ("search groups span pages, keeping record identities, source and day", searchGroups),
@@ -855,6 +856,33 @@ private func desktopRows(_ store: Store) throws -> [String] {
           items[1].possibleRestore, items[2].temporary, !items[3].automatic else { return ["clipboard markers or restoration changed"] }
     let settled = RecordSource.settled(items)
     guard settled.map(\.ref) == [items[0], items[2], items[1], items[3]].map(\.ref) else { return ["what was put back stands above what is newer"] }
+    return []
+}
+
+/// Spec: access.md 给 AI 的说明
+@MainActor
+private func neighbors(_ store: Store) throws -> [String] {
+    func row(_ text: String, _ second: Int, _ count: Int, missed: Int = 0) -> Row {
+        ["kind": "clipboard.text", "timestamp": "2026-01-01T00:00:\(String(format: "%02d", second))Z",
+         "text": text, "digest": text, "change": count, "missed": missed]
+    }
+    try store.session([:], clips: [
+        row("word", 1, 1), row("other", 2, 2), row("word", 4, 3),
+        row("other", 5, 4), row("word", 8, 5),
+        row("other", 9, 6, missed: 1), row("word", 10, 7),
+        row("other", 11, 8), "!\n", row("word", 12, 9),
+        row("other", 13, 10), row("word", 14, 11)
+    ])
+    let start = Query.date("2026-01-01T00:00:04Z")!, interval = start..<start.addingTimeInterval(12)
+    let matches = try DesktopRows(store.query, interval: interval, term: "word", domain: .clips)
+    let batch = try ClipIndex.read(store.query, interval)
+    let complete = batch.hits.filter { $0.previewText == "word" }.map(\.possibleRestore)
+    guard complete == [true, false, false, false, true], batch.issues, matches.issues,
+          matches.rows.map(\.possibleRestore) == complete else { return ["restore checked the previous match instead of the previous line"] }
+    let result = try store.query.answer("find", ["text": "word", "kind": "clipboard", "since": "2026-01-01T00:00:04Z"])
+    let rows = result["results"] as? [Row]
+    guard rows?.count == 1, rows?.first?["put_back_times"] as? Int == 2, rows?.first?["times"] as? Int == 5
+    else { return ["filtered clipboard counts changed"] }
     return []
 }
 

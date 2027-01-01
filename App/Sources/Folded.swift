@@ -10,28 +10,42 @@ extension Query {
         var isRestored: Bool { restored == count }
     }
 
-    /// Lines of a clipboard file, by number, in which a tool put back what was
-    /// there before it wrote something for a moment: A, B and A again.
-    static func restores(_ data: Data) -> Set<Int> {
-        struct Change { let number: Int64, digest: String, kind: String, missed: Int64, at: Int64 }
-        var out = Set<Int>(), before: (Change?, Change?) = (nil, nil), line = 0
-        for row in Rows(data) {
-            line += 1
-            let next: Change? = autoreleasepool {
-                guard let row = Record(Data(row)), row.isClip, let number = (row.body["change"] as? NSNumber)?.int64Value, let digest = row.body["digest"] as? String, !digest.isEmpty else { return nil }
-                return Change(number: number, digest: digest, kind: row.kind, missed: (row.body["missed"] as? NSNumber)?.int64Value ?? 0, at: row.seen.from)
+    /// A, B, A across consecutive physical lines of one file. When filters
+    /// skip rows, recover only the two neighbours of the next match.
+    struct ClipboardTrail {
+        private struct Change {
+            let number: Int64, digest: String, kind: String, missed: Int64, at: Int64
+
+            init?(_ row: Record?) {
+                guard let row, row.isClip, let value = row.body["change"] as? NSNumber,
+                      let digest = row.body["digest"] as? String, !digest.isEmpty else { return nil }
+                number = value.int64Value
+                self.digest = digest
+                kind = row.kind
+                missed = (row.body["missed"] as? NSNumber)?.int64Value ?? 0
+                at = row.seen.from
             }
-            if let a = before.0, let b = before.1, let c = next, b.number == a.number &+ 1, c.number == b.number &+ 1, b.missed == 0, c.missed == 0,
-               a.digest == c.digest, a.kind == c.kind, a.digest != b.digest, (0...2_000_000).contains(c.at - b.at) { out.insert(line) }
-            before = (before.1, next)
         }
-        return out
+        private var first: Change?, last: Change?, line = 0
+
+        mutating func restored(_ row: Record, at number: Int, in data: Data, starts: (Int, Int, Int)) -> Bool {
+            if line + 1 != number {
+                let (a, b, c) = starts
+                first = a < b ? Change(Record(data[a..<b])) : nil
+                last = b < c ? Change(Record(data[b..<c])) : nil
+            }
+            let next = Change(row)
+            defer { first = last; last = next; line = number }
+            guard let a = first, let b = last, let c = next else { return false }
+            return b.number == a.number &+ 1 && c.number == b.number &+ 1 && b.missed == 0 && c.missed == 0 &&
+                a.digest == c.digest && a.kind == c.kind && a.digest != b.digest && (0...2_000_000).contains(c.at - b.at)
+        }
     }
 
     /// In the order of the latest of each. What was put back does not make a text the latest.
     /// For the oldest it is the order of the first of each.
     static func folded(_ hits: [Hit], in scans: [Scan], oldest: Bool = false) -> [Folded] {
-        var restored = [Int: Set<Int>](), out = [(at: Double, item: Folded)](), clips = [Int: Int](), end = Int64.min / 4
+        var out = [(at: Double, item: Folded)](), clips = [Int: Int](), end = Int64.min / 4
         for (index, hit) in hits.enumerated() {
             guard let fold = hit.fold else { out.append((Double(index), Folded(hit: hit, first: hit))); continue }
             if hit.action != "clipboard" {
@@ -45,8 +59,7 @@ extension Query {
                 } else { out.append((Double(index), Folded(hit: hit, first: hit))); end = hit.seen.to }
                 continue
             }
-            if restored[hit.file] == nil { restored[hit.file] = restores(scans[hit.file].data) }
-            let back = restored[hit.file]!.contains(hit.number)
+            let back = hit.possibleRestore
             guard let place = clips[fold] else {
                 clips[fold] = out.count
                 // Below what was there for a moment, which is the newer one.

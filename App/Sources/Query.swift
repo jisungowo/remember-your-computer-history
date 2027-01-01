@@ -139,6 +139,7 @@ struct Query {
         let action: String, app: String?
         /// The same in rows that a list may say once, see `folded`.
         var fold: Int?
+        var possibleRestore = false
     }
 
     struct Scan {
@@ -173,7 +174,7 @@ struct Query {
     }
 
     /// Every row that meets the question, with the file it is in. The oldest first.
-    func scan(_ ask: Ask, clipboardFilesOnly: Bool = false, includeSystem: Bool = false, indexTimes: Bool = false) throws -> (scans: [Scan], hits: [Hit], issues: Issues) {
+    func scan(_ ask: Ask, clipboardFilesOnly: Bool = false, includeSystem: Bool = false, indexTimes: Bool = false, folding: Bool = false) throws -> (scans: [Scan], hits: [Hit], issues: Issues) {
         var issues = Issues()
         let limits = ask.limits, needle = ask.term.map(Needle.init)
         // A row is never stored before it was over, and lasts a day at most.
@@ -201,7 +202,7 @@ struct Query {
                     found[index] = Scan(session: session, index: place, data: Data(), issues: Issues(unreadableFiles: missing ? 0 : 1))
                     return
                 }
-                found[index] = Self.look(session, place, data, file: index, ask, limits, needle, includeSystem, bounds)
+                found[index] = Self.look(session, place, data, file: index, ask, limits, needle, includeSystem, bounds, folding)
                 if let bounds { Observations.known.setObject(bounds, forKey: url as NSURL) }
             }
         }
@@ -231,13 +232,15 @@ struct Query {
 
     /// What was looked at does not depend on what was looked for. Otherwise
     /// the difference would tell something about the rows that are held back.
-    private static func look(_ session: Session, _ place: Int, _ data: Data, file: Int, _ ask: Ask, _ limits: Limits, _ needle: Needle?, _ includeSystem: Bool, _ bounds: Observations?) -> Scan {
+    private static func look(_ session: Session, _ place: Int, _ data: Data, file: Int, _ ask: Ask, _ limits: Limits, _ needle: Needle?, _ includeSystem: Bool, _ bounds: Observations?, _ folding: Bool) -> Scan {
         var scan = Scan(session: session, index: place, data: data)
+        var trail = ClipboardTrail(), earlier = 0, previous = 0
         var number = 0, offset = 0, damaged = 0
         for line in Rows(data) {
             number += 1
             let range = offset ..< offset + line.count
             offset += line.count
+            defer { earlier = previous; previous = range.lowerBound }
             guard line.last == 10 || !session.isWriting(place) else { break }
             autoreleasepool {
                 let seen = Seen(line)
@@ -256,7 +259,9 @@ struct Query {
                 guard !row.isSystem || ask.action != nil || includeSystem else { return }
                 // What is masked when it is given out is not found either.
                 if let needle, !row.texts.contains(where: { (ask.field ?? $0.name) == $0.name && needle.finds($0.text) && needle.finds(Redaction.clean($0.text)) }) { return }
-                scan.hits.append(Hit(file: file, number: number, line: range, seen: seen, tick: row.tick, action: row.action, app: row.app, fold: row.fold))
+                let back = folding && row.isClip && trail.restored(row, at: number, in: data, starts: (earlier, previous, range.lowerBound))
+                scan.hits.append(Hit(file: file, number: number, line: range, seen: seen, tick: row.tick,
+                                     action: row.action, app: row.app, fold: folding ? row.fold : nil, possibleRestore: back))
             }
         }
         // Nobody can tell when a damaged row was. It counts wherever something else of its file was asked for.
@@ -338,7 +343,7 @@ struct Query {
     func list(_ ask: Ask, limit: Int = 20, oldest: Bool = false) throws -> [String: Any] {
         guard (1...100).contains(limit) else { throw Problem("invalid_limit") }
         guard ask.term.map({ (1...4096).contains($0.unicodeScalars.count) }) ?? true else { throw Problem("invalid_text") }
-        let (scans, hits, issues) = try scan(ask)
+        let (scans, hits, issues) = try scan(ask, folding: true)
         return answer(scans, issues, ask).merging(give(Self.folded(hits, in: scans, oldest: oldest), limit, oldest) { item in
             var out = describe(item.hit, in: scans, ask: ask)
             if item.count > 1 {
