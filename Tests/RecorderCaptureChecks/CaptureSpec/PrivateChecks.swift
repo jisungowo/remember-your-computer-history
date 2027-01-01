@@ -353,6 +353,20 @@ func momentChecks(_ app: FixtureApplication) throws {
         let app = AppInfo(bundle: chrome, name: chrome, pid: getpid(), in: CaptureConfiguration(bundleIdentifiers: [chrome], skipsUnreadableParts: true))
         let front = try ownElement(kAXFocusedWindowAttribute)
         try check("and one of the same window is", WindowReading(window: front, app: app) { false }.isCurrent(front))
+        let cancelled = WindowReading(window: front, app: app) { true }
+        try check("a cancelled reading never represents the current window", !cancelled.complete && !cancelled.isCurrent(front))
+
+        // The delivery callback can itself end the observation. A request
+        // during the first pass must not revive a cancelled repeat.
+        let slow = SlowWindows()
+        var delivered = 0
+        slow.collect(front, app: app) { _ in
+            delivered += 1
+            slow.cancel()
+        }
+        slow.collect(front, app: app) { _ in delivered += 1 }
+        try waitForFixture("a local window reading did not finish", timeout: .seconds(10)) { delivered > 0 }
+        try check("cancelling during delivery retires the pending repeat", delivered == 1 && !slow.isCollecting(front))
     }
 }
 

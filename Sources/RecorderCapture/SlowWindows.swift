@@ -28,19 +28,24 @@ final class WindowReading: @unchecked Sendable {
     /// What tells a window, and whether it may be recorded, from another state of it.
     private struct Mark: Equatable {
         private var texts = [String?]()
-        init(_ window: AXUIElement) {
+        init?(_ window: AXUIElement, cancelled: () -> Bool = { false }) {
+            guard !cancelled() else { return nil }
             AXUIElementSetMessagingTimeout(window, 0.25)
             for name in [kAXTitleAttribute, kAXIdentifierAttribute, kAXURLAttribute, kAXDocumentAttribute] {
+                guard !cancelled() else { return nil }
                 var raw: CFTypeRef?
                 AXUIElementCopyAttributeValue(window, name as CFString, &raw)
                 texts.append(raw as? String ?? (raw as? URL)?.absoluteString)
             }
         }
     }
-    private let before: Mark
+    private let before: Mark?
     private var after: Mark?
     /// Whether the window is still, or again, what it was from the first answer to the last.
-    func isCurrent(_ window: AXUIElement) -> Bool { before == after && after == Mark(window) }
+    func isCurrent(_ window: AXUIElement) -> Bool {
+        guard let before, let after else { return false }
+        return before == after && after == Mark(window)
+    }
 
     private static let header = [kAXRoleAttribute, kAXSubroleAttribute, kAXWindowAttribute, kAXChildrenAttribute,
                                  kAXEnabledAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXIdentifierAttribute,
@@ -59,7 +64,8 @@ final class WindowReading: @unchecked Sendable {
     /// none of it while somebody types. The application stays at hand.
     init(window: AXUIElement, app: AppInfo, gently: Bool = false, cancelled: () -> Bool) {
         let start = ContinuousClock.now
-        before = Mark(window)
+        before = Mark(window, cancelled: cancelled)
+        guard before != nil else { return }
         var pending = [window], next = 0, seen: Set<AXUIElement> = [window]
         let limit = gently ? Self.gentleLimit : Self.limit, budget = gently ? Self.gentleBudget : Self.budget
         var lap = ContinuousClock.now, waited = 0
@@ -69,10 +75,11 @@ final class WindowReading: @unchecked Sendable {
                 work += busy
                 let micros = Double(busy.components.attoseconds) / 1e12 + Double(busy.components.seconds) * 1e6
                 usleep(useconds_t(min(micros * 5, 60_000)))
-                while waited < 100, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 0.4, !cancelled() {
+                while waited < 100, !cancelled(), CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 0.4 {
                     waited += 1
                     usleep(40_000)
                 }
+                guard !cancelled() else { return }
                 lap = .now
             }
             let element = pending[next]
@@ -81,6 +88,7 @@ final class WindowReading: @unchecked Sendable {
             guard AXUIElementGetPid(element, &owner) == .success, owner == app.pid || app.admits(owner) else { continue }
             AXUIElementSetMessagingTimeout(element, 0.25)
             var part = Part()
+            guard !cancelled() else { return }
             ask(element, Self.header, into: &part)
             let role = part.values[kAXRoleAttribute] as? String, subrole = part.values[kAXSubroleAttribute]
             // A password field has no children, value or help here either.
@@ -90,6 +98,7 @@ final class WindowReading: @unchecked Sendable {
                 var rest = [kAXHelpAttribute]
                 if Self.plain.contains(role) { part.values[kAXValueAttribute] = kCFNull } else { rest.append(kAXValueAttribute) }
                 if role == "AXWebArea" || role == "AXLink" { rest += [kAXURLAttribute, kAXParentAttribute] }
+                guard !cancelled() else { return }
                 if rest != [kAXHelpAttribute] { ask(element, rest, into: &part) }
                 for child in part.values[kAXChildrenAttribute] as? [AXUIElement] ?? [] where seen.insert(child).inserted {
                     pending.append(child)
@@ -97,8 +106,8 @@ final class WindowReading: @unchecked Sendable {
             }
             parts[element] = part
         }
-        complete = next == pending.count
-        after = Mark(window)
+        after = Mark(window, cancelled: cancelled)
+        complete = after != nil && next == pending.count
         duration = ContinuousClock.now - start
         work += gently ? ContinuousClock.now - lap : duration
     }
@@ -149,7 +158,17 @@ final class SlowWindows {
     private(set) var current: (window: AXUIElement, reading: WindowReading, until: ContinuousClock.Instant)?
     // Keep delivery on the main actor. Only the cancellation flag and
     // the window being read need to cross to the worker.
-    private var job: (window: AXUIElement, stop: Stop, done: @MainActor (WindowReading) -> Void)?
+    private final class Job {
+        let window: AXUIElement, stop: Stop
+        let done: @MainActor (WindowReading) -> Void
+        init(_ window: AXUIElement, stop: Stop, done: @escaping @MainActor (WindowReading) -> Void) {
+            self.window = window
+            self.stop = stop
+            self.done = done
+        }
+        deinit { stop.set() }
+    }
+    private var job: Job?
     private var again = false
     private let queue = DispatchQueue(label: "recorder.window", qos: .utility)
 
@@ -191,13 +210,13 @@ final class SlowWindows {
             cancel()
         }
         let stop = Stop()
-        job = (window, stop, done)
+        job = Job(window, stop: stop, done: done)
         again = false
         nonisolated(unsafe) let target = window
-        queue.async { [weak self] in
-            // What an action leads to is drawn first.
-            if gently { usleep(150_000) }
+        let read: @Sendable () -> Void = { [weak self] in
+            guard !stop.isSet else { return }
             let reading = WindowReading(window: target, app: app, gently: gently) { stop.isSet }
+            guard !stop.isSet else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, !stop.isSet, let job = self.job, job.stop === stop else { return }
                 self.job = nil
@@ -213,6 +232,9 @@ final class SlowWindows {
                 if repeats && self.job == nil { self.collect(target, app: app, gently: gently, done: job.done) }
             }
         }
+        // Give the application time to draw without occupying the queue.
+        if gently { queue.asyncAfter(deadline: .now() + .milliseconds(150), execute: read) }
+        else { queue.async(execute: read) }
     }
 }
 

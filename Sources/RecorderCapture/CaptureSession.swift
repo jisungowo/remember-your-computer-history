@@ -702,6 +702,7 @@ public final class CaptureSession {
     }
 
     private func resetWindow(_ key: WindowKey?) {
+        slow.cancel()
         arrived = nil
         lastScreen = nil
         repeats = Repeats()
@@ -2470,20 +2471,30 @@ public final class CaptureSession {
     /// Read a slow window away from the main thread, then observe it from
     /// the collected answers.
     private func collect(_ window: AXUIElement, app: AppInfo) {
-        let started = revision
+        let started = revision, generation = passiveRevision
+        // AX and either follow-up observation may run nested callbacks. A
+        // replacement window (even the same handle) owns its own schedule.
+        func current(_ session: CaptureSession, delivering reading: WindowReading? = nil) -> Bool {
+            guard session.revision == started, session.passiveRevision == generation, session.collecting,
+                  session.foreground == app, session.windowKey == .system(window) else { return false }
+            guard let reading else { return true }
+            return session.slow.current?.reading === reading && !session.slow.isCollecting(window)
+        }
+        guard current(self) else { return }
         // Its title may have changed since the window was found to be slow.
         var raw: CFTypeRef?
         AXUIElementSetMessagingTimeout(window, 0.25)
         let status = AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &raw)
+        guard current(self) else { return }
         guard [.success, .noValue, .attributeUnsupported].contains(status) else { missed(.failing); return }
         guard !isPrivate(raw as? String, app: app) else { return }
         var name: CFTypeRef?
         AXUIElementCopyAttributeValue(window, kAXIdentifierAttribute as CFString, &name)
-        guard !TitlePolicy.isPrivate(identifier: name as? String, app: app) else { return }
+        guard current(self), !TitlePolicy.isPrivate(identifier: name as? String, app: app) else { return }
         slow.collect(window, app: app, gently: light) { [weak self] reading in
-            guard let self, self.revision == started, self.collecting, !self.observing,
-                  self.foreground == app, self.windowKey == .system(window) else {
-                if let self, self.light { self.nextPassive = .now + .seconds(1) }
+            guard let self, current(self) else { return }
+            guard !self.observing else {
+                if self.light { self.nextPassive = .now + .seconds(1) }
                 return
             }
             if self.light {
@@ -2491,10 +2502,11 @@ public final class CaptureSession {
                 else if reading.complete, reading.work < .milliseconds(40) { self.heavy.remove(app.pid) }
             }
             try? self.observeSystem(at: .now)
-            guard self.windowID != nil, self.windowKey == .system(window) else { return }
+            guard current(self, delivering: reading), self.windowID != nil else { return }
             self.nextPassive = nil
             self.rest = nil
             try? self.pollContent(ownWindow: nil, at: .now)
+            guard current(self, delivering: reading) else { return }
             if self.light {
                 // At most about a twentieth of its time.
                 let pause = ContinuousClock.now + max(.seconds(3), reading.work * 20)
