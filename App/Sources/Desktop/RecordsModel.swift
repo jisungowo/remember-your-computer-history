@@ -139,6 +139,9 @@ struct Hit: Identifiable {
     var start = 0
     var compact = true
     var sourceOpen = false
+    /// The requested range survives a remount. Only the view holds the text.
+    var clipWindow: Range<Int>?
+    @ObservationIgnored var visible: Range<Int>?
 }
 
 struct RecordsState {
@@ -287,8 +290,6 @@ struct RecordDetail {
     private var grouped: ClipIndex?
     @ObservationIgnored private var detailCache = [String:RecordDetail]()
     @ObservationIgnored private var copyTask: Task<Void,Never>?
-    /// What is shown of each that is open.
-    @ObservationIgnored var activePages = [String: (field: String, start: Int)]()
 
     func batch(_ scope: RecordScope, _ page: Int) -> RecordBatch? {
         guard let list = pages[scope], list.indices.contains(page) else { return nil }
@@ -386,7 +387,6 @@ struct RecordDetail {
         stamp = UUID()
         copyTask?.cancel()
         copyTask = nil
-        activePages = [:]
         loading = nil
         message = ""
         generation = UUID()

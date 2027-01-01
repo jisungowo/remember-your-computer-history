@@ -554,7 +554,15 @@ private struct ClipText: View {
     @State private var busy = false
     @State private var error = ""
     @Bindable var position: RecordPosition
+    @State private var trial = 0
+    private struct Load: Equatable { let range: Range<Int>, trial: Int }
     private static let step = 1200
+    private var window: Range<Int> {
+        if let saved = position.clipWindow { return saved }
+        let at = match.flatMap { $0.field == "clipboard" ? $0.offset : nil } ?? 0
+        let first = at < Self.step - 64 ? 0 : at - 64
+        return first..<(first + Self.step)
+    }
     private var hit: Hit { group.hit }
     private var total: Int { (data?.hit ?? hit).fields["clipboard"] ?? 0 }
     private var end: Int { start + value.unicodeScalars.count }
@@ -565,15 +573,15 @@ private struct ClipText: View {
             ClipPreview(hit:hit,text:text,term:term,whole:true).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
             if hit.reusable && total > Self.step {
                 HStack(spacing:16) {
-                    if end < total && !value.isEmpty { Button(Words.history.showMore) { Task { await read(end) } }.disabled(busy) }
-                    if start > 0 { Button(Words.details.start) { value = ""; Task { await read(0) } }.disabled(busy) }
+                    if end < total && !value.isEmpty { Button(Words.history.showMore) { position.clipWindow = start..<(end + Self.step) }.disabled(busy) }
+                    if start > 0 { Button(Words.details.start) { position.clipWindow = 0..<Self.step }.disabled(busy) }
                     Button(Words.history.collapse) { store.closeRecord(hit.id) }
                 }.buttonStyle(.link)
             }
             if !error.isEmpty {
                 HStack {
                     Text(error).foregroundStyle(.secondary)
-                    Button(Words.provider.retry) { Task { if value.isEmpty { await open() } else { await read(end) } } }.buttonStyle(.link)
+                    Button(Words.provider.retry) { trial += 1 }.buttonStyle(.link)
                 }.font(.callout)
             }
             if !hit.hidden {
@@ -597,34 +605,44 @@ private struct ClipText: View {
                 if position.sourceOpen { RecordSourceInfo(hit:hit,data:data,field:"clipboard").font(.caption) }
             }
         }
-        .task { await open() }
-        .onDisappear { store.source.activePages[hit.id] = nil }
+        .task(id: Load(range: window, trial: trial)) { await read(window) }
+        .onDisappear { position.visible = nil }
     }
-    private func open() async {
-        store.source.activePages[hit.id] = ("clipboard", start)
-        do { data = try await store.source.detail(hit.id) } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
-            return
-        }
-        guard !Task.isCancelled, hit.reusable, value.isEmpty else { return }
-        // A match far into a long text is shown with what stands around it.
-        let at = match.flatMap { $0.field == "clipboard" ? $0.offset : nil } ?? 0
-        await read(at < Self.step - 64 ? 0 : at - 64)
-    }
-    private func read(_ offset: Int) async {
-        guard !busy else { return }
+
+    private func read(_ range: Range<Int>) async {
         busy = true; error = ""
-        defer { busy = false }
+        defer { if !Task.isCancelled { busy = false } }
         do {
-            let found: String
-            if offset == 0, let cached = data?.values["clipboard"], cached.unicodeScalars.count >= min(Self.step,total) { found = cached }
-            else {
-                guard let part = try await RecordDetail.read(hit.ref,field:"clipboard",offset:offset).values["clipboard"] else { throw DesktopQuery.Failure.invalid }
-                found = part
+            if data == nil {
+                let detail = try await store.source.detail(hit.id)
+                try Task.checkCancellation()
+                data = detail
             }
-            try Task.checkCancellation()
-            let more = String(found.unicodeScalars.prefix(Self.step))
-            if value.isEmpty { (start, value) = (offset, more) } else { value += more }
+            guard hit.reusable, data?.hit.hidden == false else { return }
+            if start != range.lowerBound {
+                start = range.lowerBound
+                value = ""
+                position.visible = nil
+            }
+            let limit = min(range.upperBound, total)
+            var offset = end
+            while offset < limit {
+                let page: String
+                if offset == 0, let cached = data?.values["clipboard"], cached.unicodeScalars.count >= min(Self.step, total) {
+                    page = cached
+                } else {
+                    let detail = try await RecordDetail.read(hit.ref, field: "clipboard", offset: offset)
+                    try Task.checkCancellation()
+                    guard let part = detail.values["clipboard"] else { throw DesktopQuery.Failure.invalid }
+                    page = part
+                }
+                let more = page.unicodeScalars.prefix(limit - offset)
+                guard !more.isEmpty else { throw DesktopQuery.Failure.invalid }
+                value.unicodeScalars.append(contentsOf: more)
+                offset += more.count
+            }
+            if position.clipWindow != range { position.clipWindow = range }
+            position.visible = start..<offset
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }

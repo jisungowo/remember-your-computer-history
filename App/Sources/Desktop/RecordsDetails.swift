@@ -43,7 +43,7 @@ struct RecordInspector: View {
             if !hidden { source }
         }.padding(Look.inset)
         .task(id:pageKey) { await load() }
-        .onDisappear { store.source.activePages[hit.id] = nil }
+        .onDisappear { position.visible = nil }
     }
     private var fieldBar: some View {
         HStack(spacing:7) {
@@ -169,7 +169,7 @@ struct RecordInspector: View {
                 text = part
             }
             value = String(text.unicodeScalars.prefix(Self.step))
-            store.source.activePages[hit.id] = (field, start)
+            position.visible = start..<end
             busy = false
         } catch {
             guard !Task.isCancelled else { return }

@@ -176,11 +176,14 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     store.selectRecord(lower, toggle: true)
     try await at.pass(0.3)
     at.expect(store.recordOpen(open.id) && !store.recordOpen(lower), "clipboard: each is closed by itself")
-    // The page of the text that is being read is not known from outside. Whether it is still the same view is.
-    store.source.activePages[open.id] = ("still open", 0)
+    guard let position = store.records.opened[open.id] else { throw PrivateFile.invalid }
+    at.expect(position.visible == 0..<1200, "clipboard: the first part is visible")
+    position.clipWindow = 0..<2400
+    func opened() -> Bool { store.records.opened[open.id] === position && position.visible == 0..<2400 }
+    try await at.until(opened)
+    at.expect(opened(), "clipboard: the next part is visible")
     let row = at.top, depth = at.depth(row), height = at.height
     func same() -> Bool { at.top == row && abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 }
-    func opened() -> Bool { store.recordOpen(open.id) && store.source.activePages[open.id]?.field == "still open" }
 
     try await at.comeBack()
     at.expect(same() && at.y == 500 && at.lowest >= height - 1, "clipboard: coming back from another app leaves the list where it was (\(at.y), at least \(at.lowest) of \(height))")
@@ -199,7 +202,8 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     try await at.comeBack()
     at.expect(groups().count == 44 && groups()[0].rows.count == 2 && store.recordOpen(groups()[0].id), "clipboard: an open one that is copied again stays open")
     at.y = 0
-    try await at.pass(0.3)
+    try await at.until { groups().first.flatMap { store.records.opened[$0.id] }?.visible == 0..<2400 }
+    at.expect(groups().first.flatMap { store.records.opened[$0.id] }?.visible == 0..<2400, "clipboard: a regrouped row still shows the expanded text")
     try at.day.session("10:53", "10:54", clips: [clip("10:53:10", "newest")])
     try await at.comeBack()
     at.expect(at.y == 0 && groups().first?.hit.previewText == "newest", "clipboard: at the top the newest is in sight")
@@ -298,14 +302,14 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
     guard let open = list.lazy.filter({ $0.interval.contains(Day.at("10:50")) }).flatMap({ store.source.children($0, scope, store.records).groups }).first(where: { ($0.hit.fields["input"] ?? 0) > 1200 }) else { at.expect(false, "records: the long text is there"); return at.problems }
     store.selectRecord(open.id, toggle: true)
     if moved { store.scrollTo(open.id) } else { at.y = 200 }
-    try await at.until { store.source.activePages[open.id]?.field == "input" }
+    try await at.until { store.records.opened[open.id]?.visible == 0..<1200 }
     guard let position = store.records.opened[open.id], position.field == "input" else {
         at.expect(false, "records: the inspector loaded the original field")
         return at.problems
     }
     position.start = 1200
     func onSecondPage() -> Bool {
-        store.source.activePages[open.id]?.field == "input" && store.source.activePages[open.id]?.start == 1200
+        position.field == "input" && position.visible == 1200..<2400
     }
     try await at.until(onSecondPage)
     at.expect(onSecondPage(), "records: the inspector loaded the second page")
@@ -333,8 +337,8 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
         // Exercise a real disappearance and remount of the lazy row.
         store.records.openGroups = []
         try await at.pass(0.08)
-        try await at.until { store.source.activePages[open.id] == nil }
-        at.expect(store.source.activePages[open.id] == nil, "records: the hidden detail was released")
+        try await at.until { position.visible == nil }
+        at.expect(position.visible == nil, "records: the hidden detail was released")
         store.records.openGroups = groups
         store.scrollTo(open.id)
         func visible() -> Bool { onSecondPage() && (0..<400).contains(at.depth(open.id) ?? -1) }
@@ -348,8 +352,8 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
         try await at.until { store.results.groups.first != nil }
         if let other = store.results.groups.first?.hit {
             store.openHit(other)
-            try await at.until { store.source.activity[original] == nil && store.source.activePages[other.id] != nil }
-            at.expect(store.source.activity[original] == nil && store.source.activePages[other.id] != nil, "records: inspecting a search result evicts the old list")
+            try await at.until { store.source.activity[original] == nil && store.records.opened[other.id]?.visible != nil }
+            at.expect(store.source.activity[original] == nil && store.records.opened[other.id]?.visible != nil, "records: inspecting a search result evicts the old list")
             store.back()
             store.closeSearch()
             at.expect(store.records.landingGroup != nil, "records: the parent was saved before eviction")
