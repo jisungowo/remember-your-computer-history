@@ -50,11 +50,60 @@ struct SummaryFile: Identifiable, Equatable {
     let parts: Set<Date>?
     var head: Head?
     let id: String
-    /// Nil if it cannot be read, or is a link to something else.
-    var text: String? {
+    /// Replacing a file can leave its size and modification time intact.
+    /// The window and the reader use the same identity, even across edits
+    /// in place. Keep no content or paths in the window cache.
+    struct Revision: Hashable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let seconds, nanos: Int
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { return nil }
+            self.init(info)
+        }
+        fileprivate init?(_ info: stat) {
+            guard info.st_mode & S_IFMT == S_IFREG else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            seconds = info.st_ctimespec.tv_sec
+            nanos = info.st_ctimespec.tv_nsec
+        }
+        var key: NSString { "\(device)/\(inode)/\(size)/\(seconds)/\(nanos)" as NSString }
+    }
+
+    /// The check and the read refer to the same open file. A link at
+    /// this path can never redirect a header or body read.
+    var text: String? { Self.read(url, headerOnly:false) }
+    static func header(_ url: URL) -> String? { read(url, headerOnly:true) }
+
+    private static func read(_ url: URL, headerOnly: Bool, matching revision: Revision? = nil) -> String? {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor:fd, closeOnDealloc:true)
+        defer { try? file.close() }
         var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        return try? String(contentsOf: url, encoding: .utf8)
+        guard fstat(fd, &info) == 0, let initial = Revision(info),
+              revision == nil || initial == revision else { return nil }
+        do {
+            let data = try headerOnly ? readHeader(file) : file.readToEnd() ?? Data()
+            guard fstat(fd, &info) == 0, Revision(info) == initial else { return nil }
+            return String(data:data, encoding:.utf8)
+        } catch { return nil }
+    }
+
+    private static func readHeader(_ file: FileHandle) throws -> Data {
+        let delimiter = Data("\n---\n".utf8)
+        var data = Data()
+        while let chunk = try file.read(upToCount:2048), !chunk.isEmpty {
+            let from = max(0, data.count - delimiter.count + 1)
+            data.append(chunk)
+            if let close = data.range(of:delimiter, in:from..<data.count) { return data.prefix(close.upperBound) }
+            if !data.starts(with: "---\n".utf8) { break }
+        }
+        return data
     }
 
     private static let pattern = try! NSRegularExpression(
@@ -68,74 +117,92 @@ struct SummaryFile: Identifiable, Equatable {
         return (level, start)
     }
 
-    init?(_ url: URL, reading: Bool = false) {
-        guard let (level, start) = Self.identify(url) else { return nil }
+    private init(_ url: URL, _ identity: (level:SummaryLevel, start:Date), _ window: Window?, head: Head? = nil) {
         self.url = url
         id = url.lastPathComponent
-        self.level = level
-        self.start = start
-        let said = level == .long ? Self.said(url) : nil
-        (end, parts) = (said?.end ?? level.end(start), said?.parts)
-        if reading { head = Self.header(url).flatMap(Self.head) }
+        (level, start) = identity
+        (end, parts) = (window?.end ?? level.end(start), window?.parts)
+        self.head = head
     }
 
-    /// The list needs only the YAML header. Do not read every paragraph or
-    /// follow a link to a file outside the summaries folder.
-    static func header(_ url: URL) -> String? {
-        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { return nil }
-        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? file.close() }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        let delimiter = Data("\n---\n".utf8)
-        var data = Data()
-        do {
-            while let chunk = try file.read(upToCount: 2048), !chunk.isEmpty {
-                let from = max(0, data.count - delimiter.count + 1)
-                data.append(chunk)
-                if let close = data.range(of: delimiter, in: from..<data.count) {
-                    data = data.prefix(close.upperBound)
-                    break
-                }
-                if !data.starts(with: "---\n".utf8) { break }
+    init?(_ url: URL) {
+        guard let identity = Self.identify(url) else { return nil }
+        self.init(url, identity, identity.level == .long ? Self.window(url) : nil)
+    }
+
+    /// A malformed header and an unreadable file mean different things in
+    /// the desktop list. A single read supplies both the window and heading.
+    static func preview(_ url: URL, revision: Revision?) -> (file: Self, readable: Bool)? {
+        guard let identity = identify(url) else { return nil }
+        guard let revision, let text = read(url, headerOnly:true, matching:revision) else {
+            return (Self(url, identity, nil), false)
+        }
+        let window = identity.level == .long ? Window(text) : nil
+        if let window { windows.setObject(window, forKey:revision.key) }
+        return (Self(url, identity, window, head:head(text)), true)
+    }
+
+    /// A long summary says which quarters it covers. The scheduler often
+    /// needs only these dates. Cache them by file revision, with a bound.
+    private final class Window {
+        let end: Date?
+        let parts: Set<Date>?
+        init(_ text: String) {
+            let head = text.components(separatedBy:"\n---").first ?? ""
+            let fields = head.components(separatedBy:"\n")
+            func value(_ name: String) -> String? {
+                fields.first { $0.hasPrefix(name + ": ") }.map { String($0.dropFirst(name.count + 2)) }
             }
-        } catch { return nil }
-        return String(data: data, encoding: .utf8)
+            let stamps = ISO8601DateFormatter()
+            end = value(until).flatMap(stamps.date)
+            parts = value(from).map { list in
+                Set(list.split { !($0.isLetter || $0.isNumber || "-:".contains($0)) }
+                    .compactMap { stamps.date(from:String($0)) })
+            }
+        }
     }
 
-    /// What the app has written into the head of a long one. Read once, until the file changes.
-    private static func said(_ url: URL) -> (end: Date?, parts: Set<Date>?)? {
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-        let mark = "\(info.st_ino) \(info.st_size) \(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
-        if let old = lock.withLock({ known[url.path] }), old.mark == mark { return (old.end, old.parts) }
-        guard let text = header(url) else { return nil }
-        let head = text.components(separatedBy: "\n---").first ?? "", stamps = ISO8601DateFormatter()
-        func value(_ name: String) -> String? { head.components(separatedBy: "\n").first { $0.hasPrefix(name + ": ") }.map { String($0.dropFirst(name.count + 2)) } }
-        let end = value(until).flatMap(stamps.date), parts = value(from).map { list in Set(list.split { !($0.isLetter || $0.isNumber || "-:".contains($0)) }.compactMap { stamps.date(from: String($0)) }) }
-        lock.withLock { known[url.path] = (mark, end, parts) }
-        return (end, parts)
+    private static let windows: NSCache<NSString, Window> = {
+        let cache = NSCache<NSString, Window>()
+        cache.countLimit = 4096
+        return cache
+    }()
+
+    private static func window(_ url: URL) -> Window? {
+        guard let revision = Revision(url) else { return nil }
+        if let hit = windows.object(forKey:revision.key) { return hit }
+        guard let text = read(url, headerOnly:true, matching:revision) else { return nil }
+        let result = Window(text)
+        windows.setObject(result, forKey:revision.key)
+        return result
     }
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var known = [String: (mark: String, end: Date?, parts: Set<Date>?)]()
+
+    private static func prefix(_ start: Date) -> String {
+        SummaryInput.stamp(start).replacingOccurrences(of:":", with:"-").dropLast() + "-"
+    }
 
     static func name(_ level: SummaryLevel, _ start: Date) -> String {
         let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
         let tag = String((0..<4).map { _ in letters.randomElement()! })
-        return SummaryInput.stamp(start).replacingOccurrences(of: ":", with: "-").dropLast() + "-\(tag)-\(level.rawValue)-memory-summary.md"
+        return prefix(start) + "\(tag)-\(level.rawValue)-memory-summary.md"
     }
 
     /// The ones of a window. Throws where they cannot be looked for.
     static func find(_ folder: URL, _ level: SummaryLevel, _ start: Date) throws -> [SummaryFile] {
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).compactMap { SummaryFile($0) }
+        // A single write or deletion concerns one exact window. Avoid
+        // parsing unrelated timestamps or opening other long summaries.
+        let prefix = Self.prefix(start), suffix = "-\(level.rawValue)-memory-summary.md"
+        let names = try FileManager.default.contentsOfDirectory(atPath:folder.path)
+        return names.lazy.filter { $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }
+            .compactMap { SummaryFile(folder.appendingPathComponent($0)) }
             .filter { $0.level == level && $0.start == start }.sorted { $0.id < $1.id }
     }
 
     static func list(_ folder: URL, reading: Bool = false) -> [SummaryFile] {
         ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
-            .compactMap { SummaryFile($0, reading: reading) }.sorted { $0.start < $1.start }
+            .compactMap { reading ? preview($0, revision:Revision($0))?.file : SummaryFile($0) }
+            .sorted { $0.start < $1.start }
     }
 
     /// Old summaries may have a suggestion embedded in the Markdown header.

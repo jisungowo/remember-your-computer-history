@@ -29,6 +29,7 @@ private let queries: [(String, @MainActor (Store) throws -> [String])] = [
     ("a list says once what repeats, and what was put back is not the latest copy", folded),
     ("only consecutive clipboard changes can put an earlier value back, even in a filtered list", neighbors),
     ("a time is told by its long summaries first", overview),
+    ("a long summary uses one revision for its text, dates and headings", summaryRevision),
     ("record search preserves the page and exposes verified session metadata only in the inspector", desktopSearch),
     ("search groups span pages, keeping record identities, source and day", searchGroups),
     ("the desktop retains folded suggestions, reloading only changed summaries", desktopNotes),
@@ -471,7 +472,11 @@ private func links(_ store: Store) throws -> [String] {
     try files.createDirectory(at: resources, withIntermediateDirectories: true)
     try PrivateFile.create(Data("elsewhere".utf8), at: text)
     try files.createSymbolicLink(at: resources.appendingPathComponent(name), withDestinationURL: text)
-    if !store.rows("summaries").isEmpty || store.ask("summary", ["ref": name])["error"] == nil { problems.append("a summary leads elsewhere") }
+    let index = try Notes.changes(in:resources, from:NoteIndex())
+    if !store.rows("summaries").isEmpty || store.ask("summary", ["ref":name])["error"] == nil ||
+        SummaryFile.header(resources.appendingPathComponent(name)) != nil || index?[name]?.readable != false {
+        problems.append("a summary leads elsewhere")
+    }
     return problems
 }
 
@@ -984,6 +989,49 @@ private func overview(_ store: Store) throws -> [String] {
         if match.compactMap({$0["ref"] as? String}) != ordered.filter({ $0.url != other }).map(\.id) { problems.append("a text search was reordered") }
     }
     return problems
+}
+
+/// Spec: processing.md 摘要
+/// Spec: access.md 给 AI 的说明
+@MainActor
+private func summaryRevision(_ store: Store) throws -> [String] {
+    let folder = store.query.summaries
+    try FileManager.default.createDirectory(at:folder, withIntermediateDirectories:true)
+    let start = Query.date("2026-01-01T00:00:00Z")!
+    let file = folder.appendingPathComponent(SummaryFile.name(.long,start))
+    // The closing delimiter straddles the first block of the header reader.
+    let fields = "---\ntitle: First\ndescription: Summary\napplications: []\nwindow_end: 2026-01-01T06:00:00Z\nextra: "
+    let head = fields + String(repeating:"x",count:2046 - fields.utf8.count) + "\n---"
+    let before = head + "\nBody"
+    try PrivateFile.create(Data(before.utf8), at:file)
+    guard let index = try Notes.changes(in:folder, from:NoteIndex()), let first = index.all.first,
+          let revision = SummaryFile.Revision(file),
+          SummaryFile.head(head)?.title == "First", SummaryFile.header(file) == head + "\n",
+          first.body == "Body", first.end == start.addingTimeInterval(21600),
+          SummaryFile(file)?.end == first.end else { return ["bad initial heading"] }
+    let date = try file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate!
+    let after = before.replacingOccurrences(of:"06:",with:"05:").replacingOccurrences(of:"First",with:"Again").replacingOccurrences(of:"Body",with:"Next")
+    let handle = try FileHandle(forWritingTo:file)
+    try handle.write(contentsOf:Data(after.utf8))
+    try handle.close()
+    try FileManager.default.setAttributes([.modificationDate:date], ofItemAtPath:file.path)
+    guard let new = SummaryFile.Revision(file), revision.inode == new.inode, revision.size == new.size,
+          SummaryFile.preview(file, revision:revision)?.readable == false,
+          first.body.isEmpty, SummaryFile(file)?.end == start.addingTimeInterval(18000),
+          let change = try Notes.changes(in:folder, from:index), let note = change.all.first,
+          note.end == start.addingTimeInterval(18000), note.title == "Again", note.body == "Next" else {
+        return ["a same-length edit retained stale dates or text"]
+    }
+
+    // Include a different level at the same time, a malformed tag and
+    // a second valid file for this window, then compare with a full scan.
+    for name in [SummaryFile.name(.short,start), SummaryFile.name(.long,start.addingTimeInterval(21600)),
+                 "2026-01-01T00-00-00-0-6h-memory-summary.md", "2026-01-01T00-00-00-fiveX-6h-memory-summary.md"] {
+        try PrivateFile.create(Data(before.utf8), at:folder.appendingPathComponent(name))
+    }
+    let expected = SummaryFile.list(folder).filter { $0.start == start && $0.level == .long }.map(\.id).sorted()
+    let found = try SummaryFile.find(folder,.long,start)
+    return expected.count == 2 && found.map(\.id) == expected ? [] : ["exact window lookup disagrees with a full scan"]
 }
 
 /// Spec: interface.md 能有什么

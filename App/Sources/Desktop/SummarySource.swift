@@ -1,15 +1,14 @@
 import Foundation
-import Darwin
 
 /// Only headings and the source file's identity are held in the list. A
 /// file retains its own reference even when several share a time window.
 struct Note: Identifiable, Hashable, Sendable {
     let file: SummaryFile
-    fileprivate let mark: Notes.Mark?
+    fileprivate let mark: SummaryFile.Revision?
     let readable: Bool
     var url: URL { file.url }
     var id: String { file.id }
-    init(file: SummaryFile, mark: Notes.Mark?, readable: Bool) {
+    init(file: SummaryFile, mark: SummaryFile.Revision?, readable: Bool) {
         self.file = file
         self.mark = mark
         self.readable = readable
@@ -36,20 +35,6 @@ struct Note: Identifiable, Hashable, Sendable {
 }
 
 enum Notes {
-    /// A write can replace the contents without changing the file's name.
-    struct Mark: Hashable {
-        let inode: ino_t
-        let size: off_t
-        let seconds, nanos: Int
-        init?(_ file: URL) {
-            var info = stat()
-            guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
-            inode = info.st_ino
-            size = info.st_size
-            seconds = info.st_ctimespec.tv_sec
-            nanos = info.st_ctimespec.tv_nsec
-        }
-    }
     private static let bodies: NSCache<NSString, NSString> = {
         let cache = NSCache<NSString, NSString>()
         cache.countLimit = 32
@@ -72,15 +57,13 @@ enum Notes {
         for url in files {
             try Task.checkCancellation()
             guard url.pathExtension == "md" else { continue }
-            let mark = Mark(url), old = previous[url.lastPathComponent]
+            let mark = SummaryFile.Revision(url), old = previous[url.lastPathComponent]
             if let old, old.url == url, mark != nil, old.mark == mark, old.readable {
                 current.append(old)
                 continue
             }
-            guard var file = SummaryFile(url) else { continue }
-            let header = SummaryFile.header(url)
-            file.head = header.flatMap(SummaryFile.head)
-            let next = Note(file: file, mark: mark, readable: header != nil)
+            guard let preview = SummaryFile.preview(url, revision:mark) else { continue }
+            let next = Note(file:preview.file, mark:mark, readable:preview.readable)
             if old != next { changed = true }
             current.append(next)
         }
@@ -92,10 +75,10 @@ enum Notes {
     /// The reader, search and local topic view ask for text only when needed.
     /// A deleted or replaced file must not surface from a cached search hit.
     static func body(_ note: Note) -> String? {
-        guard let mark = note.mark, note.readable, mark == Mark(note.url) else { return nil }
-        let key = "\(note.url.path)#\(mark.inode)/\(mark.size)/\(mark.seconds)/\(mark.nanos)" as NSString
+        guard let mark = note.mark, note.readable, mark == SummaryFile.Revision(note.url) else { return nil }
+        let key = mark.key
         if let text = bodies.object(forKey: key) { return text as String }
-        guard let text = note.file.text, mark == Mark(note.url) else { return nil }
+        guard let text = note.file.text, mark == SummaryFile.Revision(note.url) else { return nil }
         let result: String
         if text.hasPrefix("---\n"), let close = text.range(of: "\n---\n") {
             result = String(text[close.upperBound...])
