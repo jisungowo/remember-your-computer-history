@@ -278,11 +278,14 @@ func checkStaying(in parent: URL) async throws {
     live.instance = { _, _, _ in ({ false }, { true }) }
     live.access = .init(source: .inProcess(bundleIdentifier: "example.none", permissionProvider: { allowed }), read: { _ in allowed }, askForInterface: {}, askForKeys: { true })
     guard let request = DailyUpdate.Request(["123", "20", run.id.uuidString, UUID().uuidString.lowercased()]) else { throw PrivateFile.invalid }
+    var waited: UInt64 = 0
+    live.waitForExit = { waited += $0 }
     var connected = false
     let state = await live.succeed(request, idle: false) { connected = true }
     let receipt = parent.appendingPathComponent("receipt.json")
     try request.acknowledge(to: receipt, state: state, build: 21, stayed: live.stayed)
     let told = Records.row(try PrivateFile.read(receipt))
+    try require(waited == 10_000_000_000)
     try require(state == "error" && !connected && !live.active && told?["stayed"] as? Bool == true)
     print("PASS a version that does not quit goes on, and the installer is told that it stayed")
 }

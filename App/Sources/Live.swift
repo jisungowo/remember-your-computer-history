@@ -435,6 +435,9 @@ final class Live: ObservableObject {
         previousInstance(pid, request: request, run: run).map { old in ({ old.isTerminated }, { old.terminate() }) }
     }
 
+    /// A synthetic old process can account for the timeout without sleeping.
+    var waitForExit: (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }
+
     /// The version before was asked to quit and did not.
     var stayed = false
 
@@ -478,7 +481,7 @@ final class Live: ObservableObject {
         }
         for _ in 0..<200 {
             if old.isGone() { break }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            await waitForExit(50_000_000)
         }
         stayed = !old.isGone()
         guard !stayed, !active, blocked.isEmpty else {
