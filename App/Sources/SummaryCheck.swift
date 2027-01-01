@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import struct os.OSAllocatedUnfairLock
 import RecorderCapture
 import RecorderStore
 
@@ -495,12 +496,14 @@ private func checkWhen(in root: URL, require: (Bool, Int) throws -> Void) async 
     /// One home, its clock, and a session with a click at each of these times.
     final class Home {
         let place: URL, script = Script()
-        var now = Date(), paused = false, chosen = true
+        var now = Date(), paused = false
+        let chosen = OSAllocatedUnfairLock(initialState: true)
         init(_ place: URL) { self.place = place }
         var live: URL { place.appendingPathComponent("Live") }
         @MainActor func open(chosen given: Bool? = nil) -> Summaries {
             let summaries = Summaries(live: live, memory: place.appendingPathComponent("Memory"), instructions: { ("Write.", "test") },
-                                      choice: (saved: { [unowned self] in given ?? chosen }, save: { [unowned self] in chosen = $0 })) { [script] _, input in
+                                      choice: (saved: { [chosen] in given ?? chosen.withLock { $0 } },
+                                               save: { [chosen] next in chosen.withLock { $0 = next } })) { [script] _, input in
                 script.inputs.append(input)
                 await script.during?()
                 if let failure = script.failure, script.only.map(input.contains) != false { throw failure }
@@ -532,7 +535,7 @@ private func checkWhen(in root: URL, require: (Bool, Int) throws -> Void) async 
     // Chosen at 10:07. The AI cannot be used from 10:20 to 12:20.
     let first = home("Chosen")
     try first.click(["05T09:50", "05T10:01", "05T10:20", "05T10:40", "05T11:10", "05T12:10", "05T12:32"].map(at))
-    first.chosen = false
+    first.chosen.withLock { $0 = false }
     let one = first.open()
     first.now = at("05T10:07")
     await one.settled()
@@ -702,7 +705,7 @@ private func checkWhen(in root: URL, require: (Bool, Int) throws -> Void) async 
     try require(third.sent == ["05T11:00", "05T10:45", "05T10:00"], #line)
     // Taken away and installed again. Nobody was asked for what is between.
     try third.click(["05T11:31", "05T11:46", "05T12:01"].map(at))
-    third.chosen = false
+    third.chosen.withLock { $0 = false }
     third.now = at("05T12:07")
     let seven = third.open()
     await seven.settled()

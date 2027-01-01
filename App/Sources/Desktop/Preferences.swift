@@ -191,7 +191,7 @@ struct PreferencesView: View {
         }
     }
 
-    private func toggle(_ name:String,_ enabled:Bool,_ change:@escaping(Bool)->Void) -> some View {
+    private func toggle(_ name:String,_ enabled:Bool,_ change: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
         SettingLine(title:name) {
             Toggle(name,isOn:Binding(get:{enabled},set:change)).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }

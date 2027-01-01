@@ -62,7 +62,7 @@ struct TimeHead: View {
                         }.font(.caption.weight(.medium)).fixedSize()
                     }.buttonStyle(.borderless).help(Words.statistics.showFullDay).accessibilityLabel(store.rangeLabel + Words.timeline.showFullDay)
                 }
-                Picker(Words.timeline.dateRange, selection: Binding(get:{store.scale},set:store.chooseScale)) { ForEach(Scale.allCases.filter { $0 != .custom || store.scale == .custom }, id: \.self) { Text($0.label).tag($0) } }
+                Picker(Words.timeline.dateRange, selection: Binding(get:{store.scale},set:{ store.chooseScale($0) })) { ForEach(Scale.allCases.filter { $0 != .custom || store.scale == .custom }, id: \.self) { Text($0.label).tag($0) } }
                     .pickerStyle(.segmented).labelsHidden().controlSize(.regular).fixedSize()
             }
             if store.page == .stats {

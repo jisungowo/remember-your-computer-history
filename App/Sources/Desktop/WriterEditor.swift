@@ -131,7 +131,7 @@ struct WriterServiceEditor: View {
                 if custom {
                     GridRow {
                         Text(Words.provider.url)
-                        TextField("https://…/v1", text: Binding(get: { url }, set: setAddress))
+                        TextField("https://…/v1", text: Binding(get: { url }, set: { setAddress($0) }))
                             .autocorrectionDisabled().accessibilityLabel(Words.provider.serviceUrl)
                     }
                     GridRow { Text(Words.provider.name); TextField(Words.provider.optional, text: $name) }
