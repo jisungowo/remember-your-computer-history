@@ -225,8 +225,6 @@ struct AwayControl: View {
             }
             if failed { Text(L("未能保存。","Couldn’t save.")).font(.callout).foregroundStyle(.orange).padding(.horizontal,Look.inset).padding(.bottom,Look.compact) }
         }
-        // Live publishes its own changes. An open pane must update even
-        // when the window has no other reason to redraw.
-        .onReceive(store.live.$outside) { _ in reload() }
+        .onChange(of: store.live.outside, initial: true) { reload() }
     }
 }

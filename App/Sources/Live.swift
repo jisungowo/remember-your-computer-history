@@ -99,12 +99,16 @@ final class Live: ObservableObject {
         }
         previews.drop(methods)
     }
-    /// Goes up when something changed that this object does not hold itself:
-    /// starting at login, or an AI that was connected.
-    @Published private(set) var outside = 0
+    // Returning to the app can change startup, inactivity and assistant
+    // settings. Only open controls that read those settings need to refresh.
+    @MainActor @Observable fileprivate final class ExternalSettings {
+        var version = 0
+    }
+    private let external = ExternalSettings()
+    var outside: Int { external.version }
     func changedOutside() {
         changed(.settings)
-        outside += 1
+        external.version += 1
     }
     /// Whether it comes back after an unexpected end. Only the checks put something else here.
     var keeper: @Sendable () -> Resident.Keeper = { Resident.keeper }

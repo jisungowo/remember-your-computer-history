@@ -261,7 +261,7 @@ private struct AssistantAccess: View {
         .onDisappear { visible = false; looking?.cancel() }
         // A returning tab can reuse the edit's readback. Any intervening
         // external change, including app activation, needs a fresh listing.
-        .onReceive(live.$outside.dropFirst()) { version in
+        .onChange(of: live.outside) { _, version in
             guard visible, !busy else { return }
             if version == live.assistantEdits.readbackVersion, let last = live.assistantEdits.last {
                 show(last)

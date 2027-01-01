@@ -184,7 +184,11 @@ func checkSetup(in parent: URL) async throws {
                     continue
                 }
                 let before = probes.listings
+                var broad = 0
+                let notice = live.objectWillChange.sink { broad += 1 }
                 NotificationQueue.default.enqueue(Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp), postingStyle: .now)
+                notice.cancel()
+                expect(broad == 0, "checking outside settings does not invalidate every recording control in \(language)")
                 try await wait { probes.listings > before }
                 // Watch for a second listing triggered by the same notification.
                 try await Task.sleep(for:.milliseconds(160))
@@ -243,6 +247,12 @@ func checkSetup(in parent: URL) async throws {
             }
             if tab == .recording {
                 try await wait { probes.asked > 0 }
+                expect(probes.asked == 1, "startup checked once while opening the tab in \(language)")
+                var launchRead = false
+                live.launch = ({ launchRead = true; return false }, { _ in true })
+                live.changedOutside()
+                try await wait { launchRead && probes.asked == 2 }
+                expect(launchRead && probes.asked == 2, "an outside change refreshes both startup settings in \(language)")
                 try await see(L("清除最近的记录", "Clear recent records"), in:view)
             } else {
                 try await see(Words.prefs.language, in:view)
@@ -259,7 +269,7 @@ func checkSetup(in parent: URL) async throws {
 
         // Check again after switching tabs so a late duplicate is counted.
         for (tab, probes) in inquiries {
-            expect(!probes.usedMain && probes.asked == (tab == .recording ? 1 : 0), "only recording checks background startup, once: \(tab.label)")
+            expect(!probes.usedMain && probes.asked == (tab == .recording ? 2 : 0), "only recording checks background startup once per change: \(tab.label)")
         }
 
         // The menu.
