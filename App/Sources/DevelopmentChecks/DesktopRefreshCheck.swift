@@ -625,16 +625,18 @@ func words(_ view: NSView) -> String {
 
 /// Helper
 @MainActor
-func checkboxEnabled(_ view: NSView, _ label: String) -> Bool? {
-    var enabled: Bool?
+func checkbox(_ view: NSView, _ label: String) -> (enabled: Bool, checked: Bool)? {
+    var result: (Bool, Bool)?
     _ = walk(view) { item, ask in
         guard ask("accessibilityLabel") as? String == label,
               ask("accessibilityRole") as? String == "AXCheckBox",
-              item.responds(to: Selector("isAccessibilityEnabled")) else { return false }
-        enabled = item.value(forKey: "accessibilityEnabled") as? Bool
+              item.responds(to: Selector("isAccessibilityEnabled")),
+              let enabled = item.value(forKey: "accessibilityEnabled") as? Bool,
+              let value = ask("accessibilityValue") as? NSNumber else { return false }
+        result = (enabled, value.boolValue)
         return true
     }
-    return enabled
+    return result
 }
 
 /// Helper

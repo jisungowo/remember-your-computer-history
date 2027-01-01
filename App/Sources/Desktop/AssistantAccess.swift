@@ -1,10 +1,19 @@
 import SwiftUI
 
+/// A settings sheet keeps its own receipts across tab changes. A new
+/// sheet starts clean. The setup flow owns a separate receipt.
+@MainActor @Observable final class AssistantFeedback {
+    var left = [String]()
+    var reopen = [Agent]()
+    var retry: [Agent: Bool] = [:]
+}
+
 /// Setup and Settings share the same lookup, including the initial disk
 /// access needed to locate the installed app. Neither opens a second scan.
 struct DesktopAISettings: View {
     @ObservedObject var live: Live
     var done: (() -> Void)? = nil
+    @State var feedback = AssistantFeedback()
     @State private var agents: Agents?
     @State private var asked = false
 
@@ -14,7 +23,7 @@ struct DesktopAISettings: View {
                 StepHeading(title: L("哪些 AI 可以查你的记录？", "Which assistants can search your history?"))
             }
             if let agents {
-                AssistantAccess(live: live, agents: agents, done: done)
+                AssistantAccess(live: live, agents: agents, done: done, feedback: feedback)
             } else if asked {
                 Text(unavailable).foregroundStyle(.secondary)
                 if let done { Button(Words.common.continue, action: done) }
@@ -73,9 +82,7 @@ private struct AssistantAccess: View {
     @State private var trouble = false
     @State private var saved = false
     @State private var visible = false
-    @State private var left = [String]()
-    @State private var reopen = [Agent]()
-    @State private var retry: [Agent: Bool] = [:]
+    let feedback: AssistantFeedback
 
     private var first: Bool { done != nil }
     private var found: [Agents.Listing] { catalog.filter(\.found) }
@@ -92,7 +99,7 @@ private struct AssistantAccess: View {
     private func show(_ seen: Seen) {
         self.seen = seen
         proposal = Agents.proposal(catalog, chosen: seen.chosen, keeping: proposal, without: refused)
-        retry = retry.filter { agent, connect in catalog.contains { $0.agent == agent && $0.state == (connect ? .off : .on) } }
+        feedback.retry = feedback.retry.filter { agent, connect in catalog.contains { $0.agent == agent && $0.state == (connect ? .off : .on) } }
     }
     private func look() {
         looking?.cancel()
@@ -104,7 +111,7 @@ private struct AssistantAccess: View {
         live.assistantEdits.busy = true
         looking?.cancel()
         Task {
-            left = await live.editAssistants { [agents] in work(agents) }.left
+            feedback.left = await live.editAssistants { [agents] in work(agents) }.left
             // A second client can change a connection while this list is
             // being read. Our own notification must not trigger another scan.
             let revision = live.outside
@@ -115,18 +122,18 @@ private struct AssistantAccess: View {
                     saved = true
                     proposal = nil
                 } else {
-                    left.append(L("无法保存这次选择，请再试一次。", "Couldn’t save your choice. Try again."))
+                    feedback.left.append(L("无法保存这次选择，请再试一次。", "Couldn’t save your choice. Try again."))
                 }
             }
             for (agent, connect) in requested {
                 let actual = catalog.first { $0.agent == agent }?.state
-                if actual == (connect ? .off : .on) { retry[agent] = connect }
-                else { retry[agent] = nil }
+                if actual == (connect ? .off : .on) { feedback.retry[agent] = connect }
+                else { feedback.retry[agent] = nil }
             }
-            reopen = requested.keys.filter { agent in agent.restarts && catalog.contains { $0.agent == agent && $0.state == .on } }.sorted { $0.title < $1.title }
+            feedback.reopen = requested.keys.filter { agent in agent.restarts && catalog.contains { $0.agent == agent && $0.state == .on } }.sorted { $0.title < $1.title }
             live.assistantEdits.busy = false
             live.changedOutside()
-            if initial && first && visible && left.isEmpty && retry.isEmpty { done?() }
+            if initial && first && visible && feedback.left.isEmpty && feedback.retry.isEmpty { done?() }
         }
     }
 
@@ -164,7 +171,7 @@ private struct AssistantAccess: View {
             HStack(spacing: Look.compact) {
                 Toggle(agent.title, isOn: Binding(get: { item.state == .on || proposal?.contains(agent) == true }, set: { set(agent, $0) }))
                     .toggleStyle(.checkbox).lineLimit(1)
-                if let connect = retry[agent], proposal == nil {
+                if let connect = feedback.retry[agent], proposal == nil {
                     Button(Words.provider.retry) { set(agent, connect) }.buttonStyle(.link).font(Look.meta)
                 }
             }
@@ -204,7 +211,7 @@ private struct AssistantAccess: View {
             }.controlSize(.small).font(Look.meta).foregroundStyle(.secondary).padding(.horizontal, Look.inset)
                 .disabled(busy)
         }
-        let issues = left + catalog.compactMap(\.doubt).filter { !left.contains($0) }
+        let issues = feedback.left + catalog.compactMap(\.doubt).filter { !feedback.left.contains($0) }
         if !issues.isEmpty {
             HStack(spacing: Look.compact) {
                 Label(L("有 \(issues.count) 处没设好", issues.count == 1 ? "1 thing couldn’t be set up" : "\(issues.count) things couldn’t be set up"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -215,7 +222,7 @@ private struct AssistantAccess: View {
                     }
             }.font(Look.meta).padding(.horizontal, Look.inset)
         }
-        if !first && !reopen.isEmpty { ReopenNote(agents: reopen).padding(.horizontal, Look.inset) }
+        if !first && !feedback.reopen.isEmpty { ReopenNote(agents: feedback.reopen).padding(.horizontal, Look.inset) }
     }
 
     @ViewBuilder private var actions: some View {

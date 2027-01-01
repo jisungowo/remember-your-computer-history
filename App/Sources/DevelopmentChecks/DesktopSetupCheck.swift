@@ -197,18 +197,20 @@ func checkSetup(in parent: URL) async throws {
 
                 // Pause the readback of an edit. Its controls must stay locked,
                 // but reading the names of other assistants is independent.
+                // One edit succeeds, the other hits the unwritable test directory.
+                let edit = english ? Agent.kimi : .codex
                 let revision = live.outside, previous = probes.listings
                 let gate = DispatchSemaphore(value: 0)
                 do {
                     defer { gate.signal() }
                     probes.holdNextListing(until: gate)
-                    guard press(view, Agent.codex.name) else {
+                    guard press(view, edit.name) else {
                         expect(false, "can edit the assistant in the test home")
                         continue
                     }
                     try await wait { probes.listings > previous }
                     view.layoutSubtreeIfNeeded()
-                    let locked = checkboxEnabled(view, Agent.codex.name) == false
+                    let locked = checkbox(view, edit.name)?.enabled == false
                     let opened = press(view, button)
                     let displayed = try await showsOthers(true)
                     expect(locked && opened && displayed && live.outside == revision && probes.onlyBackground,
@@ -218,7 +220,7 @@ func checkSetup(in parent: URL) async throws {
                         try await see(Words.prefs.language, in: view)
                         regular.store.prefTab = .ai
                         try await see(button, in: view)
-                        expect(checkboxEnabled(view, Agent.codex.name) == false,
+                        expect(checkbox(view, edit.name)?.enabled == false,
                                "returning to the tab still prevents a second edit")
                         let reopened = press(view, button)
                         let readable = try await showsOthers(true)
@@ -227,8 +229,12 @@ func checkSetup(in parent: URL) async throws {
                 }
                 try await wait {
                     view.layoutSubtreeIfNeeded()
-                    return live.outside != revision && checkboxEnabled(view, Agent.codex.name) == true
+                    return live.outside != revision && checkbox(view, edit.name)?.enabled == true
                 }
+                let feedback = words(view)
+                expect(checkbox(view, edit.name)?.checked == false && !agents.connected(edit) &&
+                       feedback.contains(Words.provider.retry) == english && feedback.contains(L("详情", "Details")) == english,
+                       "the current tab shows the final checkbox and any retry in \(language)")
                 let retained = try await showsOthers(true)
                 expect(retained && probes.listings == previous + 1, "edit completion preserves the open list in \(language)")
                 continue

@@ -106,6 +106,7 @@ struct PreferencesView: View {
     @State private var keeper: Resident.Keeper = .works
     @State private var needsRepair = false
     @State private var didCheckRetention = false
+    @State private var assistantFeedback = AssistantFeedback()
 
     private enum Detail { case applications, websites, permissions, retention, about }
 
@@ -159,7 +160,7 @@ struct PreferencesView: View {
                     switch store.prefTab {
                     case .pages: general
                     case .recording: recording
-                    case .ai: DesktopAISettings(live:live)
+                    case .ai: DesktopAISettings(live:live, feedback:assistantFeedback)
                     }
                 }.frame(maxWidth:.infinity,alignment:.topLeading)
             }.id(store.prefTab).frame(height:SettingsSize.bodyHeight,alignment:.top)
