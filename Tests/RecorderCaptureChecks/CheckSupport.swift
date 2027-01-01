@@ -255,3 +255,16 @@ func checkReplay(_ label: String, data: Any, script: String) throws {
     process.waitUntilExit()
     try check(label, process.terminationStatus == 0)
 }
+
+/// Pumps the hidden application's run loop only until its callback
+/// completes. The deadline reports a stuck fixture, not a target speed.
+/// Helper
+@MainActor
+func waitForFixture(_ failure: @autoclosure () -> String, timeout: Duration = .seconds(3),
+                    until ready: () -> Bool) throws {
+    let limit = ContinuousClock.now + timeout
+    while !ready() {
+        guard ContinuousClock.now < limit else { throw Failed(label: failure()) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+    }
+}

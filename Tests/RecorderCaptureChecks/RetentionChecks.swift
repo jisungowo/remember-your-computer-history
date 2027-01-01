@@ -4,12 +4,6 @@ import RecorderStore
 
 private typealias Record = [String: Any]
 
-// Only for watchOwnMouse's inert callback. No tap or other process is used.
-/// Helper
-private func ownCallbackPermission() -> CapturePermissions {
-    CapturePermissions(accessibilityTrusted: true, secureInput: CapturePermissions.current().secureInput)
-}
-
 /// Spec: capture.md 窗口里记多少
 @MainActor
 func axLimitChecks(_ app: FixtureApplication) throws {
@@ -24,7 +18,7 @@ func axLimitChecks(_ app: FixtureApplication) throws {
             let rows = try storedEvents { store in
                 let config = CaptureConfiguration(bundleIdentifiers: [bundle], recordContent: content, recordActions: true)
                 let session = CaptureSession(configuration: config, sink: store,
-                    source: .inProcess(bundleIdentifier: bundle, permissionProvider: ownCallbackPermission))
+                    source: .inProcess(bundleIdentifier: bundle, permissionProvider: { specGranted }))
                 try session.start(pollingInterval: nil)
                 if own {
                     try session.captureOwnAX(window: item.window)
@@ -32,11 +26,11 @@ func axLimitChecks(_ app: FixtureApplication) throws {
                     for type in [CGEventType.leftMouseDown, .leftMouseUp] {
                         tap.event(type, try mouseValue(type))
                     }
-                    let deadline = Date().addingTimeInterval(2)
-                    while session.mouseRegistration.counts[.written] == nil && Date() < deadline {
-                        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                    // A pending AppKit layout of the 4 MiB text may run
+                    // before either event reaches the hidden window.
+                    try waitForFixture(session.mouseRegistration.summary, timeout:.seconds(10)) {
+                        session.mouseRegistration.counts[.written] != nil
                     }
-                    if session.mouseRegistration.counts[.written] == nil { print(session.mouseRegistration.summary) }
                     try check("in-memory mouse callback reaches the sink through a live AXButton hit",
                               session.mouseRegistration.counts[.written] == 1)
                 } else {
@@ -150,7 +144,7 @@ private func structuralLimits(_ item: Fixture) throws {
 @MainActor
 private func pendingEditAtLimit(_ item: Fixture, large: String) throws {
     item.text.setSelectedRange(NSRange(location: 0, length: 0))
-    let sink = Sink(), session = local(sink, permissions: ownCallbackPermission)
+    let sink = Sink(), session = local(sink, permissions: { specGranted })
     try session.start(pollingInterval: nil)
     try session.captureOwnAX(window: item.window)
     try session.watchOwnAXChanges(window: item.window)

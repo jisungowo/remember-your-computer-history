@@ -7,17 +7,7 @@ import RecorderCapture
 @MainActor
 func startActivation(_ session: CaptureSession, _ window: NSWindow) throws {
     try session.watchOwnActivation(window: window)
-    try waitForActivation("the activation observer did not become ready") { session.ownActivationReady }
-}
-
-/// Helper
-@MainActor
-private func waitForActivation(_ name: String, until ready: () -> Bool) throws {
-    let limit = ContinuousClock.now + .seconds(3)
-    while !ready() {
-        guard ContinuousClock.now < limit else { throw Failed(label: name) }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.003))
-    }
+    try waitForFixture("the activation observer did not become ready") { session.ownActivationReady }
 }
 
 /// Deliver accessibility notifications, never input, from the hidden
@@ -177,7 +167,7 @@ func activationChecks(_ app: FixtureApplication) throws {
                 if !Thread.isMainThread { _ = release.wait(timeout:.now() + 5) }
                 finished.signal()
             }
-            try waitForActivation("registration did not start") { entered.wait(timeout:.now()) == .success }
+            try waitForFixture("registration did not start") { entered.wait(timeout:.now()) == .success }
             try check("the UI remains available during registration",
                       !session.ownActivationReady && finished.wait(timeout:.now()) == .timedOut)
             try session.watchOwnActivation(window:window) { duplicate.signal() }
@@ -193,8 +183,8 @@ func activationChecks(_ app: FixtureApplication) throws {
             app.fixtureFocus = item.text
             if early { notify(kAXApplicationActivatedNotification) }
             release.signal()
-            try waitForActivation("registration did not return") { finished.wait(timeout:.now()) == .success }
-            if active { try waitForActivation("missing activation watch") { session.ownActivationReady } }
+            try waitForFixture("registration did not return") { finished.wait(timeout:.now()) == .success }
+            if active { try waitForFixture("missing activation watch") { session.ownActivationReady } }
             if early { settle(0.08) } else { notify(kAXApplicationActivatedNotification) }
             let command = try? session.ownKeyboard()
             try check("\(mode) keeps at most one current observer and never revives a retired one",
