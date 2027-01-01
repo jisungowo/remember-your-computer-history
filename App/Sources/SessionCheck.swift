@@ -101,7 +101,7 @@ private func checkDailyScope(parent: URL) throws {
     let bundle = DailyScope.bundle
     // Named commands and typed characters both belong to the daily recorder.
     // Every application by default, with password managers and sign-in surfaces left out.
-    let wide = try first.configuration(for: bundle)
+    let wide = try first.configuration()
     try require(first.everyApp && wide.everyApplication && wide.observes("com.example.unlisted") &&
                 !wide.observes("com.apple.Passwords") && !wide.observes("com.apple.SecurityAgent") && !wide.observes(""))
     try require(first.records("com.example.unlisted") && !first.records("com.apple.Passwords"))
@@ -111,7 +111,7 @@ private func checkDailyScope(parent: URL) throws {
         for every in [true, false] {
             let home = parent.appendingPathComponent("Surface \(surface) \(every)"), live = Live(parent: home)
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            func out() throws -> Bool { try !live.records(surface) && !live.configuration(for: bundle).observes(surface) }
+            func out() throws -> Bool { try !live.records(surface) && !live.configuration().observes(surface) }
             live.selectDaily()
             live.everyApp = every
             try require(try out())
@@ -121,7 +121,7 @@ private func checkDailyScope(parent: URL) throws {
             // Also where a file of settings says so.
             let again = Live(parent: home)
             again.selectDaily()
-            try require(try again.selectedApps.contains(surface) && !again.records(surface) && !again.configuration(for: bundle).observes(surface) && again.configuration(for: bundle).observes("com.example.unlisted") == every)
+            try require(try again.selectedApps.contains(surface) && !again.records(surface) && !again.configuration().observes(surface) && again.configuration().observes("com.example.unlisted") == every)
         }
     }
     first.setRecorded("com.example.unlisted", false)
@@ -129,25 +129,25 @@ private func checkDailyScope(parent: URL) throws {
     first.setRecorded("com.example.unlisted", true)
     try require(first.records("com.example.unlisted"))
     first.everyApp = false
-    try require(try !first.configuration(for: bundle).observes("com.example.unlisted"))
+    try require(try !first.configuration().observes("com.example.unlisted"))
     try require(first.daily && first.computer && first.clipboardEnabled)
-    let all = try first.configuration(for: bundle)
+    let all = try first.configuration()
     try require(all.recordContent && all.recordActions && all.recordKeyboard && all.recordKeyboardText)
     // Without the first group nothing is watched, whatever the rules say.
     first.everyApp = true
     first.computer = false
-    let none = try first.configuration(for: bundle)
-    try require(first.identifier != nil && first.preferences.clipboard && !none.observes("com.apple.TextEdit") && !none.recordContent && !none.recordActions)
+    let none = try first.configuration()
+    try require(first.readable && first.preferences.clipboard && !none.observes("com.apple.TextEdit") && !none.recordContent && !none.recordActions)
     try require(first.routes["interface"] == "off" && first.routes["typing"] == "off" && first.routes["clipboard"] == "paused")
     first.computer = true
     first.clipboardEnabled = false
-    try require(try first.configuration(for: bundle).observes("com.apple.TextEdit") && first.routes["clipboard"] == "off")
+    try require(try first.configuration().observes("com.apple.TextEdit") && first.routes["clipboard"] == "off")
     first.clipboardEnabled = true
     first.everyApp = false
     first.selectedApps = ["com.apple.Safari"]
     first.sites = DailySites(onlyListed: true, allowed: "BOOKS.invalid, a.invalid",
                              excluded: "private.books.invalid")
-    let config = try first.configuration(for: bundle)
+    let config = try first.configuration()
     try require(config.recordKeyboard && config.bundleIdentifiers == ["com.apple.Safari"])
     try require(first.sites.include == ["books.invalid", "a.invalid"] && first.clipboardEnabled && first.preferences.clipboard)
     try require(DailySites(onlyListed: true).problem != nil)
@@ -182,7 +182,7 @@ private func checkDailyScope(parent: URL) throws {
     try Data("damaged".utf8).write(to: path)
     let rejected = Live(parent: parent)
     rejected.selectDaily()
-    try require(rejected.identifier == nil && !rejected.clipboardEnabled && !rejected.computer)
+    try require((try? rejected.configuration()) == nil && !rejected.clipboardEnabled && !rejected.computer)
     print("PASS daily-scope, every application, exclusions, pause ends, keeper, clearing, and invalid settings")
 }
 

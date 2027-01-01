@@ -40,7 +40,7 @@ func choices(_ root: URL) throws -> [String] {
     first.finish()
     let reopened = try open("List")
     if !reopened.selectedApps.isEmpty || reopened.records("com.example.A") { problems.append("the exclusion is not kept") }
-    let run = reopened.runs.first
+    let run = reopened.latestRun()
     let beat = DailyUpdate.Heartbeat(pid: 99, state: "running", updatedAt: ISO8601DateFormatter().string(from: Date()), needsAccessibility: false, reasons: [])
     if run.map({ (try? DailyUpdate(previous: $0, heartbeat: beat, now: Date())) == nil }) ?? true { problems.append("an update cannot go on from an empty list") }
 
@@ -89,10 +89,16 @@ func choices(_ root: URL) throws -> [String] {
     words.clipboardEnabled = false
     if words.accessNote.contains("剪贴板") { problems.append("a clipboard that is off is said to be recorded") }
 
-    // One application, in the development panel.
-    let single = Live(parent: root.appendingPathComponent("Single"))
-    if try single.configuration(for: "com.example.A").observes("com.example.A") { problems.append("one application is recorded while its group is off") }
+    // The same configured allowlist used by an installed session.
+    let single = try open("Single")
+    single.everyApp = false
+    single.selectedApps = ["com.example.A"]
+    single.computer = false
+    if try single.configuration().observes("com.example.A") { problems.append("one application is recorded while its group is off") }
     single.computer = true
-    if try !single.configuration(for: "com.example.A").observes("com.example.A") { problems.append("one application is not recorded") }
+    let only = try single.configuration()
+    if !only.observes("com.example.A") || only.observes("com.example.B") {
+        problems.append("recording differs from the chosen application")
+    }
     return problems
 }

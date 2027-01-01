@@ -139,7 +139,8 @@ final class Live: ObservableObject {
     /// What the user last chose, to pause or to go on, would be forgotten by a restart.
     @Published private(set) var forgetful = false
     /// The session being written. Every other one can be read meanwhile.
-    @Published private(set) var current: UUID?
+    @Published private(set) var currentRun: Run?
+    var current: UUID? { currentRun?.id }
     // Only the open status detail needs the current numbers. Each change
     // used to invalidate every view observing permission or setup state.
     @MainActor @Observable final class SessionCounts {
@@ -171,10 +172,8 @@ final class Live: ObservableObject {
     private var wanted = false
     private var retry: Timer?
     private var retryAfter = 30.0
-    @Published var target: URL?
     @Published private(set) var phase = Phase.idle
     @Published private(set) var note = ""
-    @Published private(set) var runs = [Run]()
     /// What the system allows, and how it is asked for more. Only the checks
     /// put something else here.
     struct Access {
@@ -197,7 +196,6 @@ final class Live: ObservableObject {
     init(parent: URL) {
         base = parent.appendingPathComponent("Mac History")
         root = DataFolder.of(base).appendingPathComponent("Records")
-        reload()
     }
 
     /// Once the version before has gone. If it cannot be done now, the records
@@ -207,22 +205,28 @@ final class Live: ObservableObject {
         root = DataFolder.of(base).appendingPathComponent("Records")
     }
 
-    private func reload() {
-        let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        runs = folders.compactMap { folder -> Run? in
-            UUID(uuidString: folder.lastPathComponent) == nil ? nil : Query.run(in: folder)
-        }.sorted { $0.started > $1.started }
+    /// Most starts have saved preferences and don't need to read a
+    /// single run. Recovery and handoff must consult the disk each time,
+    /// including after the old writer exits.
+    func latestRun(for bundle: String? = nil) -> Run? {
+        let folders = (try? FileManager.default.contentsOfDirectory(at:root, includingPropertiesForKeys:nil)) ?? []
+        var latest: Run?
+        for folder in folders where UUID(uuidString:folder.lastPathComponent) != nil {
+            guard let run = Query.run(in:folder), run.mvp == true,
+                  bundle == nil || run.bundle == bundle else { continue }
+            if latest.map({ $0.started < run.started }) ?? true { latest = run }
+        }
+        return latest
     }
 
     func selectDaily() {
         guard !active && !daily else { return }
         daily = true
-        target = nil
         note = ""
         do {
             if let saved = try DailyPreferences.load(root) {
                 apply(saved)
-            } else if let previous = runs.first(where: { $0.mvp == true && $0.bundle == DailyScope.bundle }) {
+            } else if let previous = latestRun(for:DailyScope.bundle) {
                 apply(try DailyPreferences(run: previous))
             } else {
                 everyApp = true
@@ -314,18 +318,18 @@ final class Live: ObservableObject {
         return true
     }
 
-    func configuration(for bundle: String) throws -> CaptureConfiguration {
-        // Without the first group the session watches no application at all.
-        try CaptureConfiguration(bundleIdentifiers: !computer ? [] : daily ? selectedApps : [bundle],
-                                 recordContent: computer, recordActions: computer,
-                                 recordKeyboard: daily && computer, recordKeyboardText: daily && computer,
-                                 websitePolicy: daily ? sites.policy() : nil,
-                                 everyApplication: daily && computer && everyApp,
-                                 excludedBundleIdentifiers: daily ? excludedApps.union(DailyScope.system)
-                                    .union([Bundle.main.bundleIdentifier ?? ""]) : [],
-                                 compactTrees: daily, privateTitlesInBrowsersOnly: daily,
-                                 labelsPasswordFields: daily, skipsUnreadableParts: daily, settlesBursts: daily,
-                                 marksShown: daily, readsLightly: daily)
+    func configuration() throws -> CaptureConfiguration {
+        // With the computer group off there is no application to observe.
+        guard daily, readable else { throw PrivateFile.invalid }
+        return try CaptureConfiguration(bundleIdentifiers:computer ? selectedApps : [],
+                                        recordContent:computer, recordActions:computer,
+                                        recordKeyboard:computer, recordKeyboardText:computer,
+                                        websitePolicy:sites.policy(), everyApplication:computer && everyApp,
+                                        excludedBundleIdentifiers:excludedApps.union(DailyScope.system)
+                                            .union([Bundle.main.bundleIdentifier ?? ""]),
+                                        compactTrees:true, privateTitlesInBrowsersOnly:true,
+                                        labelsPasswordFields:true, skipsUnreadableParts:true, settlesBursts:true,
+                                        marksShown:true, readsLightly:true)
     }
 
     var commandLabel: String {
@@ -346,7 +350,7 @@ final class Live: ObservableObject {
         guard !active, !transferring else { return }
         selectDaily()
         wanted = true
-        guard identifier != nil else { return }
+        guard readable else { return }
         start()
         requestAccess()
     }
@@ -436,8 +440,7 @@ final class Live: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    var identifier: String? { daily ? (unreadable ? nil : DailyScope.bundle) : target.flatMap { Bundle(url: $0)?.bundleIdentifier } }
-    var label: String { daily ? (everyApp ? "所有应用" : String(selectedApps.count) + " 个应用") : target?.deletingPathExtension().lastPathComponent ?? "未选择" }
+    private var label: String { everyApp ? "所有应用" : String(selectedApps.count) + " 个应用" }
 
     // The new application is already installed, launched and checked before
     // the outgoing one is asked to quit. No signals or forced termination.
@@ -457,8 +460,7 @@ final class Live: ObservableObject {
         transferring = true
         defer { transferring = false }
         say("")
-        reload()
-        guard let run = runs.first(where: { $0.mvp == true && $0.bundle == DailyScope.bundle }),
+        guard let run = latestRun(for:DailyScope.bundle),
               let last = try? DailyUpdate.tail(root, run.id).last,
               var update = try? DailyUpdate(previous: run, heartbeat: last, now: Date()),
               let old = instance(update.pid, request, run) else {
@@ -468,7 +470,7 @@ final class Live: ObservableObject {
         selectDaily()
         update.scope.keepDays = keepDays
         apply(update.scope)
-        guard identifier != nil, (try? configuration(for: DailyScope.bundle)) != nil else {
+        guard (try? configuration()) != nil else {
             say("无法恢复原范围，未退出旧版。", failed: true)
             return
         }
@@ -478,8 +480,7 @@ final class Live: ObservableObject {
             return
         }
         let before = root.appendingPathComponent(run.id.uuidString)
-        reload()
-        guard runs.first(where: { $0.mvp == true }) == run,
+        guard latestRun() == run,
               let lastCheck = try? DailyUpdate.tail(root, run.id).last,
               lastCheck.pid == update.pid, lastCheck.state == last.state,
               lastCheck.needsAccessibility == last.needsAccessibility,
@@ -524,20 +525,10 @@ final class Live: ObservableObject {
 
     private func startSession(after update: DailyUpdate?, paused begin: Bool = false, automatic: Bool = false,
                               until: PauseEnd? = nil, copied: Int? = nil) {
-        guard !active, blocked.isEmpty || begin, let bundle = identifier,
-              !bundle.isEmpty, bundle != Bundle.main.bundleIdentifier else { return }
-        guard daily || target != nil else { return }
-        let url = daily ? Bundle.main.bundleURL : target!
-        let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path + "/"
-        guard daily || !url.resolvingSymlinksInPath().path.hasPrefix(helpers) else { return }
+        guard !active, blocked.isEmpty || begin, daily, readable else { return }
         let permissions = access.read(false)
-        guard daily || permissions.accessibilityTrusted else {
-            note = "尚无辅助功能权限，未启动。请核对系统设置中“隐私与安全性”的辅助功能列表。"
-            return
-        }
-        guard daily || permissions.secureInput == false else { note = "安全输入开启或状态未知，未启动。"; return }
         let config: CaptureConfiguration
-        do { config = try configuration(for: bundle) }
+        do { config = try configuration() }
         catch { note = sites.problem ?? "无法应用网站规则。"; return }
         note = ""
         do {
@@ -545,30 +536,27 @@ final class Live: ObservableObject {
             fd = try PrivateFile.lock(root)
             let now = Date()
             if let update {
-                reload()
-                guard daily, bundle == DailyScope.bundle, preferences == update.scope,
-                      runs.first(where: { $0.mvp == true }) == update.previous else { throw PrivateFile.invalid }
+                guard preferences == update.scope,
+                      latestRun() == update.previous else { throw PrivateFile.invalid }
             }
             let transition = try update?.finish(root, now: now)
             let paused = transition?.paused ?? begin
             if let update, computer, !paused, !update.missingAccessibility,
                !access.read(false).accessibilityTrusted { throw PrivateFile.invalid }
-            var run = Run(id: UUID(), started: now, label: label, bundle: bundle, content: computer, actions: computer)
-            if daily {
-                run.mvp = true
-                run.appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
-                run.appBuild = DailyUpdate.appBuild
-                run.previousRunID = update?.previous.id
-                run.updateBreakSeconds = transition?.gap
-                run.scope = everyApp ? DailyScope.every : selectedApps.subtracting(DailyScope.every).sorted()
-                run.excludedApps = excludedApps.sorted()
-                try preferences.save(root)
-                run.textClipboard = preferences.clipboard
-                run.keyboardCommands = config.recordKeyboard
-                run.keyboardText = config.recordKeyboardText
-                run.allowedDomains = sites.onlyListed ? sites.include.sorted() : nil
-                run.excludedDomains = sites.active ? sites.omit.sorted() : nil
-            }
+            var run = Run(id: UUID(), started: now, label: label, bundle: DailyScope.bundle, content: computer, actions: computer)
+            run.mvp = true
+            run.appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+            run.appBuild = DailyUpdate.appBuild
+            run.previousRunID = update?.previous.id
+            run.updateBreakSeconds = transition?.gap
+            run.scope = everyApp ? DailyScope.every : selectedApps.subtracting(DailyScope.every).sorted()
+            run.excludedApps = excludedApps.sorted()
+            try preferences.save(root)
+            run.textClipboard = preferences.clipboard
+            run.keyboardCommands = config.recordKeyboard
+            run.keyboardText = config.recordKeyboardText
+            run.allowedDomains = sites.onlyListed ? sites.include.sorted() : nil
+            run.excludedDomains = sites.active ? sites.omit.sorted() : nil
             let folder = root.appendingPathComponent(run.id.uuidString)
             guard mkdir(folder.path, 0o700) == 0 else { throw PrivateFile.invalid }
             try PrivateFile.create(JSONEncoder().encode(run), at: folder.appendingPathComponent("run.json"))
@@ -581,25 +569,21 @@ final class Live: ObservableObject {
                 self.statusFile?.sampleClipboard()
             }
             try capture.start(at: now, pollingInterval: 0.5, initiallyPaused: paused)
-            if daily {
-                statusFile = DailyStatus(folder)
-                statusFile?.needsAccessibility = computer && !permissions.accessibilityTrusted
-            }
-            needsAccessibility = daily && computer && !permissions.accessibilityTrusted
+            statusFile = DailyStatus(folder)
+            needsAccessibility = computer && !permissions.accessibilityTrusted
+            statusFile?.needsAccessibility = needsAccessibility
             limited = needsAccessibility
             trouble = Self.trouble(missingAX: needsAccessibility, keyboard: capture.status.keyboard, unwritten: false)
             keyboardStatus = capture.status.keyboard
             counts.clips = 0
             autoResume = paused && automatic
             pauseEnd = paused ? until ?? keptPause.until : nil
-            current = run.id
-            if daily { wanted = true }
+            currentRun = run
+            wanted = true
             phase = paused ? .paused : .recording
             describe(statusFile)
-            if daily {
-                keepPause(pausedByUser)
-                watchExpiry()
-            }
+            keepPause(pausedByUser)
+            watchExpiry()
             if paused { statusFile?.suspend("paused") } else { statusFile?.begin(after: copied) }
             note = needsAccessibility ? accessNote : ""
             counts.events = capture.status.eventCount
@@ -744,20 +728,15 @@ final class Live: ObservableObject {
     }
 
     private func pauseNote() -> String {
-        !daily || keepPause(true) ? "" : "暂停没能保存，重新打开应用后会恢复记录。"
+        keepPause(true) ? "" : "暂停没能保存，重新打开应用后会恢复记录。"
     }
 
     func resume() {
         guard phase == .paused, blocked.isEmpty else { return }
-        let permissions = access.read(false)
-        guard daily || (permissions.accessibilityTrusted && permissions.secureInput == false) else {
-            note = "请核对辅助功能权限和安全输入状态。"
-            return
-        }
         changed(.pause)
         autoResume = false
         pauseEnd = nil
-        if daily { keepPause(false) }
+        keepPause(false)
         session?.resume()
         phase = .recording
         describe(statusFile)
@@ -772,7 +751,7 @@ final class Live: ObservableObject {
                      (NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification)]
         for (off, on) in pairs {
             if notification == off {
-                if daily && phase == .recording { autoResume = true }
+                if phase == .recording { autoResume = true }
                 blocked.insert(off.rawValue)
                 if phase == .recording { pause() }
             }
@@ -795,9 +774,8 @@ final class Live: ObservableObject {
         needsAccessibility = false
         trouble = ""
         phase = .idle
-        current = nil
+        currentRun = nil
         pauseEnd = nil
-        reload()
         if wanted { scheduleRetry() }
     }
 
@@ -856,7 +834,6 @@ final class Live: ObservableObject {
         if result.rows > 0, (try? Erased.add(span.lowerBound ..< min(span.upperBound, extent?.taken ?? .distantFuture), root, now: Date())) == nil { result.left.append(Erase.Left(place: Erased.file, reason: .notRemoved)) }
         result.left += untold.map { Erase.Left(place: $0, reason: .notRemoved) }
         unfinished = result.left.isEmpty ? nil : result
-        reload()
         goOn()
         say(Self.told(result), failed: !result.left.isEmpty)
         // One that began before this time went as a whole.

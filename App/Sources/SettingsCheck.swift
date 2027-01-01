@@ -388,17 +388,32 @@ private func told(_ parent: URL) async throws -> [String] {
     expect("open and not recording", idle, "running", "no")
     if (idle["problems"] as? [String])?.isEmpty != false { problems.append("nobody is told that nothing is recorded") }
     live.start()
-    expect("recording", await status(path), "running", "yes")
+    let started = await status(path)
+    expect("recording", started, "running", "yes")
+    guard let id = live.current, let run = Query.run(in:live.root.appendingPathComponent(id.uuidString)) else {
+        live.finish()
+        return problems + ["no current run"]
+    }
+    let expected = SummaryInput.stamp(run.started)
+    if idle["startedAt"] != nil || started["startedAt"] as? String != expected {
+        problems.append("status omits the start of the current recording or reports it while idle")
+    }
     // Nobody answers there, and the records still say who writes them.
     let nowhere = path + "x"
     let unseen = await status(nowhere, open: nil)
     expect("recording, not to be reached", unseen, "running", "unknown")
     if (unseen["lastKnown"] as? [String: Any])?["state"] as? String != "recording" { problems.append("what was known last is not told") }
     live.pause()
-    expect("paused", await status(path), "running", "paused")
+    let paused = await status(path)
+    expect("paused", paused, "running", "paused")
+    if paused["startedAt"] as? String != expected { problems.append("a pause changed the start time") }
     expect("paused, not to be reached", await status(nowhere, open: nil), "running", "unknown")
     live.resume()
+    let resumed = await status(path)
+    if resumed["startedAt"] as? String != expected { problems.append("resuming changed the start time") }
     live.finish()
+    let stopped = await status(path)
+    if stopped["startedAt"] != nil || stopped["recording"] as? String != "no" { problems.append("a finished run is still current") }
     expect("closed", await status(nowhere, open: 0), "not running", "no")
     expect("open, not to be reached", await status(nowhere, open: 1), "running", "unknown")
     expect("nobody can look", await status(nowhere, open: nil), "unknown", "unknown")

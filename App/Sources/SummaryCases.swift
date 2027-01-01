@@ -510,7 +510,7 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
         try require(doubt.sent == (trial ? ["05T10:00"] : ["05T10:00", "05T10:15", "05T10:30"]) && given.contains("Save") && given.contains("All the same") != trial, #line)
         // The same for a query and the window, and nothing is said to be missing.
         let found = try Query(root: doubt.live, summaries: doubt.place).answer("find", ["text": "All the same"])
-        try require((found["results"] as? [Any])?.count == (trial ? 0 : 3) && found["issues"] == nil && Live(parent: doubt.place).runs.contains { $0.id == odd && $0.isDaily } != trial, #line)
+        try require((found["results"] as? [Any])?.count == (trial ? 0 : 3) && found["issues"] == nil && (Query.run(in:about.deletingLastPathComponent())?.isDaily == true) != trial, #line)
         let hour = at("05T10:00") ..< at("05T11:00"), held = doubt.live.appendingPathComponent(odd.uuidString + "/clipboard.jsonl")
         try require(try SummaryRecords.files(doubt.live, hour).contains { $0.path.contains(odd.uuidString) } != trial && SummaryRecords.copy([held], hour, from: doubt.live, to: doubt.place.appendingPathComponent("Copy")).files.isEmpty == trial, #line)
     }

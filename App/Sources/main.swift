@@ -41,7 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         desktop?.close()
         desktop = nil
-        if !live.daily { live.finish() }
     }
 
     @objc private func systemChange(_ event: Notification) { live.workspace(event.name) }

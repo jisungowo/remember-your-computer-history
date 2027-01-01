@@ -79,9 +79,7 @@ extension Live {
         var out: [String: Any] = ["app": "running", "recording": phase == .recording ? "yes" : phase == .paused ? "paused" : "no",
                                   "eventStreamRootPath": root.path]
         let run = current.map { root.appendingPathComponent($0.uuidString + "/segments") }
-        if let current {
-            if let started = runs.first(where: { $0.id == current })?.started { out["startedAt"] = stamp(started) }
-        }
+        if let currentRun { out["startedAt"] = stamp(currentRun.started) }
         out["keepDays"] = keepDays.map { $0 as Any } ?? NSNull()
         if let resumeAt { out["resumesAt"] = stamp(resumeAt) }
         let routes = routes
