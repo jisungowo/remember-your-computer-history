@@ -62,6 +62,10 @@ private final class Reading {
             scroller.reflectScrolledClipView(scroller.contentView)
         }
     }
+    func canScroll(to offset: CGFloat) -> Bool {
+        guard let scroller else { return false }
+        return height >= scroller.contentSize.height + offset
+    }
     /// How far below the upper edge a row is.
     func depth(_ id: String?) -> CGFloat? { id.flatMap { store.rowFrames[$0] }.map { $0.minY - y } }
     /// The first row that is wholly in view.
@@ -83,6 +87,28 @@ private final class Reading {
         }
     }
 
+    /// Wait for setup or a completed read to survive two more layouts.
+    /// Tests that watch for a brief collapse keep the full observation window.
+    func ready(line: Int = #line, _ available: () -> Bool) async throws {
+        var previous: (CGFloat, CGFloat)?
+        var stable = 0
+        for _ in 0..<100 {
+            try await pass(0.02)
+            let size = (height, y)
+            if size.0 > 0 && size.1 >= 0 && available() {
+                if let previous, size == previous {
+                    stable += 1
+                    if stable == 2 { return }
+                } else { stable = 0 }
+                previous = size
+            } else {
+                previous = nil
+                stable = 0
+            }
+        }
+        expect(false, "refresh: setup or read did not settle at line \(line)")
+        throw PrivateFile.invalid
+    }
     /// The colours of the bar at the bottom, as they are drawn.
     func bar() async throws -> (orange: Bool, green: Bool) {
         try await pass(0.5)
@@ -161,8 +187,8 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     store.visit(.clips)
     store.scale = .day
     store.day = HistoryDay.offset(Day.at("10:20"))
-    try await at.pass()
     func groups() -> [RecordGroup] { store.source.clipGroups(RecordScope(store, true), store.records) }
+    try await at.ready { groups().count == 38 }
     guard groups().count == 38, let open = groups().first(where: { ($0.hit.fields["clipboard"] ?? 0) > 1200 }) else { at.expect(false, "clipboard: the synthetic list is there"); return at.problems }
     store.selectRecord(open.id, toggle: true)
     try await at.pass(0.6)
@@ -241,7 +267,7 @@ private func chosenCopyIsShown(_ place: URL) async throws -> [String] {
     store.visit(.clips)
     store.scale = .day
     store.day = day
-    try await at.pass()
+    try await at.ready { store.source.clipIndex(RecordScope(store, true), store.records) != nil }
     func groups(_ scope: RecordScope) -> [RecordGroup] { store.source.clipGroups(scope, store.records) }
     let pair = (store.source.batch(RecordScope(store, true), 0)?.hits ?? []).filter { $0.previewText == "A" }
     guard pair.map(\.possibleRestore) == [true, false] else { at.expect(false, "clipboard: the synthetic copies are there"); return at.problems }
@@ -263,8 +289,8 @@ private func chosenCopyIsShown(_ place: URL) async throws -> [String] {
     at.expect(counts(initial) && groups(original).allSatisfy { $0.rows.count == 1 }, "clipboard: turning off automatic items removes them from the groups")
     for hit in pair {
         store.inspect(.clips, at:hit)
-        try await at.pass()
         let scope = RecordScope(store, true)
+        try await at.ready { store.records.pageIndex == 1 && store.source.groups(scope, store.records).contains { $0.id == hit.id } }
         at.expect(groups(scope).contains { $0.id == hit.id && $0.rows.count == (hit.possibleRestore ? 2 : 1) } && store.recordOpen(hit.id), "clipboard: the copy that was chosen is the one that is open")
         at.expect(store.records.pageIndex == 1 && store.source.groups(scope, store.records).contains { $0.id == hit.id }, "clipboard: on the page where it is")
     }
@@ -301,12 +327,12 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
     let store = at.store
     store.visit(.raw)
     store.day = HistoryDay.offset(Day.at("10:20"))
-    try await at.pass()
     var scope: RecordScope { RecordScope(store, false) }
     var list: [ActivityGroup] { store.source.activity[scope]?.activities ?? [] }
+    try await at.ready { list.count == 12 }
     guard list.count == 12 else { at.expect(false, "records: the synthetic list is there (\(list.count))"); return at.problems }
     store.records.openGroups = Set(list.map(\.id))
-    try await at.pass()
+    try await at.ready { at.canScroll(to: 700) && at.top != nil }
     at.y = 700
     try await at.pass(0.8)
     guard let open = list.lazy.filter({ $0.interval.contains(Day.at("10:50")) }).flatMap({ store.source.children($0, scope, store.records).groups }).first(where: { ($0.hit.fields["input"] ?? 0) > 1200 }) else { at.expect(false, "records: the long text is there"); return at.problems }
@@ -427,12 +453,12 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
 
     // Only one application is looked at. What the others do meanwhile does not show.
     store.records.apps = ["example.C"]
-    try await at.pass()
+    try await at.ready { !list.isEmpty && list.allSatisfy { $0.app == "example.C" } }
     try at.day.session("11:40", "11:44", rows: [typed("11:41:00", "example.C", "last"), typed("11:42:00", "example.B", "last")])
     try await at.comeBack()
     at.expect(store.records.apps == ["example.C"] && list.count == 5 && list.allSatisfy { $0.app == "example.C" }, "records: a filter stays and holds for what is new (\(list.count))")
     store.records.apps = []
-    try await at.pass()
+    try await at.ready { list.contains { $0.app == "example.A" } && at.canScroll(to: 600) }
 
     // Switching filters may have put the list at the top. Begin this
     // assertion at an actual row outside the time that will be erased.
@@ -449,7 +475,7 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
     let result = at.live.erase(gone)
     func rows() -> [Date] { store.source.pages.values.flatMap { $0 }.flatMap(\.hits).map(\.date) }
     at.expect((result?.rows ?? 0) >= 60 && result?.left.isEmpty == true && rows().isEmpty && list.isEmpty, "records: what is deleted is not shown any longer, not even for a moment")
-    try await at.pass()
+    try await at.ready { !rows().isEmpty && !list.isEmpty && at.depth(retained) != nil }
     at.expect(list.filter { $0.interval.overlaps(gone) }.map(\.count) == Array(repeating: 5, count: 6) && !rows().isEmpty && !rows().contains(where: gone.contains), "records: the others are read again, with the groups that were open")
     at.expect(at.y > 100 && abs((at.depth(retained) ?? -999) - (before ?? 0)) < 1,
               "records: the retained row stays put after the deletion (\(at.y), \(at.depth(retained) ?? -999) of \(before ?? -1))")
@@ -467,14 +493,14 @@ private func searchStays(_ place: URL) async throws -> [String] {
     let store = at.store
     store.visit(.raw)
     store.day = HistoryDay.offset(Day.at("10:20"))
-    try await at.pass()
+    try await at.ready { store.source.activity[RecordScope(store, false)] != nil }
     store.query = "no such text"
     try await at.pass(0.04)
     store.query = "needle"
-    try await at.pass()
+    try await at.ready { store.results.hits.count == 100 }
     at.expect(store.results.hits.count == 100 && store.results.hasMore, "search: editing again discards the superseded request")
     store.search.more += 1
-    try await at.pass()
+    try await at.ready { store.results.hits.count == 200 }
     let found = store.results
     guard found.hits.count == 200 else { at.expect(false, "search: two pages are there (\(found.hits.count))"); return at.problems }
     store.search.expanded = [found.groups[3].id]
@@ -488,7 +514,7 @@ private func searchStays(_ place: URL) async throws -> [String] {
     at.expect(abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 && at.lowest >= height - 1 && store.search.expanded == open, "search: which stay where they were, and open (\(at.y), at least \(at.lowest) of \(height))")
     at.live.erase(Day.at("11:01") ..< Day.at("11:02"))
     at.expect(!found.hits.contains { $0.app == "example.B" }, "search: a match that is deleted is gone at once")
-    try await at.pass()
+    try await at.ready { !found.hits.isEmpty }
     at.expect(!found.hits.isEmpty && !found.hits.contains { $0.app == "example.B" }, "search: and the rest is found again")
     return at.problems
 }
@@ -504,17 +530,17 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     let store = at.store
     store.visit(.stats)
     store.day = HistoryDay.offset(Day.at("10:20"))
-    try await at.pass()
+    try await at.ready { store.stats.shown(store) != nil }
     guard let first = store.stats.shown(store) else { at.expect(false, "statistics: they are there"); return at.problems }
     at.expect(first.rule == 3 && first.present > 0, "statistics: by the rule as it is (\(first.present) s)")
     store.focus = "app/example.A"
-    try await at.pass()
-    let height = at.height
     let segment = Day.at("10:00")..<Day.at("10:15")
     func selected() -> Int? {
         guard let shown = store.stats.shown(store), let app = shown.use(store.focus) else { return nil }
         return shown.duration(segment, focus: app)
     }
+    try await at.ready { selected() != nil }
+    let height = at.height
     let column = selected()
     try await at.comeBack()
     at.expect(at.lowest >= height - 1, "statistics: coming back does not take them away meanwhile (at least \(at.lowest) of \(height))")
@@ -528,7 +554,7 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     defer { control.close() }
     // Nobody comes back to the window and nobody asks it to look again.
     let changed = try await at.ask("update_settings", ["awayAfterMinutes": 10])
-    try await at.pass()
+    try await at.ready { store.stats.shown(store)?.rule == 10 }
     let second = store.stats.shown(store)
     at.expect(changed.contains("awayAfterMinutes") && second?.rule == 10 && (second?.present ?? 0) > first.present, "statistics: another rule, set by an AI, shows in the open window (\(second?.present ?? -1) s)")
     guard let second else { return at.problems }
@@ -565,7 +591,7 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     let setting = words(control.contentView!)
     at.expect(changedHere.contains("15") && setting.contains("15 分钟"), "statistics: and the setting, where that is open")
     _ = try await at.ask("update_settings", ["awayAfterMinutes": 10])
-    try await at.pass()
+    try await at.ready { store.stats.shown(store)?.rule == 10 }
     let span = ["from": "2026-01-05T10:00:00Z", "to": "2026-01-05T10:30:00Z"]
     // Observe the boundary before the window requests its next read.
     // Subscribers to the same notification have no guaranteed order.
@@ -579,11 +605,11 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     }
     let deleted = try await at.ask("delete_statistics", span)
     at.expect(shownBeforeDelete && boundary.removed, "statistics: deletion removes the affected period before the next read")
-    try await at.pass()
+    try await at.ready { store.stats.shown(store).map { $0.present < second.present } == true }
     let third = store.stats.shown(store)
     at.expect(deleted.contains("deletedQuarters") && (third?.present ?? .max) < second.present, "statistics: what an AI deletes is gone from the open window (\(third?.present ?? -1) s, \(deleted.prefix(80)))")
     let remade = try await at.ask("recompute_statistics", span.merging(["by": "records"]) { own, _ in own })
-    try await at.pass()
+    try await at.ready { store.stats.shown(store)?.present == second.present }
     at.expect(remade.contains("remadeQuarters") && store.stats.shown(store)?.present == second.present, "statistics: and what it has made again is back (\(store.stats.shown(store)?.present ?? -1) s, \(remade.prefix(80)))")
     return at.problems
 }
@@ -893,7 +919,7 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     defer { at.close() }
     let store = at.store
     store.day = HistoryDay.offset(Day.at("10:20"))
-    try await at.pass()
+    try await at.ready { store.notes.count == 16 && !store.loading && at.top != nil }
     // Cross two rows without yielding to unrelated refreshes.
     do {
         guard let a = store.notes.first?.id, let b = store.notes.last?.id, a != b else {
@@ -1041,7 +1067,7 @@ private func readingStays(_ place: URL) async throws -> [String] {
     defer { at.close() }
     let store = at.store
     store.day = HistoryDay.offset(Day.at("10:20"))
-    try await at.pass()
+    try await at.ready { !store.notes.isEmpty && !store.loading }
     guard let note = store.notes.first else { at.expect(false, "reading: the summary is there"); return at.problems }
     // A suggestion whose text is being rewritten, and then the summary it comes from.
     let card = Suggestion(["type": "skill", "name": "周报", "description": "核对周报"])!
@@ -1090,7 +1116,7 @@ private func readingStays(_ place: URL) async throws -> [String] {
     store.day = HistoryDay.offset(Day.at("12:10"))
     let noon = HistoryDay.seconds(Day.at("12:00"))
     store.setTime(store.day, seconds: noon ..< noon + 1800)
-    try await at.pass()
+    try await at.ready { store.source.clipGroups(RecordScope(store, true), store.records).count == 38 }
     at.y = 400
     try await at.pass(0.3)
     let height = at.height
@@ -1101,11 +1127,11 @@ private func readingStays(_ place: URL) async throws -> [String] {
     let scope = RecordScope(store, true)
     guard let hit = store.source.clipGroups(scope, store.records).first(where: { $0.hit.previewText == "late 12" })?.hit else { at.expect(false, "reading: the record is there"); return at.problems }
     store.openHit(hit)
-    try await at.pass()
+    try await at.ready { store.target == hit.id && at.depth(hit.id) != nil }
     let shown = store.target == hit.id
     at.live.erase(hit.date ..< hit.date.addingTimeInterval(1))
     at.expect(shown && store.target == nil && store.records.match == nil, "reading: one that was found is not kept once it is deleted")
-    try await at.pass()
+    try await at.ready { store.source.clipGroups(RecordScope(store, true), store.records).count == 37 }
     at.expect(store.source.message.isEmpty && store.source.clipGroups(RecordScope(store, true), store.records).count == 37, "reading: and the page shows what is left of that time")
     return at.problems
 }
