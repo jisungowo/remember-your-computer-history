@@ -267,10 +267,18 @@ private func every(_ parent: URL) async throws -> [String] {
     }
     let question = try ask(still, "update_settings", ["connectAgents": ["claude-desktop"]])["error"] as? String ?? ""
     if !["claude_desktop_config.json", "model", "confirmed"].allSatisfy(question.contains) || agents.connected(.desktop) { problems.append("an AI is connected unasked: \(question)") }
+    // The installed assistant can disappear while a confirmed operation is queued.
+    let pending = still.answer("update_settings", Data(#"{"connectAgents":["claude-desktop"],"confirmed":true}"#.utf8))
+    let installed = home.appendingPathComponent("Applications/Claude.app"), gone = home.appendingPathComponent("Gone")
+    try FileManager.default.moveItem(at: installed, to: gone)
+    let changed = try await Task.detached { try pending.checkedRow() }.value
+    if agents.connected(.desktop) || changed["notDone"] == nil { problems.append("a connection goes to an assistant that went away") }
+    try FileManager.default.moveItem(at: gone, to: installed)
+    _ = try ask(still, "update_settings", ["connectAgents": ["claude-desktop"]])
     let joined = try await later(["connectAgents": ["claude-desktop"], "confirmed": true])
     if connected(joined) != ["claude-desktop yes"] || !agents.connected(.desktop) || (joined["tellTheUser"] as? [String])?.isEmpty != false { problems.append("it is not connected: \(joined)") }
     if desktop(joined)["connected"] as? String != "yes" { problems.append("the catalog is stale after connecting") }
-    try FileManager.default.moveItem(at: home.appendingPathComponent("Applications/Claude.app"), to: home.appendingPathComponent("Gone"))
+    try FileManager.default.moveItem(at: installed, to: gone)
     let left = try ask(still, "get_settings")
     if desktop(left)["detection"] as? String != "configuration" || connected(left) != ["claude-desktop yes"] { problems.append("an old registration is hidden, or looks installed") }
     let removed = try await later(["disconnectAgents": ["claude-desktop"]])
@@ -292,6 +300,22 @@ private func every(_ parent: URL) async throws -> [String] {
     // An AI is answered in English. The window keeps the words of the user.
     for answer in [initial, joined, left, damaged, attempt] where hasHan(answer.filter { $0.key != "summaryServicePresets" }) { problems.append("an AI is answered in Chinese: \(answer)") }
     for wrong in [["connectAgents": ["cursor"]], ["connectAgents": ["nobody"]], ["connectAgents": ["claude-desktop"], "disconnectAgents": ["claude-desktop"]]] as [[String: Any]] where try ask(still, "update_settings", wrong)["error"] == nil { problems.append("\(wrong) is taken") }
+    // Pause both replies before the external probes, then switch writers.
+    // A stale read must fail. A completed edit must still be acknowledged.
+    let keys = Keys(refusing: nil)
+    let writer = Summaries(live: still.root, memory: parent.appendingPathComponent("Writer"), choice: (saved: { false }, save: { _ in }), keys: keys)
+    let service = ModelService(name: "Example", url: "https://example.invalid/v1", model: "test")
+    still.summaries = writer
+    guard writer.choose(.service(service), nil, key: ("temporary", service.url)), keys.has(service.url) else { throw PrivateFile.invalid }
+    let beforeChange = still.answer("get_settings", Data())
+    let change = still.answer("update_settings", Data(#"{"launchAtLogin":false}"#.utf8))
+    guard writer.choose(.codex, nil), !keys.has(service.url) else { throw PrivateFile.invalid }
+    let read = try await Task.detached { try beforeChange.checkedRow() }.value
+    let receipt = try await Task.detached { try change.checkedRow() }.value
+    if read["error"] == nil || receipt["error"] != nil || receipt["launchAtLogin"] as? Bool != false || still.launch.on() ||
+        receipt["ownServices"] != nil || receipt["tellTheUser"] == nil {
+        problems.append("a late key lookup is attached to an old choice, or an applied setting is lost")
+    }
     return problems
 }
 

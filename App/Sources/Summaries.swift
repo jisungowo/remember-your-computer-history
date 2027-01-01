@@ -517,6 +517,23 @@ final class Summaries: ObservableObject {
     }
     // A refusal or a change back to the same writer also invalidates a preview.
     private var revision = 0
+    private var serviceList = Ticket()
+
+    /// A previous choice may be losing its key while the list of writers
+    /// is being read. Never attach the new availability to the old choice.
+    func availableWriters() -> @Sendable () -> [Candidate]? {
+        let find = lookForCandidates(), list = serviceList
+        return {
+            guard list.isGood else { return nil }
+            let candidates = find()
+            return list.isGood ? candidates : nil
+        }
+    }
+    private func changingServices() {
+        serviceList.revoke()
+        serviceList = Ticket()
+    }
+
     var agreed: Agreed {
         Agreed(enabled: enabled, writer: writer, backup: backup, models: [chose, backup].compactMap { $0.map(model(of:)) },
                hasWriter: chose != nil, unread: unread, revision: revision)
@@ -530,7 +547,9 @@ final class Summaries: ObservableObject {
         // A backup alone must never choose the default or repair a torn choice.
         guard primary != nil || !unread else { return false }
         let next = primary ?? chose
-        guard spare == nil || next != spare, key.map({ keys.save($0.text, for: $0.url) }) != false else { return false }
+        guard spare == nil || next != spare else { return false }
+        changingServices()
+        if let key, !keys.save(key.text, for: key.url) { return false }
         adopt(next, spare, withPrimary: primary != nil, keysChanged: key != nil)
         return true
     }
@@ -542,6 +561,7 @@ final class Summaries: ObservableObject {
         let urls = [primary, spare].compactMap { if case .service(let item)? = $0 { return item.url }; return nil }
         guard Set(urls).count == urls.count, edits.allSatisfy({ urls.contains($0.url) && !$0.key.isEmpty }) else { return .failed }
         if !edits.isEmpty { cancel() }
+        changingServices()
         let outcome = keys.replace(edits)
         if outcome == .saved { adopt(primary, spare, withPrimary: true, keysChanged: !edits.isEmpty) }
         if outcome == .undoFailed { enabled = false }

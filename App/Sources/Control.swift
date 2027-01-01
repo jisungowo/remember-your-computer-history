@@ -115,6 +115,7 @@ enum Control {
             let callers = DispatchQueue(label: "control.callers", attributes: .concurrent), long = DispatchQueue(label: "control.long"), places = DispatchSemaphore(value: Self.most)
             // Bound concurrent catalog / launchd reads independently of mutations.
             let reports = DispatchQueue(label: "control.reports")
+            let settings = DispatchQueue(label: "control.settings")
             source.setEventHandler {
                 let peer = accept(fd, nil, nil)
                 guard peer >= 0 else { return }
@@ -132,7 +133,9 @@ enum Control {
                 let first: Reply? = DispatchQueue.main.sync { Control.isGone(file) ? nil : MainActor.assumeIsolated { answer(method, body) } }
                 guard var reply = first else { log.end(entry, "not done, since nobody waited for it any more"); return }
                 if case .inspect = reply {
-                    reply = reports.sync { reply.whole }
+                    // A slow keychain must not delay a pause or status report.
+                    let queue = method == "get_settings" || method == "update_settings" ? settings : reports
+                    reply = queue.sync { reply.whole }
                 } else if case .later = reply {
                     let done: Reply? = long.sync {
                         guard !Control.isGone(file) else { return nil }

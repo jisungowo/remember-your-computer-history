@@ -62,12 +62,12 @@ enum Settings {
 extension Live {
     /// Freeze the app-owned state at the request. Only the immutable JSON
     /// and the providers needed to finish the answer leave the main actor.
-    private func inspection(_ app: [String: Any], adding read: @escaping @Sendable (inout [String: Any]) -> Void) -> Control.Reply {
+    private func inspection(_ app: [String: Any], adding read: @escaping @Sendable (inout [String: Any]) -> String?) -> Control.Reply {
         let snapshot = json(app)
         guard case .ok(let data) = snapshot else { return snapshot }
         return .inspect {
             guard var out = Records.row(data) else { return .failed("The answer could not be written.") }
-            read(&out)
+            if let error = read(&out) { return .failed(error) }
             return Self.json(out)
         }
     }
@@ -137,6 +137,7 @@ extension Live {
             if keeper == .failed { problems.insert("The part that opens the app again after an unexpected end, and at login, could not be registered. Until that works, somebody has to open the app. Opening it again tries once more.", at: warning) }
             if keeper == .forbidden { problems.insert("Running in the background is switched off in System Settings, General, Login Items. The app neither starts at login nor comes back after an unexpected end until the user switches it on there.", at: warning) }
             if !problems.isEmpty { out["problems"] = problems }
+            return nil
         }
     }
 
@@ -229,11 +230,11 @@ extension Live {
 
     private static let unreadableSettings = "The saved settings could not be read, so nothing is recorded and nothing was changed. The user has to choose again in the window of Mac History."
 
-    private func settings(includeAgents: Bool = true, notices: [String] = []) -> Control.Reply {
+    private func settings(includeAgents: Bool = true, receipt: [String]? = nil) -> Control.Reply {
         guard readable else { return .failed(Self.unreadableSettings) }
         var out = Settings.describe(preferences)
         out.merge(DesktopOptions.read(DesktopOptions.defaults(for: root))) { own, _ in own }
-        if !notices.isEmpty { out["tellTheUser"] = notices }
+        if let receipt, !receipt.isEmpty { out["tellTheUser"] = receipt }
         out["launchAtLogin"] = launch.on()
         out["awayAfterMinutes"] = Statistics.rule(statistics).minutes
         if let summaries {
@@ -244,10 +245,17 @@ extension Live {
             out["summaryBackupModel"] = summaries.backup.map { summaries.model(of: $0) as Any } ?? NSNull()
         }
         out.merge(Self.choices(summaries, nil)) { own, _ in own }
-        let find = summaries?.lookForCandidates(), models = summaries?.models ?? [:]
+        let find = summaries?.availableWriters(), models = summaries?.models ?? [:]
         return inspection(out) { [agents] out in
             if includeAgents, let agents = agents()?.forAgent { Self.describe(agents.catalog, in: &out, settings: true) }
-            guard let candidates = find?() else { return }
+            guard let find else { return nil }
+            guard let candidates = find() else {
+                let message = "The summary writer selection changed while it was being checked. Read mac_history_get_settings again."
+                // Do not invite a caller to repeat a mutation that already happened.
+                guard let receipt else { return message }
+                out["tellTheUser"] = receipt + [message]
+                return nil
+            }
             out["summaryWriters"] = candidates.map { one -> [String: String] in
                 var fields = ["id": one.writer.id, "name": one.writer.name, "status": one.status.rawValue,
                               "model": models[one.writer.id] ?? one.writer.usual]
@@ -260,6 +268,7 @@ extension Live {
                 guard case .service(let service) = one.writer else { return nil }
                 return ["id": one.writer.id, "name": service.name, "host": service.host, "model": service.model, "hasKey": one.status == .configured]
             }
+            return nil
         }
     }
 
@@ -433,15 +442,16 @@ extension Live {
         let lost = gone.isEmpty ? nil : "The key of \(gone.map(\.name).joined(separator: " and ")) is deleted from the keychain, since nobody uses it then. To go back the user has to enter it again."
         // Sending less needs no question. What it costs is told with the answer then.
         if writes || helps, let lost { told.append(lost) }
-        if !joins.isEmpty, let agents {
-            told.append("From then on these may look up what is recorded. What they find goes into their conversation, and to the company behind the model if it runs in the cloud. " + agents.consequence(joins) + ".")
+        let consequence = joins.isEmpty ? "" : agents?.consequence(joins) ?? ""
+        if !joins.isEmpty {
+            told.append("From then on these may look up what is recorded. What they find goes into their conversation, and to the company behind the model if it runs in the cloud. " + consequence + ".")
         }
         if !told.isEmpty || aging != nil {
             // What this object does not hold can change without its knowledge.
             // A mixed request can wait for confirmation. Do not overwrite
             // a layout changed in the window while that question was open.
             let desktop = DesktopOptions.read(DesktopOptions.defaults(for: root)).filter { sent[$0.key] != nil }
-            let notice = Notice(method: "update_settings", about: [Self.request(sent), Self.request(desktop), "\(String(describing: summaries?.agreed)) \(writer) \(String(describing: backup)) \(writer.company) \(backup?.company ?? "")", "\(launch.on())", joins.isEmpty ? "" : agents?.consequence(joins) ?? ""])
+            let notice = Notice(method: "update_settings", about: [Self.request(sent), Self.request(desktop), "\(String(describing: summaries?.agreed)) \(writer) \(String(describing: backup)) \(writer.company) \(backup?.company ?? "")", "\(launch.on())", consequence])
             if case .asks(let refused) = word(notice, sent) {
                 let all = told + notes, aging = aging, previews = previews, turn = previews.turn("update_settings"), root = root, missing = writes ? summaries?.roughly() : nil
                 guard aging != nil || missing != nil else { return Self.offer(previews, notice, refused, "Nothing was changed. " + all.joined(separator: " ")) }
@@ -507,12 +517,24 @@ extension Live {
         }
         let folder = statistics, ruled = sent["awayAfterMinutes"] != nil
         // Connection changes replace the catalog below, once the writes are done.
-        guard ruled || connects else { return settings(notices: tell) }
-        let receipt = settings(includeAgents: !connects)
+        guard ruled || connects else { return settings(receipt: tell) }
+        let receipt = settings(includeAgents: !connects, receipt: [])
         return .later { [weak self, done] in
+            // Check the destinations again when we reach the head of the
+            // queue, before spending time on the unrelated receipt.
+            var report = Agents.Report()
+            if let agents {
+                report += agents.disconnect(leaves)
+                if !joins.isEmpty, agents.consequence(joins) != consequence {
+                    report.left.append("The available assistants or their settings paths changed. No new connections were made. Ask again before connecting.")
+                } else {
+                    report += agents.connect(joins)
+                }
+                Task { @MainActor in self?.changedOutside() }
+            }
             let answer = receipt.whole
             guard case .ok(let now) = answer, var out = Records.row(now) else { return answer }
-            var report = Agents.Report(), tell = tell
+            var tell = tell + (out["tellTheUser"] as? [String] ?? [])
             // Looking through all that is kept takes a moment.
             if ruled {
                 let minutes = Statistics.rule(folder).minutes
@@ -521,14 +543,16 @@ extension Live {
                 }
             }
             if let agents {
-                report += agents.disconnect(leaves)
-                report += agents.connect(joins)
-                Task { @MainActor in self?.changedOutside() }
-                Self.describe(agents.catalog, in: &out, settings: true)
+                let catalog = agents.catalog
+                Self.describe(catalog, in: &out, settings: true)
                 tell += report.said
                 if !report.left.isEmpty { out["notDone"] = report.left }
                 // Each by how it is now.
-                let all = joins.map { (name: "connectAgents " + $0.rawValue, wanted: "on", now: "\(agents.state($0))") } + leaves.map { (name: "disconnectAgents " + $0.rawValue, wanted: "off", now: "\(agents.state($0))") }
+                func state(_ agent: Agent) -> String {
+                    catalog.first { $0.agent == agent }.map { "\($0.state)" } ?? "unclear"
+                }
+                let all = joins.map { (name: "connectAgents " + $0.rawValue, wanted: "on", now: state($0)) } +
+                    leaves.map { (name: "disconnectAgents " + $0.rawValue, wanted: "off", now: state($0)) }
                 let good = all.filter { $0.now == $0.wanted }, unknown = all.filter { $0.now == "unclear" }, bad = all.filter { one in one.now != one.wanted && one.now != "unclear" }
                 if good.count < all.count {
                     out["outcome"] = ["done": done + good.map(\.name), "failed": bad.map(\.name), "unknown": unknown.map(\.name)]
