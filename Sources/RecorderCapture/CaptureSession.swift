@@ -29,7 +29,7 @@ public final class CaptureSession {
     private var pinnedRetry: CaptureTimer?
     // What the full observation, or a reading of a single control, wrote
     // last. The same selection or window is never written by both.
-    private var writtenTexts: [(pid: pid_t, text: String, range: NSRange?, pinned: Bool, time: Date)] = []
+    private var selections = RecentSelections()
     private var writtenWindows: [(window: WindowKey, pinned: Bool, time: Date)] = []
     private var reviewedWindows: [(window: AXUIElement, title: String, time: Date)] = []
     private var refusedWindows: [AXUIElement] = []
@@ -1522,6 +1522,7 @@ public final class CaptureSession {
         pinnedRetry?.invalidate()
         pinnedRetry = nil
         pinnedQueue.removeAll()
+        selections = RecentSelections()
     }
 
     /// In-memory gestures for the hidden host. No port is installed.
@@ -1599,12 +1600,6 @@ public final class CaptureSession {
         }
     }
 
-    private func wrote(_ text: String?, range: NSRange?, app: AppInfo, pinned: Bool) {
-        guard configuration.settlesBursts, let text, !text.isEmpty else { return }
-        writtenTexts.append((app.pid, text, range, pinned, Date()))
-        if writtenTexts.count > 8 { writtenTexts.removeFirst() }
-    }
-
     private func wrote(window: WindowKey, pinned: Bool) {
         guard configuration.settlesBursts else { return }
         writtenWindows.append((window, pinned, Date()))
@@ -1615,11 +1610,10 @@ public final class CaptureSession {
 
     /// Whether the full observation already wrote this reading, or still
     /// may while its window stays in front.
-    private func repetition(_ action: PinnedAction, closing: Bool) -> Repetition {
+    private func repetition(_ action: PinnedAction, selected: RecentSelections.Sample?, closing: Bool) -> Repetition {
         switch action.kind {
-        case .selectedText(let text, _):
-            let known = writtenTexts.contains { $0.pid == action.pin.app.pid && $0.text == text && $0.time > action.time.addingTimeInterval(-3) }
-            return known ? .written : .new
+        case .selectedText:
+            return selections.includes(selected, in: action.pin.app.pid, at: action.time) ? .written : .new
         case .field:
             // The regular observer reads the focused editor as well.
             guard editor.tracks(action.pin.element) else { return .new }
@@ -1695,7 +1689,11 @@ public final class CaptureSession {
             }
             if !action.needsReview { settled(action.stamp) }
             guard Date().timeIntervalSince(action.time) < 15 else { mouseRegistration.recordPin(.dropExpired); continue }
-            switch repetition(action, closing: closing) {
+            let selected: RecentSelections.Sample?
+            if case let .selectedText(text, range) = action.kind {
+                selected = .init(control: action.pin.element, text: text, range: range)
+            } else { selected = nil }
+            switch repetition(action, selected: selected, closing: closing) {
             case .written: mouseRegistration.recordPin(.matched); continue
             case .undecided: pinnedQueue.append(action); continue
             case .new: break
@@ -1714,6 +1712,7 @@ public final class CaptureSession {
                 // Rows stay in time order. A late gesture moves by less
                 // than its own delay.
                 let time = max(action.time, lastRow ?? action.time)
+                let generation = revision
                 let body = pinnedBody(action, labelled: labelled)
                 var facts = action.facts
                 facts.missing = action.pin.missing + action.ends.flatMap(\.missing)
@@ -1738,7 +1737,7 @@ public final class CaptureSession {
                     try append(pinnedKind(action), facts, at: time, body: body)
                 }
                 if action.isInput { acted() }
-                if case .selectedText(let text, let range) = action.kind { wrote(text, range: range, app: action.pin.app, pinned: true) }
+                if let selected, generation == revision { selections.remember(selected, in: action.pin.app.pid) }
                 if case .field = action.kind, editor.tracks(action.pin.element) {
                     editor.remember(action.pin.fields["value"], keepValue: canCompareInput)
                 }
@@ -1825,7 +1824,7 @@ public final class CaptureSession {
             body["selection"] = .object(selection)
             return body
         case .selectedText(let text, let range):
-            var selection: [String: JSONValue] = ["target": target(action.pin), "selectedText": .string(Redaction.clean(text, in: action.pin.fields["value"] ?? "", at: range))]
+            var selection: [String: JSONValue] = ["target": target(action.pin), "selectedText": .string(text)]
             if let range { selection["selectedRange"] = .object(["location": .int(Int64(range.location)), "length": .int(Int64(range.length))]) }
             body["selection"] = .object(selection)
             return body
@@ -3237,19 +3236,23 @@ public final class CaptureSession {
         let caret = hint?.range?.length == 0
         if frame.target != nil, frame.selection?.nonempty == true || clearing || (caret && context != nil),
            frame.selection != selection?.state || (!caret && hint != selectionHint) {
+            let sample = configuration.settlesBursts ? RecentSelections.Sample(
+                control: frame.selectedState?.target ?? hint?.target,
+                text: frame.selection?.text, range: frame.selection?.range) : nil
+            let activity: Activity?
             if let context {
-                try write(.observedSelection(context.name))
+                activity = .observedSelection(context.name)
             } else if clearing, keyboard != nil, let before = selection?.value, let value, before != value {
-                try write(.observedSelection("valueChange"))
-            } else if let text = frame.selection?.text, writtenTexts.contains(where: {
-                $0.pinned && $0.pid == app.pid && $0.text == text && $0.time > Date().addingTimeInterval(-3) }) {
-                // Read from the control itself a moment ago.
-            } else if let last = writtenTexts.last(where: { $0.pid == app.pid }), last.text == frame.selection?.text,
-                      last.range == frame.selection?.range, last.time > Date().addingTimeInterval(-3) {
-                // A page that redraws announces the same selection again.
+                activity = .observedSelection("valueChange")
             } else {
-                try write(.selection)
-                wrote(frame.selection?.text, range: frame.selection?.range, app: app, pinned: false)
+                activity = selections.includes(sample, in: app.pid) ? nil : .selection
+            }
+            if let activity {
+                let generation = revision, before = status.eventCount
+                try write(activity)
+                if configuration.settlesBursts, generation == revision, status.eventCount != before {
+                    selections.remember(sample, in: app.pid)
+                }
             }
         }
         guard collecting else { return }

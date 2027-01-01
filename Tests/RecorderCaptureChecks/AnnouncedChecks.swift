@@ -75,6 +75,30 @@ func announcedChecks(_ app: FixtureApplication) throws {
             try session.stop()
         }
 
+        // Notifications from a control outside the current focus go
+        // through the individual reader only.
+        let positions = Sink(), watcher = try open(positions)
+        let readings = [("\u{00C5}", 0), ("\u{212B}", 0), ("word", 0), ("word", 5), ("word", 0)]
+        for (index, entry) in readings.enumerated() {
+            let (value, offset) = entry
+            text.setAccessibilityValue(value == "word" ? "word word" : value)
+            text.setAccessibilitySelectedText(value)
+            text.setAccessibilitySelectedTextRange(NSRange(location: offset, length: value.utf16.count))
+            NSAccessibility.post(element: text, notification: .selectedTextChanged)
+            let limit = Date().addingTimeInterval(2)
+            while selections(positions).count <= index && Date() < limit { drain(0.02) }
+            guard selections(positions).count > index else { break }
+        }
+        try watcher.stop()
+        let selected = selections(positions)
+        try check("the control reader preserves different encodings and a repeated word at each new range",
+                  selected.count == readings.count && zip(selected, readings).allSatisfy { row, entry in
+                      let data = row.body["selection"]
+                      return data?["selectedText"]?.text?.utf8.elementsEqual(entry.0.utf8) == true &&
+                          data?["selectedRange"]?["location"] == .int(Int64(entry.1))
+                  })
+        text.setAccessibilityValue("A synthetic sentence")
+
         // The focused control is read by the full observation as well.
         window.title = "Synthetic"
         app.fixtureFocus = fixture.text

@@ -12,6 +12,7 @@ import RecorderStore
 func changeChecks(_ app: FixtureApplication) throws {
     try withHiddenWindow(app) { fixture in
         app.fixtureFocus = fixture.text
+        try selectionChanges(app, fixture)
         /// Each step changes the field, then waits for the reading or the end of the burst.
         @MainActor func edit(_ start: String, _ steps: [(String, TimeInterval)], keys: [String] = []) throws -> Sink {
             fixture.text.string = start
@@ -79,7 +80,7 @@ func changeChecks(_ app: FixtureApplication) throws {
         try wide.captureOwnAX(window: fixture.window)
         try wide.stop()
         let parts = both.rows("selection.changed").compactMap { $0.body["selection"]?["selectedText"]?.text }
-        try check("a selection across two credentials masks both", try !parts.isEmpty && parts.allSatisfy { $0 == "[REDACTED_SECRET]; token=[REDACTED_SECRET]" } &&
+        try check("both readers report one selection with both credentials masked", try parts == ["[REDACTED_SECRET]; token=[REDACTED_SECRET]"] &&
                   !both.contains("hunter22") && !both.contains("abcdefgh"))
         try check("the place of a selection tells a credential from the same word beside it",
                   Redaction.clean("abcd", in: "abcd password=abcd", at: NSRange(location: 14, length: 4)) == "[REDACTED_SECRET]" &&
@@ -120,6 +121,74 @@ func changeChecks(_ app: FixtureApplication) throws {
         try session.stop()
         try check("nor does a selection of it", !picked.rows("selection.changed").isEmpty && (try !picked.contains("abcdefgh")))
     }
+}
+
+/// Spec: capture.md 记录项, 共同字段
+/// Spec: architecture.md 承诺
+@MainActor
+private func selectionChanges(_ app: FixtureApplication, _ fixture: Fixture) throws {
+    // Both words look the same and occupy the same range. Only the
+    // third observation repeats the bytes already written.
+    let distinct = ["\u{00C5}", "\u{212B}"]
+    let changed = Sink(), reader = daily(changed)
+    fixture.text.string = distinct[0]
+    fixture.text.setSelectedRange(NSRange(location: 0, length: 0))
+    try reader.start(pollingInterval: nil)
+    try reader.captureOwnAX(window: fixture.window)
+    _ = try reader.watchOwnPress()
+    var samples = 0
+    try reader.watchOwnAXChanges(window: fixture.window, sampled: { _ in samples += 1 })
+    for word in distinct + [distinct[1]] {
+        let before = samples
+        fixture.text.string = word
+        fixture.text.setSelectedRange(NSRange(location: 0, length: 1))
+        NSAccessibility.post(element: fixture.text, notification: .selectedTextChanged)
+        let limit = Date().addingTimeInterval(2)
+        while samples == before && Date() < limit { settle(0.02) }
+        guard samples > before else { throw Failed(label: "selection notification missing") }
+    }
+    // Let the separate control reading settle before checking for duplicates.
+    settle(0.8)
+    try reader.stop()
+    let selections = changed.events.compactMap { $0.body["selection"]?["selectedText"]?.text }
+    try check("settling repeated selections preserves byte changes in the same range",
+              selections.map { Array($0.utf8) } == distinct.map { Array($0.utf8) })
+
+    // One app can have two editors with identical selected words.
+    let another = ProbeView(frame: NSRect(x: 0, y: 134, width: 320, height: 64))
+    fixture.window.contentView?.addSubview(another)
+    let matching = Sink(), observers = daily(matching)
+    try observers.start(pollingInterval: nil)
+    func select(_ field: NSTextView) throws {
+        app.fixtureFocus = field
+        field.string = "one word"
+        field.setSelectedRange(NSRange(location: 0, length: 0))
+        try observers.captureOwnAX(window: fixture.window)
+        field.setSelectedRange(NSRange(location: 0, length: 3))
+        try observers.captureOwnAX(window: fixture.window)
+    }
+    func words() -> [String] {
+        matching.events.compactMap { $0.body["selection"]?["selectedText"]?.text }
+    }
+    try select(fixture.text)
+    try select(another)
+    try check("the same selection in a second editor belongs to that editor", words() == ["one", "one"])
+    try select(fixture.text)
+    try check("a return to the first editor starts a new selection", words() == ["one", "one", "one"])
+    try select(fixture.text)
+    try check("selecting the word again after a recorded clear is a new change",
+              words() == Array(repeating: "one", count: 4))
+    observers.pause()
+    fixture.text.setSelectedRange(NSRange(location: 0, length: 0))
+    observers.resume()
+    try observers.captureOwnAX(window: fixture.window)
+    fixture.text.setSelectedRange(NSRange(location: 0, length: 3))
+    try observers.captureOwnAX(window: fixture.window)
+    try observers.stop()
+    app.fixtureFocus = fixture.text
+    another.removeFromSuperview()
+    try check("a new selection after resuming is separate from the one before the pause",
+              words() == Array(repeating: "one", count: 5))
 }
 
 /// A window nobody touches, in which something goes back and forth. What it

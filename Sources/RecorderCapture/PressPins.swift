@@ -812,8 +812,11 @@ final class PressPins: @unchecked Sendable {
         }
         if case .refused = again(pin) { return }
         note(.textSelection)
-        finish(PinnedAction(stamp: DispatchTime.now().uptimeNanoseconds, pin: pin, kind: .selectedText(text, range), button: .left,
-                            modifiers: [], count: 0, pointerWindow: 0, facts: RecordFacts(.accessibility, .now)))
+        let stamp = DispatchTime.now().uptimeNanoseconds, facts = RecordFacts(.accessibility, .now)
+        // Compare the same publishable text as the full window reading.
+        let selected = Redaction.clean(text, in: pin.fields["value"] ?? "", at: range)
+        finish(PinnedAction(stamp: stamp, pin: pin, kind: .selectedText(selected, range), button: .left,
+                            modifiers: [], count: 0, pointerWindow: 0, facts: facts))
     }
 
     /// A window that came to the front, named or not. A stay shorter than
