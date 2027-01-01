@@ -223,23 +223,26 @@ func checkKept(in root: URL) async throws {
     let day = try new("Same"), cuts = [("10:00", "12:00"), ("10:07", "11:52"), ("10:16", "10:17"), ("11:09", "11:23")], before = cuts.map { day.figures($0.0, $0.1) }
     // Stop partway through the actual read, both when raw rows are
     // needed and when retained quarters and their bases can be used.
-    func interrupt() throws {
+    func interrupt(extraDays: Int64 = 0) throws {
         let counter = OSAllocatedUnfairLock(initialState: 0)
-        let span = before[0].span, now = Day.at("23:00")
+        let span = before[0].span.lowerBound..<(before[0].span.upperBound + extraDays * StatisticsStore.day)
+        let now = Day.at("23:00").addingTimeInterval(Double(extraDays) * 86400)
         let complete = Statistics.report(day.live, day.statistics, span, now: now) {
             counter.withLock { $0 += 1 }
         }
         let work = counter.withLock { count in defer { count = 0 }; return count }
-        try require(complete.figures == before[0])
+        try require(complete.figures.present == before[0].present)
         do {
             _ = try Statistics.report(day.live, day.statistics, span, now: now) {
                 if counter.withLock({ $0 += 1; return $0 >= work / 2 }) { throw CancellationError() }
             }
             try require(false)
         } catch is CancellationError {}
-        try require(counter.withLock { $0 } < work && day.figures("10:00", "12:00") == before[0])
+        try require(counter.withLock { $0 } < work &&
+                    Statistics.figures(day.live, day.statistics, span, now: now) == complete.figures)
     }
     try interrupt()
+    try interrupt(extraDays: 7)
     let one = keeper(day, "11:40")
     await run(one)
     try require(try StatisticsStore(folder: day.statistics).quarters(everything).count == 6 && one.isDone(before: Limits.micros(Day.at("11:30"))) && !one.isDone(before: Limits.micros(Day.at("11:46"))))
