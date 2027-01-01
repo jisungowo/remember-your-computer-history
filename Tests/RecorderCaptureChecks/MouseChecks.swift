@@ -5,6 +5,20 @@ import RecorderStore
 
 /// Spec: capture.md 记哪些窗口
 func checkNoPosting() throws {
+    // Several independent fixtures check this contract. They all run
+    // against the same source tree within one test process.
+    struct Scan { static let result = Result { try scanForInputDispatch() } }
+    try Scan.result.get()
+}
+
+/// Helper
+private func swiftSources(_ folder: URL) throws -> [URL] {
+    try FileManager.default.subpathsOfDirectory(atPath:folder.path)
+        .filter { $0.hasSuffix(".swift") }.sorted().map { folder.appendingPathComponent($0) }
+}
+
+/// Spec: capture.md 记哪些窗口
+private func scanForInputDispatch() throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
     let forbidden = #"(?:\b(?:CGEvent(?:Tap)?Post\w*|CGPost\w*Event|CGWarpMouseCursorPosition|CGDisplayMoveCursorToPoint|AXUIElementPerformAction|AXUIElementSetAttributeValue)|\.\s*(?:post(?:ToPid|ToPSN|Event)?|tapPostEvent|performClick))\s*\("#
@@ -22,9 +36,8 @@ func checkNoPosting() throws {
               !dispatch(notice, fixture: true) && dispatch(notice, fixture: false) &&
               controls.allSatisfy { dispatch(notice + $0, fixture: true) && dispatch($0, fixture: false) })
     var scanned = Set<String>()
-    for dir in ["Sources/RecorderCapture", "App/Sources", "App/Sources/Desktop", "Tests/RecorderCaptureChecks", "Tests/RecorderCaptureChecks/CaptureSpec"] {
-        let files = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent(dir), includingPropertiesForKeys: nil)
-        for file in files where file.pathExtension == "swift" {
+    for dir in ["Sources/RecorderCapture", "App/Sources", "Tests/RecorderCaptureChecks"] {
+        for file in try swiftSources(root.appendingPathComponent(dir)) {
             let code = try String(contentsOf: file, encoding: .utf8)
             guard !dispatch(code, fixture: dir.hasPrefix("Tests")) else {
                 throw Failed(label: "input dispatch found in \(file.lastPathComponent)")
@@ -63,15 +76,28 @@ func checkNothingLeaves() throws {
                            "CryptoKit", "Darwin", "Foundation", "IOKit.hid", "NaturalLanguage",
                            "Observation", "os.OSAllocatedUnfairLock", "Security", "ServiceManagement",
                            "SwiftUI", "UniformTypeIdentifiers", "RecorderCapture", "RecorderStore"]
+    func imports(_ text: String) -> Set<String> {
+        let pattern = #"(?m)(?:^|;)[ \t]*(?:(?:@\w+(?:\([^\r\n)]*\))?|public|internal|private|fileprivate|package)\s+)*import\s+(?:(?:func|struct|class|enum|protocol|var|let|typealias)\s+)?\w+(?:\.\w+)*"#
+        return Set(names(text, pattern).compactMap { $0.split(whereSeparator:\.isWhitespace).last.map(String.init) })
+    }
+    let sample = imports("""
+    import struct  os.OSAllocatedUnfairLock
+    @preconcurrency    import   Foundation; import os
+    package import struct os.Logger
+    @_spi(Testing) public import AppKit
+    """)
+    try check("qualified imports allow the lock alone, including attributes and access modifiers",
+              sample.intersection(frameworks) == ["os.OSAllocatedUnfairLock", "Foundation", "AppKit"] &&
+              sample.subtracting(frameworks) == ["os", "os.Logger"])
+
     // The AI that the user chose, by its address or as a program on this Mac.
     // Installing signs and starts the app, the keeper speaks with launchd.
     let ways: [String: Set<String>] = ["network": ["ModelService.swift"], "program": ["Install.swift", "Resident.swift", "Writing.swift"]]
     var found = ["network": Set<String>(), "program": []], scanned = 0
     for folder in ["Sources", "App/Sources"] {
-        let files = FileManager.default.enumerator(at: root.appendingPathComponent(folder), includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
-        for file in files where file.pathExtension == "swift" {
+        for file in try swiftSources(root.appendingPathComponent(folder)) {
             let code = try String(contentsOf: file, encoding: .utf8), name = file.lastPathComponent
-            let bad = names(code, never), used = names(code, #"(?m)^\s*(?:@\w+(?:\(\w+\))? )*import (?:(?:func|struct|class|enum|protocol|var|let|typealias) )?\w+(?:\.\w+)*"#).compactMap { $0.split(separator: " ").last.map(String.init) }
+            let bad = names(code, never), used = imports(code)
             guard bad.isEmpty, frameworks.isSuperset(of: used) else { throw Failed(label: "\(name) uses \(bad.union(used).subtracting(frameworks).sorted())") }
             scanned += 1
             // The checks talk to themselves and start copies of the app.

@@ -461,6 +461,11 @@ func runChecks() throws {
         try selfSentinelChecks(app)
         return
     }
+    if CommandLine.arguments.dropFirst().elementsEqual(["--audit"]) {
+        try checkNoPosting()
+        try checkNothingLeaves()
+        return
+    }
     if CommandLine.arguments.dropFirst().elementsEqual(["--source-checks"]) {
         try sourceChecks()
         return
