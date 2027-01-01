@@ -18,13 +18,15 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = [*sorted(ROOT.glob("Tests/Recorder*/**/*.swift")), *sorted(ROOT.glob("App/Sources/**/*Check.swift")), ROOT/"App/Sources/MVPDaily.swift",
-         ROOT/"App/Sources/SummaryCases.swift", *sorted(ROOT.glob("App/*checks.py"))]
+FILES = [
+    *sorted(ROOT.glob("Tests/Recorder*/**/*.swift")),
+    *sorted(ROOT.glob("App/Sources/DevelopmentChecks/**/*.swift")),
+    *sorted(ROOT.glob("App/Sources/*Check.swift")),
+    ROOT/"App/Sources/SummaryCases.swift",
+]
 MARK = re.compile(r"\s*(?:///?|#) (?:(Spec|Mechanism): (.+)|(Helper))")
 WORDS = r"(?:@\w+(?:\([^)]*\))? |private |fileprivate |package |public |nonisolated |final |override )*"
-START = re.compile(rf"{WORDS}func (\w+)|\s+{WORDS}static {WORDS}func (\w+)|def (\w+)")
-# In the app itself only the functions that check something are asked.
-ASKED = {"MVPDaily.swift": re.compile(r"\w*[cC]heck")}
+START = re.compile(rf"{WORDS}func (\w+)|\s+{WORDS}static {WORDS}func (\w+)")
 
 
 def sections():
@@ -35,16 +37,14 @@ def sections():
     return found
 
 
-def functions(text, name=""):
+def functions(text):
     """(name, marks) of every function, and of the checks between them."""
     marks, group = [], []
     for line in text.splitlines():
         if mark := MARK.fullmatch(line):
             marks.append((mark[1] or mark[3], mark[2] or ""))
         elif start := START.match(line):
-            found = start[1] or start[2] or start[3]
-            if name not in ASKED or ASKED[name].fullmatch(found):
-                yield found, marks
+            yield start[1] or start[2], marks
             marks = []
         elif line.startswith("check("):
             group, marks = marks or group, []
@@ -56,7 +56,7 @@ def functions(text, name=""):
 def problems(files, known, index=None):
     index = defaultdict(list) if index is None else index
     for path, text in files:
-        for name, marks in functions(text, Path(path).name):
+        for name, marks in functions(text):
             place = f"{path}: {name}"
             if not marks:
                 yield f"{place} says neither Spec, nor Mechanism, nor Helper"

@@ -106,7 +106,7 @@
   - 改这里要量被问的应用，不能只看自己占多少 CPU。`LightChecks.swift` 守着打字时不去问窗口的其他部分。
 - 要先确认的操作，应用在 `App/Sources/Management.swift` 里记着告知过什么。**告知以后，请求涉及的状态有任何变化，确认就作废，重新告知。** 不去判断变化要不要紧：按情况放行的写法，每加一条就冒出一个新反例。变化包括暂停、设置、记录，以及 AI 的设置文件这些应用外面的东西；参数照 `Assistant.swift` 里工具声明的格式核对，两边只写一份。
 - `CaptureTimer.swift` 让延迟采样跟着发起任务结束。`AXSubscription.swift` 在回调到达时按登记号找接收者。暂停、换窗或重启可能发生在等待系统答复的过程中，旧回调返回时要重新核对归属，尤其不能把旧任务的重试时间写回新窗口。
-- `Live.records` 和采集配置都排除应用自身。剪贴板有独立开关，前台应用被排除也不会改变这项设置。`MVPDaily.swift` 读取当时的剪贴板，`Clipboard.Preparation` 在后台给大段普通文本打码并编码，一次只处理一份。写入前后顺序由日常记录器控制。暂停、停止、收到下一次变化或删除时可能需要等上一份处理完成。删除预览和确认还要检查范围内有没有等待重试的写入。
+- `Live.records` 和采集配置都排除应用自身。剪贴板有独立开关，前台应用被排除也不会改变这项设置。`DailyStatus.swift` 读取当时的剪贴板，`Clipboard.Preparation` 在后台给大段普通文本打码并编码，一次只处理一份。写入前后顺序由日常记录器控制。暂停、停止、收到下一次变化或删除时可能需要等上一份处理完成。删除预览和确认还要检查范围内有没有等待重试的写入。
 - `Control.swift` 把应用状态与需要查看助手文件的工作分开。`Management.swift` 的助手配置写入和设置页共用串行队列，排队后再次核对调用方及要写入的配置。读取状态无需等待这条写队列。
 - MCP 服务和应用通过只有本人能访问的 `control.sock` 交换状态和控制指令。普通记录查询不走这里。个人提示词由 `Management.swift` 单独处理，确认请求与文件版本后才经这个连接返回。每次确认只用一次，`Control.swift` 不把选择条件、确认编号或回答写入状态记录。
 - 给 AI 的说明只有一份全文，在 `App/Agent/Everywhere.md`：装成技能，也由 `mac_history_guide` 给出。MCP 开头那段短说明在 `Assistant.swift`，要在 2000 字节以内，有的客户端会截断。
@@ -136,7 +136,7 @@
 |---|---|
 | 存储 | `Tests/RecorderStoreChecks/` |
 | 采集 | `Tests/RecorderCaptureChecks/`，按 `spec/capture.md` 分的在 `CaptureSpec/` |
-| 应用自检 | `App/Sources/SessionCheck.swift` 分发 `MacHistory --check-session`。安装与升级会用到的检查和通用样本 `FixtureCheck.swift` 留在应用里 |
+| 应用自检 | `App/Sources/SessionCheck.swift` 分发 `MacHistory --check-session`。安装与升级会用到的检查和通用样本 `FixtureCheck.swift` 留在应用里。剪贴板、暂停和恢复的样本单独放在 `DailyStatusCheck.swift` 里 |
 | 开发阶段的应用检查 | `App/Sources/DevelopmentChecks/` 包括清除和写入边界、权限、统计、窗口、刷新及首次设置 |
 | 从窗口采集到读回文件 | `Tests/RecorderE2E/` |
 | 安装 | `App/Sources/DevelopmentChecks/InstallCheck.swift` 检查源码安装脚本和升级回退，`App/Sources/PackageCheck.swift` 随包验证安装，两者共用隔离环境。`StandIn.swift` 代替记录器进程 |
@@ -151,7 +151,7 @@
 
 `MouseChecks.swift` 里的 `checkNothingLeaves` 扫描源代码：能用的系统框架、能联网的文件和能启动其他程序的文件都列在那里，屏幕捕获、录音、使用统计和崩溃报告的调用一出现就失败。要新增外发入口，先对照 [spec/privacy.md](../spec/privacy.md)，再改名单。
 
-`python3 -B Tests/spec_index.py` 检查每项都写了、写的节都存在，`check.sh` 会先跑它；加 `--list` 按节列出有哪些检查，哪一节还没有。
+`python3 -B Tests/spec_index.py` 检查每项都写了、写的节都存在，`check.sh` 会先跑它；加 `--list` 列出每节直接关联的检查。目录标题、概念等可能没有直接引用。索引只查引用关系，实际覆盖情况还要看断言和运行结果。
 
 只查隐私边界可运行 `swift run recorder-capture-checks --privacy`，只查凭据脱敏用 `swift run recorder-capture-checks --redaction`。输入了未知的选项会直接报错。
 
