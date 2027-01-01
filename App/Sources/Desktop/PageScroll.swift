@@ -130,9 +130,11 @@ struct PageNavigation: ViewModifier {
                 guard !Task.isCancelled, request.tick == store.scrollTick else { return }
                 // A new page without an explicit target starts at the top.
                 // Never ask the proxy to go there as well as restoring a row.
-                let explicit = !store.scrollID.isEmpty && previous != request.tick
+                let explicit = previous != request.tick
                 previous = request.tick
                 if explicit {
+                    // The user may have begun scrolling before this task ran.
+                    guard !store.scrollID.isEmpty else { return }
                     await move(to: store.scrollID, tick:request.tick, position: store.scrollPosition)
                 } else {
                     scroll.scrollTo("top", anchor:.top)
@@ -146,14 +148,21 @@ struct PageNavigation: ViewModifier {
         let selected = store.target == id || store.records.selection == id || !store.query.isEmpty
         let anchor: UnitPoint? = top ? .top : (selected ? UnitPoint(x:0.5, y:0.25) : nil)
         // A lazy container may first need the enclosing day, then the
-        // destination itself. Stop as soon as the real frame is available.
+        // destination itself.
         let day = store.page == .summary && store.scale != .day && store.reader == nil &&
             store.query.isEmpty && !store.byTopic ? store.noteIndex.row(id)?.day : nil
         if store.page == .raw && selected && position == nil {
             scroll.scrollTo(id, anchor:anchor)
         }
-        for pass in 0..<3 {
-            await Task.yield()
+        // After a long jump, LazyVStack can replace its height estimates
+        // even if the requested view existed. Check the destination after
+        // layout has had a turn, stopping when two positions agree.
+        let acrossDays = date || day != nil
+        let count = acrossDays ? 6 : 3
+        var previousY: CGFloat?
+        for pass in 0..<count {
+            if pass == 0 || !acrossDays { await Task.yield() }
+            else { await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } } }
             guard !Task.isCancelled, tick == store.scrollTick, id == store.scrollID else { return }
             store.scroller?.window?.contentView?.layoutSubtreeIfNeeded()
             if let view = store.scroller {
@@ -171,12 +180,14 @@ struct PageNavigation: ViewModifier {
                         let inset = date ? 8 : top ? 0 : selected ? room * 0.25 : min(86, bounds.height * 0.2)
                         view.move(to:frame.minY - inset)
                     }
-                    return
+                    if !acrossDays || previousY == view.contentView.bounds.minY { return }
+                    previousY = view.contentView.bounds.minY
+                    continue
                 }
             }
             if pass == 0, let day {
                 scroll.scrollTo("day\(max(day, store.days.first ?? day))", anchor:.top)
-            } else if pass < 2 {
+            } else if pass < count - 1 {
                 scroll.scrollTo(id, anchor:anchor)
             } else if let position {
                 store.scroller?.move(to:position.y)

@@ -730,7 +730,53 @@ private func denseDay(_ place: URL) async throws -> [String] {
     try await at.until(latestVisible)
     try await at.pass(0.16)
     at.expect(latestVisible() && store.anchor == latest?.id, "summaries: the latest of two rapid requests wins")
+    try await longWeek(at, folder: folder)
     return at.problems
+}
+
+/// Spec: interface.md 能有什么, 在哪里
+@MainActor
+private func longWeek(_ at: Reading, folder: URL) async throws {
+    let store = at.store
+    for day in [-3, -4, -5, -6, -7, -8] {
+        for index in 0..<22 {
+            let start = HistoryDay.start(day, 8 * 3600 + index * 900)
+            let text = "---\ntitle: Older \(day) \(index)\ndescription: An earlier note.\napplications: [com.apple.finder]\n---\nDetails"
+            try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, start)))
+        }
+    }
+    store.reload(.notes)
+    try await at.until { store.notes.count == 181 && !store.loading }
+    store.chooseScale(.week)
+    try await at.until { at.depth("day-2") != nil }
+    func located(_ d: Int) -> Bool { (-1..<40).contains(at.depth("day\(d)") ?? -999) }
+    for d in [-8, -4, -7, -2, -6] {
+        store.locateDay(d)
+        try await at.until { located(d) }
+        try await at.pass(0.20)
+        at.expect(located(d), "summaries: week jump to \(d) reaches its header (\(at.depth("day\(d)") ?? -999))")
+    }
+    // Scroll into a section, so the saved place must be a note and
+    // not the heading selected in the time strip.
+    at.y += 630
+    try await at.pass(0.24)
+    guard let i = at.top, let entry = store.noteIndex[i], let prior = at.depth(i) else {
+        at.expect(false, "summaries: a row is visible in the earlier week")
+        return
+    }
+    store.openNote(entry)
+    try await at.until { store.reading.document != nil }
+    store.back()
+    func atNote() -> Bool { abs((at.depth(i) ?? -999) - prior) < 1 }
+    try await at.until(atNote)
+    try await at.pass(0.24)
+    at.expect(store.offset(entry.start) == -6 && atNote(), "summaries: returning in a long week keeps the same note (\(at.depth(i) ?? -999) of \(prior))")
+    guard let scroll = store.pageMarker?.enclosingScrollView else { throw PrivateFile.invalid }
+    store.locateDay(-8)
+    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object:scroll)
+    at.y += 60
+    try await at.pass(0.2)
+    at.expect(abs((at.depth(i) ?? -999) - prior + 60) < 1, "summaries: scrolling by hand cancels a pending jump")
 }
 
 /// Spec: interface.md 能有什么
