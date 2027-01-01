@@ -8,7 +8,7 @@ extension Note {
     }
     var day: Int { HistoryDay.offset(start) }
     var dated: String { HistoryDay.short(day) + "  " + span }
-    func part(on day:Int) -> String { self.day < day ? Words.summaries.earlyMorning : partName }
+    func part(on midnight:Date) -> String { start < midnight ? Words.summaries.earlyMorning : partName }
     var partName: String {
         switch HistoryDay.seconds(start) / 3600 {
         case 0..<6: return Words.summaries.earlyMorning
@@ -162,23 +162,31 @@ struct SummaryBlock: View {
             } else if store.byTopic {
                 TopicBrowser(store:store,notes:visible)
             } else if store.scale == .day {
-                timeline(visible, on:store.day)
+                timeline(visible)
             } else {
                 acrossDays(visible)
             }
         }
     }
 
-    // 单日和跨日仅差一个日期标题，分组、展开和时间列共用同一套排版。
-    private func timeline(_ entries:[Note], on day:Int) -> some View {
+    private func timeline(_ entries:[Note]) -> some View {
         VStack(alignment:.leading,spacing:0) {
-            ForEach(Array(entries.enumerated()),id:\.element.id) { i,n in
+            rows(entries[...], on:HistoryDay.date(store.day, relativeTo:store.today))
+        }
+    }
+
+    // A single stack entry per note keeps the same identity when a
+    // heading, introduction or group of children opens or closes.
+    private func rows(_ entries:ArraySlice<Note>, on midnight:Date) -> some View {
+        ForEach(Array(zip(entries.indices, entries)), id:\.1.id) { i, n in
+            VStack(alignment:.leading,spacing:0) {
                 let details = n.long ? store.noteIndex.children(of: n, in: store.interval) : []
-                let startsPart = i == 0 || entries[i-1].long || n.part(on:day) != entries[i-1].part(on:day)
-                if i > 0 { Line(left:startsPart || n.long ? Look.inset : 62) }
-                if startsPart || n.long {
-                    SummaryHeader(store:store,note:n,day:day,key:n.id,count:details.count)
-                        .padding(.top,i == 0 ? 3 : Look.inset)
+                let first = i == entries.startIndex
+                let startsPart = first || n.long || entries[i-1].long || n.part(on:midnight) != entries[i-1].part(on:midnight)
+                if !first { Line(left:startsPart ? Look.inset : 62) }
+                if startsPart {
+                    SummaryHeader(store:store,note:n,midnight:midnight,key:n.id,count:details.count)
+                        .padding(.top,first ? 3 : Look.inset)
                 }
                 SummaryRow(store:store,n:n).equatable()
                 if !details.isEmpty && store.openParts.contains(n.id) {
@@ -192,21 +200,47 @@ struct SummaryBlock: View {
             }
         }
     }
+
+    private struct Day: Identifiable {
+        let offset: Int
+        let midnight: Date
+        let entries: ArraySlice<Note>
+        var id: String { "day\(offset)" }
+    }
+
+    // Notes are already newest first. Compute a calendar boundary once
+    // per day. A long note starting earlier belongs to the first day in view.
+    private func grouped(_ visible: [Note]) -> [Day] {
+        let first = store.days.first ?? store.day
+        var next = visible.startIndex, groups = [Day]()
+        while next < visible.endIndex {
+            let start = next
+            let day = max(first, store.offset(visible[start].start))
+            let midnight = HistoryDay.date(day, relativeTo:store.today)
+            repeat { next += 1 } while next < visible.endIndex && (day == first || visible[next].start >= midnight)
+            groups.append(Day(offset:day, midnight:midnight, entries:visible[start..<next]))
+        }
+        return groups
+    }
+
+    private func label(_ day:Day) -> some View {
+        Text(HistoryDay.full(day.offset, relativeTo:store.today)).font(Look.body.weight(.semibold))
+            .padding(.horizontal,Look.inset).frame(maxWidth:.infinity,minHeight:27,alignment:.leading)
+            .background(Color.accentColor.opacity(store.target == day.id ? 0.13 : 0),in:RoundedRectangle(cornerRadius:6))
+            .accessibilityAddTraits(.isHeader)
+    }
+
     private func acrossDays(_ visible:[Note]) -> some View {
-        let days = store.days
-        let first = days.first ?? store.day
-        let grouped = Dictionary(grouping:visible) { max(first,$0.day) }
-        let dates = days.reversed().filter { grouped[$0] != nil }
-        return LazyVStack(alignment:.leading,spacing:Look.section) {
-            ForEach(dates,id:\.self) { day in
-                let id = "day\(day)"
-                VStack(alignment:.leading,spacing:Look.related) {
-                    Text(HistoryDay.full(day)).font(Look.body.weight(.semibold))
-                        .padding(.horizontal,Look.inset).frame(maxWidth:.infinity,minHeight:27,alignment:.leading)
-                        .background(Color.accentColor.opacity(store.target == id ? 0.13 : 0),in:RoundedRectangle(cornerRadius:6))
-                        .accessibilityAddTraits(.isHeader)
-                    timeline(grouped[day] ?? [],on:day)
-                }.destination(id,store)
+        let groups = grouped(visible)
+        return LazyVStack(alignment:.leading,spacing:0) {
+            ForEach(groups) { day in
+                Section {
+                    rows(day.entries, on:day.midnight)
+                } header: {
+                    label(day).destination(day.id,store)
+                        .padding(.top, day.id == groups.first?.id ? 0 : Look.section)
+                        .padding(.bottom,Look.related)
+                }
             }
         }
     }
@@ -216,16 +250,16 @@ struct SummaryHeader:View {
     let store: DesktopStore
     let note:Note
     // 主题下跨天排列时，时间前标日期。同一天内的摘要按时段标注。
-    let day:Int?
+    let midnight:Date?
     let key:String
     let count:Int
 
     private var period:some View {
         HStack(spacing:9) {
-            if let day {
-                Text(note.part(on:day)).fontWeight(.semibold)
+            if let midnight {
+                Text(note.part(on:midnight)).fontWeight(.semibold)
                 if note.long {
-                    Text(note.day < day ? Words.summaries.previousDay + HistoryDay.clock(HistoryDay.seconds(note.start)) + "–" + HistoryDay.clock(HistoryDay.seconds(note.end)) : note.span)
+                    Text(note.start < midnight ? Words.summaries.previousDay + HistoryDay.clock(HistoryDay.seconds(note.start)) + "–" + HistoryDay.clock(HistoryDay.seconds(note.end)) : note.span)
                         .monospacedDigit()
                 }
             } else {

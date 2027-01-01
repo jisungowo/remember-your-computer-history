@@ -222,7 +222,8 @@ struct TopicBrowser:View {
                 let key = group.id + "/" + item.id
                 if item.id != group.notes.first?.id { Line() }
                 if item.note.long {
-                    SummaryHeader(store:store,note:item.note,day:store.scale == .day ? store.day : nil,
+                    SummaryHeader(store:store,note:item.note,
+                                  midnight:store.scale == .day ? HistoryDay.date(store.day, relativeTo:store.today) : nil,
                                   key:key,count:item.details.count)
                         .padding(.top,Look.inset)
                 }
