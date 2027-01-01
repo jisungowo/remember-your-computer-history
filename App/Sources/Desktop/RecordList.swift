@@ -250,34 +250,46 @@ private struct RecordList: View {
             Empty(title:!key.filtered ? Words.history.noRecordsInThisPeriod :
                   Words.history.noMatchingRecords,text:"")
         } else {
-            let byDay = Dictionary(grouping:list,by:\.day)
-            LazyVStack(alignment:.leading,spacing:0) {
-                ForEach(byDay.keys.sorted(by:>),id:\.self) { day in
-                    if store.days.count > 1 {
-                        Text(HistoryDay.full(day)).font(.callout.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal,Look.inset).padding(.vertical,7)
-                    }
-                    let today = byDay[day] ?? []
-                    ForEach(Array(today.enumerated()),id:\.element.id) { i, group in
-                        VStack(alignment:.leading,spacing:0) {
-                            if i == 0 || today[i-1].interval != group.interval {
-                                HStack {
-                                    Text(group.time).font(Look.meta.weight(.medium))
-                                    Spacer()
-                                    if group.id == list.first?.id {
-                                        let n = overview.total.formatted()
-                                        Text(Words.history.nTotal(n: "\(n)")).font(Look.meta)
-                                    }
-                                }.monospacedDigit().foregroundStyle(.secondary)
-                                    .padding(.horizontal,Look.inset).padding(.top,i == 0 ? 2 : 11).padding(.bottom,3)
-                            } else {
-                                Line(left:Look.inset + 17)
-                            }
-                            ActivityRow(store:store,source:source,group:group,scope:key)
-                        }.destination(group.id,store)
+            // A lazy stack cannot address an unmounted child. Mount only
+            // its parent between two lazy ranges for an explicit jump.
+            let landing = store.records.landingGroup.flatMap { id in list.firstIndex { $0.id == id } }
+            let split = landing ?? list.endIndex
+            VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(list[..<split]) { group in activity(group, key, overview) }
+                }
+                if let landing {
+                    activity(list[landing], key, overview)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(list[(landing + 1)...]) { group in activity(group, key, overview) }
                     }
                 }
             }
         }
+    }
+
+    private func activity(_ group: ActivityGroup, _ key: RecordScope, _ overview: ActivityIndex) -> some View {
+        let multipleDays = store.days.count > 1
+        return VStack(alignment:.leading,spacing:0) {
+            if multipleDays && group.startsDay {
+                Text(HistoryDay.full(group.day)).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal,Look.inset).padding(.vertical,7)
+            }
+            if group.startsPeriod {
+                HStack {
+                    Text(group.time).font(Look.meta.weight(.medium))
+                    Spacer()
+                    if group.id == overview.activities.first?.id {
+                        let n = overview.total.formatted()
+                        Text(Words.history.nTotal(n: "\(n)")).font(Look.meta)
+                    }
+                }.monospacedDigit().foregroundStyle(.secondary)
+                    .padding(.horizontal,Look.inset).padding(.top,group.startsDay ? 2 : 11).padding(.bottom,3)
+            } else {
+                Line(left:Look.inset + 17)
+            }
+            ActivityRow(store:store,source:source,group:group,scope:key)
+        }.destination(group.id,store)
     }
 }
 
@@ -384,10 +396,12 @@ private struct RecordRow: View, Equatable {
     let store: DesktopStore
     let group: RecordGroup, preview: String, clips: Bool
     private let selected: Bool, open: Bool, term: String, matched: Hit?, english: Bool
+    private let position: RecordPosition?
     private var hit: Hit { group.hit }
     init(store: DesktopStore, group: RecordGroup, preview: String, clips: Bool) {
         (self.store, self.group, self.preview, self.clips) = (store, group, preview, clips)
         let hit = group.hit
+        position = store.records.opened[hit.id]
         selected = store.recordSelection == group.id
         let open = group.isRun ? store.records.unfolded.contains(group.id) : store.recordOpen(hit.id), term = store.target == hit.id ? store.term : ""
         (self.open, self.term) = (open, term)
@@ -396,7 +410,7 @@ private struct RecordRow: View, Equatable {
     }
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.group.id == b.group.id && a.group.hit.id == b.group.hit.id && a.group.rows.count == b.group.rows.count && a.group.rows.last?.id == b.group.rows.last?.id &&
-            a.preview == b.preview && a.clips == b.clips && a.selected == b.selected && a.open == b.open && a.term == b.term &&
+            a.position === b.position && a.preview == b.preview && a.clips == b.clips && a.selected == b.selected && a.open == b.open && a.term == b.term &&
             a.matched?.id == b.matched?.id && a.matched?.field == b.matched?.field && a.group.hit.possibleRestore == b.group.hit.possibleRestore && a.english == b.english
     }
     private func inspect(_ event:Hit) {
@@ -425,8 +439,8 @@ private struct RecordRow: View, Equatable {
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .padding(.horizontal,Look.inset).padding(.vertical,5).background(rowTint(selected,over))
             }
-            if open && !group.isRun {
-                RecordInspector(store:store,hit:hit,term:term).id("detail-" + hit.id)
+            if let position, !group.isRun {
+                RecordInspector(store:store,hit:hit,term:term,position:position).id("detail-" + hit.id)
             }
         }
     }
@@ -460,7 +474,7 @@ private struct RecordRow: View, Equatable {
                     Words.history.appWasActiveADifferentApp(app: "\(app)"))
             }
             Group {
-                if open { ClipText(store:store,group:group,preview:preview,term:term,match:matched,inspect:inspect) }
+                if let position { ClipText(store:store,group:group,preview:preview,term:term,match:matched,inspect:inspect,position:position) }
                 else { ClipPreview(hit:hit,text:preview,term:term) }
             }.frame(maxWidth:.infinity, alignment:.leading)
             VStack(alignment:.trailing,spacing:3) {
@@ -539,7 +553,7 @@ private struct ClipText: View {
     @State private var start = 0
     @State private var busy = false
     @State private var error = ""
-    @State private var source = false
+    @Bindable var position: RecordPosition
     private static let step = 1200
     private var hit: Hit { group.hit }
     private var total: Int { (data?.hit ?? hit).fields["clipboard"] ?? 0 }
@@ -568,7 +582,7 @@ private struct ClipText: View {
                     Spacer(minLength:4)
                     Button(Words.history.showActivityAtThisTime) { inspect(hit) }.buttonStyle(.link).fixedSize()
                     Menu {
-                        Toggle(Words.details.source,isOn:$source)
+                        Toggle(Words.details.source,isOn:$position.sourceOpen)
                         Button(Words.details.copyReference) { store.copy(hit.ref,Words.history.referenceCopied) }
                         if group.rows.count > 1 {
                             Menu(Words.history.allGrouprowscountEntries(groupRowsCount: "\(group.rows.count)")) {
@@ -580,14 +594,14 @@ private struct ClipText: View {
                     } label: { Image(systemName:"ellipsis.circle") }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(L("更多","More"))
                 }.font(.callout)
-                if source { RecordSourceInfo(hit:hit,data:data,field:"clipboard").font(.caption) }
+                if position.sourceOpen { RecordSourceInfo(hit:hit,data:data,field:"clipboard").font(.caption) }
             }
         }
         .task { await open() }
-        .onDisappear { store.source.activeFields[hit.id] = nil }
+        .onDisappear { store.source.activePages[hit.id] = nil }
     }
     private func open() async {
-        store.source.activeFields[hit.id] = "clipboard"
+        store.source.activePages[hit.id] = ("clipboard", start)
         do { data = try await store.source.detail(hit.id) } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
             return
@@ -608,6 +622,7 @@ private struct ClipText: View {
                 guard let part = try await RecordDetail.read(hit.ref,field:"clipboard",offset:offset).values["clipboard"] else { throw DesktopQuery.Failure.invalid }
                 found = part
             }
+            try Task.checkCancellation()
             let more = String(found.unicodeScalars.prefix(Self.step))
             if value.isEmpty { (start, value) = (offset, more) } else { value += more }
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }

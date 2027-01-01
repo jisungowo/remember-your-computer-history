@@ -132,12 +132,21 @@ struct Hit: Identifiable {
     ] }
 }
 
+/// A lazy list can discard an offscreen row during a refresh. Keep only
+/// the reading controls with the open record, never a second copy of its text.
+@MainActor @Observable final class RecordPosition {
+    var field = ""
+    var start = 0
+    var compact = true
+    var sourceOpen = false
+}
+
 struct RecordsState {
     // 时间条只提出定位请求，不改变范围、分组和可见性筛选。
     var pendingQuarter: Int?
     var selection: String?
     /// Those that are open, each until it is closed itself.
-    var opened = Set<String>()
+    var opened = [String: RecordPosition]()
     var kinds = Set<String>(), apps = Set<String>()
     var kind:String {
         get { kinds.count == 1 ? kinds.first! : "" }
@@ -149,6 +158,8 @@ struct RecordsState {
     }
     var combine = true, includeTemporary = false, includeUnavailable = false
     var openGroups = Set<String>()
+    /// The one offscreen group whose child has an explicit destination.
+    var landingGroup: String?
     var counts = [String:Int]()
     static let clipPage = 40
     static let rawStep = 16
@@ -160,7 +171,7 @@ struct RecordsState {
         includeUnavailable = pref.bool(forKey:"clips.unavailable")
         combine = !pref.bool(forKey:"clips.separate")
     }
-    mutating func deselect() { pendingQuarter = nil; selection = nil; opened.removeAll() }
+    mutating func deselect() { landingGroup = nil; pendingQuarter = nil; selection = nil; opened.removeAll() }
     mutating func resetRaw() { deselect(); match = nil; pageIndex = 0; unfolded.removeAll(); openGroups.removeAll(); counts.removeAll() }
 }
 
@@ -277,7 +288,7 @@ struct RecordDetail {
     @ObservationIgnored private var detailCache = [String:RecordDetail]()
     @ObservationIgnored private var copyTask: Task<Void,Never>?
     /// What is shown of each that is open.
-    @ObservationIgnored var activeFields = [String:String]()
+    @ObservationIgnored var activePages = [String: (field: String, start: Int)]()
 
     func batch(_ scope: RecordScope, _ page: Int) -> RecordBatch? {
         guard let list = pages[scope], list.indices.contains(page) else { return nil }
@@ -352,10 +363,13 @@ struct RecordDetail {
     }
     func detail(_ ref: String) async throws -> RecordDetail {
         if let value = detailCache[ref] { return value }
-        let ticket = generation
+        let ticket = generation, list = stamp
         let result = try await RecordDetail.read(ref)
         try Task.checkCancellation()
         guard ticket == generation else { throw CancellationError() }
+        // An unrelated expiry may have invalidated cached references.
+        // Finish the visible read without repopulating that old cache.
+        guard list == stamp else { return result }
         if detailCache.count >= 72 { detailCache.removeAll() }
         detailCache[ref] = result
         return result
@@ -372,7 +386,7 @@ struct RecordDetail {
         stamp = UUID()
         copyTask?.cancel()
         copyTask = nil
-        activeFields = [:]
+        activePages = [:]
         loading = nil
         message = ""
         generation = UUID()
@@ -382,7 +396,7 @@ struct RecordDetail {
     /// True if something was shown of that time.
     func forget(_ gone: (Range<Date>) -> Bool) -> Bool {
         // What is being read may still hold it.
-        stamp = UUID(); loading = nil; generation = UUID()
+        stamp = UUID(); loading = nil
         copyTask?.cancel()
         detailCache = [:]
         // A linked row may lie just outside the selected interval.
@@ -407,9 +421,9 @@ struct RecordDetail {
     private func follow(_ scope: RecordScope, in store: DesktopStore) {
         let all = clipGroups(scope, store.records)
         if let row = store.place?.rows.lazy.compactMap({ row in all.firstIndex { $0.id == row.id } }).first { store.records.pageIndex = row / RecordsState.clipPage }
-        for id in store.records.opened.union([store.records.selection].compactMap { $0 }) where !all.contains(where: { $0.id == id }) {
+        for id in Set(store.records.opened.keys).union([store.records.selection].compactMap { $0 }) where !all.contains(where: { $0.id == id }) {
             guard let group = all.first(where: { $0.rows.contains { $0.id == id } }) else { continue }
-            if store.records.opened.remove(id) != nil { store.records.opened.insert(group.id) }
+            if let position = store.records.opened.removeValue(forKey: id) { store.records.opened[group.id] = position }
             if store.records.selection == id { store.records.selection = group.id }
         }
     }
@@ -578,17 +592,32 @@ extension DesktopStore {
         selectRecord(id)
         scrollTo(id)
     }
+    /// An offscreen child has no scroll destination until its lazy group
+    /// is on screen. Only look through already loaded, expanded groups.
+    func recordParent(of id: String) -> String? {
+        guard page == .raw, query.isEmpty, target == nil, id != "top", !id.hasPrefix("activity-"),
+              !records.openGroups.isEmpty, rowFrames[id] == nil else { return nil }
+        let scope = RecordScope(self, false)
+        let ref = id.hasPrefix("run-") ? String(id.dropFirst(4)) : id
+        for group in source.activity[scope]?.activities ?? [] where records.openGroups.contains(group.id) {
+            if source.pages[group.scope(scope)]?.contains(where: { $0.hits.contains(where: { $0.id == ref }) }) == true {
+                return group.id
+            }
+        }
+        return nil
+    }
+
     var recordSelection: String? { records.selection ?? target }
-    func recordOpen(_ ref:String) -> Bool { records.opened.contains(ref) }
+    func recordOpen(_ ref:String) -> Bool { records.opened[ref] != nil }
     func selectRecord(_ ref:String, toggle:Bool = false) {
         records.pendingQuarter = nil
         records.selection = ref
-        if toggle, records.opened.remove(ref) == nil { records.opened.insert(ref) }
+        if toggle { records.opened[ref] = recordOpen(ref) ? nil : RecordPosition() }
     }
     /// From the end of a long text back to where it begins.
     func closeRecord(_ ref:String) {
         records.selection = ref
-        records.opened.remove(ref)
+        records.opened[ref] = nil
         scrollTo(ref)
     }
     func toggleRun(_ group:RecordGroup) {
@@ -633,7 +662,7 @@ extension DesktopStore {
             scrollTo(group.id)
         } else if copying {
             guard row != nil else { return false }
-            if recordOpen(hit.id), let field = source.activeFields[hit.id] {
+            if recordOpen(hit.id), let field = source.activePages[hit.id]?.field {
                 source.copyField(hit, field, store:self)
             } else if hit.reusable { copyClip(hit) }
             else if let field = hit.previewKey { source.copyField(hit,field,store:self) }

@@ -185,6 +185,7 @@ struct ClipIndex {
 struct ActivityGroup: Identifiable {
     let interval: Range<Date>, app: String, session: String
     let rows: DesktopRows, title: String, kinds: Set<String>
+    var startsDay = false, startsPeriod = false
     var count: Int { rows.rows.count }
     var id: String { "activity-\(session)-\(interval.lowerBound.timeIntervalSince1970)-\(app)" }
     var day: Int { HistoryDay.offset(interval.lowerBound) }
@@ -235,6 +236,14 @@ struct ActivityIndex {
             if $0.interval.lowerBound != $1.interval.lowerBound { return $0.interval.lowerBound > $1.interval.lowerBound }
             if $0.count != $1.count { return $0.count > $1.count }
             return $0.id < $1.id
+        }
+        // One stable lazy item per group, including its own headers.
+        var previous: Range<Date>?
+        for i in index.activities.indices {
+            let interval = index.activities[i].interval
+            index.activities[i].startsPeriod = interval != previous
+            index.activities[i].startsDay = previous.map { !HistoryDay.calendar.isDate(interval.lowerBound, inSameDayAs: $0.lowerBound) } ?? true
+            previous = interval
         }
         return index
     }

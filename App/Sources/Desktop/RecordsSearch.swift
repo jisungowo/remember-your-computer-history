@@ -168,13 +168,13 @@ final class Matches {
 
     func forget(_ gone: (Range<Date>) -> Bool) -> Bool {
         guard let current, current.domain != .notes, current.interval.map(gone) != false else { return false }
-        invalidate()
+        invalidate(keepingQuery: true)
         return true
     }
 
-    func invalidate() {
+    func invalidate(keepingQuery: Bool = false) {
         ticket = UUID()
-        current = nil
+        if !keepingQuery { current = nil }
         done = -1
         notes = []
         rows = SearchRows()
@@ -340,7 +340,7 @@ struct SearchResults:View {
                 else if !result.issue.isEmpty {
                     HStack {
                         Text(result.issue).foregroundStyle(.secondary)
-                        Button(Words.provider.retry) { result.invalidate(); store.search.more += 1 }.buttonStyle(.link)
+                        Button(Words.provider.retry) { result.invalidate(keepingQuery: true); store.search.more += 1 }.buttonStyle(.link)
                     }.padding(10)
                 }
                 if result.hasMore && !result.busy {

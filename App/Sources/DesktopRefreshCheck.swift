@@ -177,10 +177,10 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     try await at.pass(0.3)
     at.expect(store.recordOpen(open.id) && !store.recordOpen(lower), "clipboard: each is closed by itself")
     // The page of the text that is being read is not known from outside. Whether it is still the same view is.
-    store.source.activeFields[open.id] = "still open"
+    store.source.activePages[open.id] = ("still open", 0)
     let row = at.top, depth = at.depth(row), height = at.height
     func same() -> Bool { at.top == row && abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 }
-    func opened() -> Bool { store.recordOpen(open.id) && store.source.activeFields[open.id] == "still open" }
+    func opened() -> Bool { store.recordOpen(open.id) && store.source.activePages[open.id]?.field == "still open" }
 
     try await at.comeBack()
     at.expect(same() && at.y == 500 && at.lowest >= height - 1, "clipboard: coming back from another app leaves the list where it was (\(at.y), at least \(at.lowest) of \(height))")
@@ -297,12 +297,26 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
     try await at.pass(0.8)
     guard let open = list.lazy.filter({ $0.interval.contains(Day.at("10:50")) }).flatMap({ store.source.children($0, scope, store.records).groups }).first(where: { ($0.hit.fields["input"] ?? 0) > 1200 }) else { at.expect(false, "records: the long text is there"); return at.problems }
     store.selectRecord(open.id, toggle: true)
-    if moved { store.scrollTo(open.id) }
-    try await at.pass(0.8)
-    store.source.activeFields[open.id] = "still open"
+    if moved { store.scrollTo(open.id) } else { at.y = 200 }
+    try await at.until { store.source.activePages[open.id]?.field == "input" }
+    guard let position = store.records.opened[open.id], position.field == "input" else {
+        at.expect(false, "records: the inspector loaded the original field")
+        return at.problems
+    }
+    position.start = 1200
+    func onSecondPage() -> Bool {
+        store.source.activePages[open.id]?.field == "input" && store.source.activePages[open.id]?.start == 1200
+    }
+    try await at.until(onSecondPage)
+    at.expect(onSecondPage(), "records: the inspector loaded the second page")
+    if !moved { at.y = 700 }
+    try await at.pass(0.5)
     let row = at.top, depth = at.depth(row), y = at.y, groups = store.records.openGroups
     func same() -> Bool { abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 }
-    func opened() -> Bool { store.recordOpen(open.id) && store.source.activeFields[open.id] == "still open" && store.records.openGroups == groups }
+    func opened() -> Bool {
+        store.records.opened[open.id] === position && position.field == "input" && position.start == 1200 &&
+            store.records.openGroups == groups && (!moved || onSecondPage())
+    }
     at.expect(row != nil && y > 100, "records: a row in the middle is in view (\(y))")
 
     let height = at.height
@@ -315,7 +329,21 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
     try await at.comeBack()
     at.expect(list.count > 12, "records: what was recorded meanwhile is there")
     at.expect(same() && opened(), "records: and moves nothing that is in view (\(at.y), row \(at.depth(row) ?? -1) was \(depth ?? -1))")
-    guard moved else { return at.problems }
+    if !moved {
+        // Exercise a real disappearance and remount of the lazy row.
+        store.records.openGroups = []
+        try await at.pass(0.08)
+        try await at.until { store.source.activePages[open.id] == nil }
+        at.expect(store.source.activePages[open.id] == nil, "records: the hidden detail was released")
+        store.records.openGroups = groups
+        store.scrollTo(open.id)
+        func visible() -> Bool { onSecondPage() && (0..<400).contains(at.depth(open.id) ?? -1) }
+        try await at.until(visible)
+        at.expect(visible() && opened(), "records: returning displays the same field and page")
+        store.closeRecord(open.id)
+        at.expect(!store.recordOpen(open.id), "records: closing the detail drops its reading position")
+        return at.problems
+    }
 
     // Only one application is looked at. What the others do meanwhile does not show.
     store.records.apps = ["example.C"]

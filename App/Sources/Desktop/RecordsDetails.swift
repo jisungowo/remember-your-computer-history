@@ -5,14 +5,13 @@ struct RecordInspector: View {
     let store: DesktopStore
     let hit: Hit, term: String
     @State private var data: RecordDetail?
-    @State private var field = ""
-    @State private var start = 0
+    @Bindable var position: RecordPosition
+    private var field: String { position.field }
+    private var start: Int { position.start }
     @State private var value = ""
     @State private var error = ""
     @State private var busy = true
     @State private var trial = 0
-    @State private var sourceOpen = false
-    @State private var compact = true
     private var shown: Hit { data?.hit ?? hit }
     private var total: Int { shown.fields[field] ?? 0 }
     private var end: Int { start + value.unicodeScalars.count }
@@ -44,7 +43,7 @@ struct RecordInspector: View {
             if !hidden { source }
         }.padding(Look.inset)
         .task(id:pageKey) { await load() }
-        .onDisappear { store.source.activeFields[hit.id] = nil }
+        .onDisappear { store.source.activePages[hit.id] = nil }
     }
     private var fieldBar: some View {
         HStack(spacing:7) {
@@ -71,7 +70,7 @@ struct RecordInspector: View {
     private var fieldBinding: Binding<String> {
         Binding(get:{ field },set:{ new in
             guard field != new else { return }
-            start = 0; field = new; value = ""; busy = true
+            position.start = 0; position.field = new; value = ""; busy = true
         })
     }
     private func fieldsMenu(icon:Bool) -> some View {
@@ -89,12 +88,12 @@ struct RecordInspector: View {
     private var tree:Bool { ["screen","on_screen","full_screen"].contains(field) && value.contains("\t") }
     private var displayed:String {
         if value == "\n" || value == "\r" { return "↵" }
-        guard compact && tree else { return value }
+        guard position.compact && tree else { return value }
         return value.components(separatedBy:"\n").map { String($0.drop(while: { $0 == "\t" })) }.joined(separator:"\n")
     }
     @ViewBuilder private var reading: some View {
         if tree {
-            Toggle(Words.details.hideIndentation,isOn:$compact).font(.caption).controlSize(.mini)
+            Toggle(Words.details.hideIndentation,isOn:$position.compact).font(.caption).controlSize(.mini)
         }
         if !value.isEmpty {
             marked(displayed,term).lineSpacing(2.5).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
@@ -114,23 +113,23 @@ struct RecordInspector: View {
             }.controlSize(.small).font(.caption)
         }
     }
-    private func go(_ position:Int) {
-        start = position; busy = true; value = ""
+    private func go(_ offset:Int) {
+        position.start = offset; busy = true; value = ""
         store.scrollTo(hit.id)
     }
     private var source: some View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
-                Button { sourceOpen.toggle() } label: {
+                Button { position.sourceOpen.toggle() } label: {
                     HStack(spacing:5) {
-                        Image(systemName:sourceOpen ? "chevron.down" : "chevron.right").font(.system(size:9,weight:.medium))
+                        Image(systemName:position.sourceOpen ? "chevron.down" : "chevron.right").font(.system(size:9,weight:.medium))
                         Text(Words.details.source)
                     }
                 }.buttonStyle(.plain).foregroundStyle(.secondary)
                 Spacer()
                 Button(Words.details.copyReference) { store.copy(hit.ref,Words.history.referenceCopied) }.buttonStyle(.link)
             }
-            if sourceOpen {
+            if position.sourceOpen {
                 RecordSourceInfo(hit:hit,data:data,field:field)
             }
         }.font(.caption)
@@ -139,22 +138,27 @@ struct RecordInspector: View {
     @MainActor private func load() async {
         error = ""; busy = true
         do {
-            guard let data else {
+            if data == nil {
                 let result = try await store.source.detail(hit.id)
                 try Task.checkCancellation()
                 self.data = result
                 let all = result.hit.fieldOrder
                 guard !hit.hidden, !result.hit.hidden, let key = all.first else { busy = false; return }
-                if let match, all.contains(match.field) {
-                    // find 的偏移指向预览开头。能放下一页时从头看，长文保留命中前后的上下文。
-                    field = match.field
-                    let n = result.hit.fields[field] ?? 0
-                    start = n <= Self.step ? 0 : max(0, match.offset - 64)
-                } else {
-                    field = key
+                // On a remount the field and its Unicode scalar offset already
+                // belong to this same verified record. Read that page again.
+                if !all.contains(field) {
+                    if let match, all.contains(match.field) {
+                        position.field = match.field
+                        let n = result.hit.fields[match.field] ?? 0
+                        position.start = n <= Self.step ? 0 : max(0, match.offset - 64)
+                    } else {
+                        position.field = key
+                        position.start = 0
+                    }
+                    return
                 }
-                return
             }
+            guard let data else { throw DesktopQuery.Failure.invalid }
             let text: String
             if start == 0, let cached = data.values[field], cached.unicodeScalars.count >= min(Self.step,total) {
                 text = cached
@@ -165,7 +169,7 @@ struct RecordInspector: View {
                 text = part
             }
             value = String(text.unicodeScalars.prefix(Self.step))
-            store.source.activeFields[hit.id] = field
+            store.source.activePages[hit.id] = (field, start)
             busy = false
         } catch {
             guard !Task.isCancelled else { return }

@@ -129,7 +129,11 @@ extension DesktopStore {
             restore(old)
         }
     }
-    func scrollTo(_ id: String) { scrollID = id; scrollTick += 1 }
+    func scrollTo(_ id: String) {
+        if let parent = recordParent(of: id) { records.landingGroup = parent }
+        scrollID = id
+        scrollTick += 1
+    }
     func goTo(_ part:Passage) {
         if part.compact {
             let hit = !term.isEmpty && ([part.title] + part.text).contains { $0.localizedCaseInsensitiveContains(term) }
@@ -240,7 +244,7 @@ extension DesktopStore {
         finding = false; query = ""; page = p; scale = .day; day = d; range = r
         exact = id == nil && old.day == d && r != nil && old.range == r ? old.exact : nil
         focus = nil; pointed.id = nil; records = RecordsState(defaults)
-        if let id { records.opened = [id] }
+        if let id { records.opened[id] = RecordPosition() }
         anchor = nil; target = id; term = old.query.isEmpty ? old.term : old.query
         reader = nil; readerSection = ""
         restoring = false
