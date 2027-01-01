@@ -124,6 +124,7 @@ func receiverChecks(_ app: FixtureApplication) throws {
         func gaps(_ event: Event?) -> [JSONValue] { if case .array(let list)? = event?.body["missing"] { return list } else { return [] } }
         let button = fixture.button.cell
 
+        try interruptedWriteChecks(fixture.window)
         let named = try act([mine], over: [], on: button).0.rows("mouse.click")
         try check("the system names the process: the window and the control are recorded",
                   named.count == 1 && named[0].body["app"] != nil && named[0].body["window"] != nil && named[0].body["mouse"]?["target"]?["title"] == .string("Test button"))
@@ -374,6 +375,45 @@ private func overlappingPressChecks() throws {
     try check("the excluded key leaves no text to wait for", calls.withLock { $0.count } == 3)
     _ = reader.take(closing: true)
     try check("the last press was still handled", calls.withLock { $0.count } == 4)
+}
+
+/// A permission answer can dispatch another session transition after a
+/// completed click has left the queue but before it has been written.
+/// Spec: capture.md 排除
+@MainActor
+private func interruptedWriteChecks(_ window: NSWindow) throws {
+    for change in ["resume", "denial"] {
+        let sink = Sink()
+        var flags = specGranted, turn: (() -> Void)?
+        defer { turn = nil }
+        let session = daily(sink, permissions: {
+            let pending = turn
+            turn = nil
+            pending?()
+            return flags
+        })
+        try session.start(pollingInterval: nil)
+        try session.captureOwnAX(window: window)
+        let press = try session.watchOwnSessionPress { _ in getpid() }
+        for kind in [CGEventType.leftMouseDown, .leftMouseUp] { press(kind, try mouseValue(kind)) }
+        var interrupted = false
+        turn = {
+            if change == "resume" {
+                session.pause()
+                session.resume()
+                interrupted = session.status.state == .running
+            } else {
+                flags = CapturePermissions(accessibilityTrusted: false, secureInput: false, inputMonitoring: true)
+                try? session.captureOwnAX(window: window)
+                interrupted = session.status.reason == .accessibilityDenied
+                flags = specGranted
+            }
+        }
+        session.pause()
+        try session.stop()
+        try check("a click waiting for permission cannot outlive its reader after \(change)",
+                  interrupted && sink.rows("mouse.click").isEmpty)
+    }
 }
 
 /// A main-thread ownership check can deliver a change of state. Ending

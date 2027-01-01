@@ -1672,9 +1672,14 @@ public final class CaptureSession {
     /// gestures that belong elsewhere and can no longer be matched there.
     private func settlePinned(all: Bool = false, textOnly: Bool = false, closing: Bool = false,
                               before window: WindowKey? = nil) {
+        guard let reader = pins else { return }
         let started = revision
+        // Both permission providers and AX may deliver a pause, a restart
+        // or a revocation. Revocation alone can replace the press reader
+        // without starting a new session.
+        func current() -> Bool { started == revision && pins === reader && collecting }
         collectPinned(closing: closing)
-        guard started == revision, !pinnedQueue.isEmpty, collecting else { return }
+        guard current(), !pinnedQueue.isEmpty else { return }
         let ready = pinnedQueue.filter {
             textOnly ? $0.isText : all || ($0.pin.window.map(WindowKey.system) != window)
         }
@@ -1682,7 +1687,7 @@ public final class CaptureSession {
         defer { schedulePinned() }
         pinnedQueue.removeAll { action in ready.contains { $0.stamp == action.stamp } }
         for action in ready {
-            guard started == revision, collecting else { return }
+            guard current() else { return }
             // The reading itself checked the title, the site and the control.
             // The review adds password fields elsewhere in the window, which
             // do not withhold it here.
@@ -1714,7 +1719,7 @@ public final class CaptureSession {
             case .new: break
             }
             let flags = permissions()
-            guard collecting else { return }
+            guard current() else { return }
             guard flags.accessibilityTrusted, readable(flags) else {
                 mouseRegistration.recordPin(.dropPermission)
                 continue
@@ -1727,7 +1732,7 @@ public final class CaptureSession {
                 // Rows stay in time order. A late gesture moves by less
                 // than its own delay.
                 let time = max(action.time, lastRow ?? action.time)
-                let generation = revision, before = status.eventCount
+                let before = status.eventCount
                 let body = pinnedBody(action, labelled: labelled)
                 var facts = action.facts
                 facts.missing = action.pin.missing + action.ends.flatMap(\.missing)
@@ -1742,17 +1747,20 @@ public final class CaptureSession {
                 if let window = action.pin.window, action.pin.app.surface, !action.pin.app.drawsForOthers, action.pin.app != foreground,
                    let number = identities.exactNumber(window).map(Int64.init),
                    let tree = surfaceTree(action.pin.app, window: window, number: number, at: time) {
+                    guard current() else { return }
                     facts.screen = tree.frame.read
                     facts.missing += tree.frame.missing
                     try appendTree(pinnedKind(action), facts, at: time, body: body.merging(tree.fields) { own, _ in own },
                                    app: action.pin.app, window: number)
                 } else {
                     // The window moved on before its interface could be read.
+                    guard current() else { return }
                     if action.showsInterface { facts.missing.append(MissingPart("interface", configuration.recordContent ? .unknown : .off)) }
                     try append(pinnedKind(action), facts, at: time, body: body)
                 }
+                guard current() else { return }
                 if action.isInput { acted() }
-                if generation == revision, status.eventCount != before { selections.remember(selected) }
+                if status.eventCount != before { selections.remember(selected) }
                 if case .field = action.kind, editor.tracks(action.pin.element) {
                     editor.remember(action.pin.fields["value"], keepValue: canCompareInput)
                 }
@@ -1768,7 +1776,7 @@ public final class CaptureSession {
     /// What a panel such as Spotlight showed once its input had settled. A
     /// panel that closed again, or did not change, adds nothing.
     private func surfaceTree(_ app: AppInfo, window: AXUIElement, number: Int64, at time: Date) -> (fields: [String: JSONValue], frame: Snapshot)? {
-        guard configuration.recordContent, configuration.compactTrees, !observing, status.permissions.secureInput == false,
+        guard let reader = pins, configuration.recordContent, configuration.compactTrees, !observing, status.permissions.secureInput == false,
               let segment = try? SegmentStore.segmentTime(for: time).start else { return nil }
         observing = true
         defer { observing = false }
@@ -1778,7 +1786,8 @@ public final class CaptureSession {
                                               untitledPages: configuration.privateTitlesInBrowsersOnly, content: true, scope: .tree,
                                               websites: configuration.websites(for: app.bundle),
                                               privateTitle: { self.isPrivate($0, app: app) }),
-              !frame.rows.isEmpty, (try? input.stillCurrent()) == true, collecting, refreshPermissions(), status.state == .running else { return nil }
+              !frame.rows.isEmpty, (try? input.stillCurrent()) == true, collecting, refreshPermissions(),
+              pins === reader, status.state == .running else { return nil }
         let digest = frame.screenDigest
         if let last = surfaceScreen, last.window == number, last.segment == segment, last.digest == digest { return nil }
         surfaceScreen = (number, segment, digest)
@@ -3312,10 +3321,16 @@ public final class CaptureSession {
 
     /// A reader continues only from a stored tree.
     private func appendTree(_ kind: String, _ facts: RecordFacts, at time: Date, body: [String: JSONValue], app: AppInfo, window: Int64) throws {
+        let started = revision, reader = pins
         try endRepeats()
+        guard started == revision, reader === pins, collecting else { return }
         let count = status.eventCount
-        defer { if status.eventCount != count { treeTick = facts.seen.tick } }
-        defer { if status.eventCount == count || body["ax"] == nil { trees.forget(pid: app.pid, window: window) } }
+        defer {
+            if started == revision {
+                if status.eventCount != count { treeTick = facts.seen.tick }
+                if status.eventCount == count || body["ax"] == nil { trees.forget(pid: app.pid, window: window) }
+            }
+        }
         try append(kind, facts, at: time, body: body)
     }
 
