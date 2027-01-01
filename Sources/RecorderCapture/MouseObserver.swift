@@ -209,7 +209,7 @@ package final class MouseTapRegistration {
 
     package private(set) var pid: pid_t?
     package private(set) var generation: UInt64 = 0
-    private var remove: (() -> Void)?
+    private var remove: (@Sendable () -> Void)?
     package private(set) var counts: [MouseCount: Int] = [:]
     private var sessionStart: UInt64 = 0
     private let reportTo: MouseTapRegistration?
@@ -280,7 +280,7 @@ package final class MouseTapRegistration {
     @discardableResult
     package func update(pid: pid_t, selected: Bool, frontmost: Bool, inactive: Bool = false, actions: Bool,
                         permissions: CapturePermissions,
-                        install: (pid_t, CGEventTapOptions, CGEventMask) -> (() -> Void)?) -> Bool {
+                        install: (pid_t, CGEventTapOptions, CGEventMask) -> (@Sendable () -> Void)?) -> Bool {
         guard pid > 0, selected, frontmost != inactive, actions, permissions.accessibilityTrusted,
               permissions.secureInput == false else {
             stop()
@@ -375,7 +375,7 @@ final class MouseObserver {
         if !installed { stop() }
     }
 
-    private func install(pid: pid_t, options: CGEventTapOptions, mask: CGEventMask) -> (() -> Void)? {
+    private func install(pid: pid_t, options: CGEventTapOptions, mask: CGEventMask) -> (@Sendable () -> Void)? {
         // The hidden own-process fixture calls enqueue directly, with no tap.
         if ownWindow != nil || inactive?.hiddenPeer != nil { return {} }
         guard options == .listenOnly else { return nil }

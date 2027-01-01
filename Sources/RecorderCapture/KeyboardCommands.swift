@@ -10,7 +10,7 @@ final class KeyboardScope {
     let focus: AXUIElement
     let revision: UInt
     let ownWindow: NSWindow?
-    var remove: (() -> Void)?
+    var remove: (@Sendable () -> Void)?
     var popup = Set<AnyHashable>()
     var dismissing: KeyboardCommand?
     // Only this scope retains an early frame while focus notifications

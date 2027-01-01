@@ -58,7 +58,7 @@ public final class CaptureSession {
         let number: CGWindowID
         let registration: MouseTapRegistration?
         let generation: UInt64
-        var remove: (() -> Void)?
+        var remove: (@Sendable () -> Void)?
         @MainActor init(_ recipient: InactiveRecipient, _ window: AXUIElement, _ focus: AXUIElement?,
                         _ number: CGWindowID, _ registration: MouseTapRegistration?) {
             self.recipient = recipient

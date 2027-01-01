@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import RecorderCapture
+import struct os.OSAllocatedUnfairLock
 
 /// No CGEvent creation, posting or native observer installation. Exercise
 /// the real registration policy and session teardown using an inert installer.
@@ -26,7 +27,9 @@ private func registrationChecks() throws {
         .rightMouseDown, .rightMouseUp, .rightMouseDragged,
         .otherMouseDown, .otherMouseUp, .otherMouseDragged
     ].reduce(0) { $0 | CGEventMask(1) << $1.rawValue }
-    var installs = 0, removals = 0
+    var installs = 0
+    let removed = OSAllocatedUnfairLock(initialState: 0)
+    var removals: Int { removed.withLock { $0 } }
     var valid = true
     @discardableResult
     func update(target: pid_t = getpid(), selected: Bool = true, foreground: Bool = true,
@@ -35,7 +38,7 @@ private func registrationChecks() throws {
                             permissions: state) { requested, options, mask in
             valid = valid && requested == pid && options == .listenOnly && mask == expected
             installs += 1
-            return { removals += 1 }
+            return { removed.withLock { $0 += 1 } }
         }
     }
     try session.start(pollingInterval: nil)

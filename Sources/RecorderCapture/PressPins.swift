@@ -310,8 +310,8 @@ final class PressPins: @unchecked Sendable {
     private var generation: UInt64 = 0
     // Confined to the main thread.
     private var keys = false
-    private var taps: [pid_t: (app: AppInfo, remove: () -> Void)] = [:]
-    private var session: (() -> Void)?
+    private var taps: [pid_t: (app: AppInfo, remove: @Sendable () -> Void)] = [:]
+    private var session: (@Sendable () -> Void)?
 
     private let known: KnownPages
 
@@ -1483,7 +1483,7 @@ private final class PressThread: Thread, @unchecked Sendable {
 
     /// Without a process the port covers the whole login session.
     static func install(pid: pid_t?, mask: CGEventMask, disabled: @escaping @Sendable () -> Void,
-                        receive: @escaping @Sendable (CGEventType, CGEvent) -> Void) -> (() -> Void)? {
+                        receive: @escaping @Sendable (CGEventType, CGEvent) -> Void) -> (@Sendable () -> Void)? {
         guard pid ?? 1 > 0, let loop = shared.loop, let id = callbacks.reserve() else { return nil }
         let callback: CGEventTapCallBack = { _, type, event, context in
             let id = UInt(bitPattern: context)
@@ -1504,17 +1504,8 @@ private final class PressThread: Thread, @unchecked Sendable {
         } ?? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
                                callback: callback, userInfo: context)
         guard let port = made else { return nil }
-        guard let source = CFMachPortCreateRunLoopSource(nil, port, 0) else {
-            CFMachPortInvalidate(port)
-            return nil
-        }
         callbacks.publish(Box(port: port, pid: pid ?? 0, disabled: disabled, receive: receive), for: id)
-        CFRunLoopAddSource(loop, source, .commonModes)
-        return {
-            guard callbacks.remove(id) else { return }
-            CFRunLoopSourceInvalidate(source)
-            CFMachPortInvalidate(port)
-        }
+        return TapRegistration.attach(port, to: loop) { callbacks.remove(id) }
     }
 }
 
