@@ -1,4 +1,6 @@
 import CoreGraphics
+import Dispatch
+import struct os.OSAllocatedUnfairLock
 import RecorderCapture
 
 /// Exercise only the callback registry, with an in-memory event. No port,
@@ -31,6 +33,16 @@ func tapLifecycleChecks() throws {
     try check("teardown is idempotent", replacement.invalidate() && !replacement.invalidate())
     PassiveTapCallback.deliver(.tapDisabledByTimeout, event, context: replacement.context)
     try check("retired callbacks ignore queued disable notifications", count == 11)
+
+    guard let racing = PassiveTapCallback({ _, _ in count += 100 }) else {
+        throw Failed(label: "register concurrent teardown")
+    }
+    let removals = OSAllocatedUnfairLock(initialState: 0)
+    DispatchQueue.concurrentPerform(iterations: 32) { _ in
+        if racing.invalidate() { removals.withLock { $0 += 1 } }
+    }
+    PassiveTapCallback.deliver(.leftMouseUp, event, context: racing.context)
+    try check("concurrent teardown retires a receiver once", removals.withLock { $0 } == 1 && count == 11)
 
     final class Lifetime {}
     weak var witness: Lifetime?

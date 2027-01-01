@@ -191,7 +191,7 @@ struct WebsiteScope {
     }
 }
 
-public struct CapturePermissions: Equatable {
+public struct CapturePermissions: Equatable, Sendable {
     public let accessibilityTrusted: Bool
     /// nil when no keyboard observation was requested.
     public let inputMonitoring: Bool?

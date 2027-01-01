@@ -1470,51 +1470,27 @@ private final class PressThread: Thread, @unchecked Sendable {
         while true { CFRunLoopRun() }
     }
 
-    private final class Box {
-        var port: CFMachPort?
+    // The Mach port has no Swift sendability annotation. Publish a complete,
+    // immutable box before the source runs. Only the event thread reenables
+    // the retained port. Removal unpublishes it before invalidation.
+    private struct Box: @unchecked Sendable {
+        let port: CFMachPort
         let pid: pid_t
-        let disabled: () -> Void
-        let receive: (CGEventType, CGEvent) -> Void
-        init(_ pid: pid_t, _ disabled: @escaping () -> Void, _ receive: @escaping (CGEventType, CGEvent) -> Void) {
-            self.pid = pid
-            self.disabled = disabled
-            self.receive = receive
-        }
+        let disabled: @Sendable () -> Void
+        let receive: @Sendable (CGEventType, CGEvent) -> Void
     }
-
-    // CoreGraphics can deliver a queued message after its port is
-    // invalidated, as in PassiveTap. The context is a number that is
-    // never reused and never dereferenced.
-    private static let lock = NSLock()
-    private static var last: UInt = 0
-    private static var boxes: [UInt: Box] = [:]
-
-    private static func enroll(_ box: Box) -> UInt {
-        lock.withLock {
-            last += 1
-            boxes[last] = box
-            return last
-        }
-    }
-
-    @discardableResult
-    private static func retire(_ id: UInt) -> Bool {
-        let old = lock.withLock { boxes.removeValue(forKey: id) }
-        return old != nil
-    }
+    private static let callbacks = TapRegistry<Box>()
 
     /// Without a process the port covers the whole login session.
-    static func install(pid: pid_t?, mask: CGEventMask, disabled: @escaping () -> Void,
-                        receive: @escaping (CGEventType, CGEvent) -> Void) -> (() -> Void)? {
-        guard pid ?? 1 > 0, let loop = shared.loop else { return nil }
-        let box = Box(pid ?? 0, disabled, receive)
-        let id = enroll(box)
+    static func install(pid: pid_t?, mask: CGEventMask, disabled: @escaping @Sendable () -> Void,
+                        receive: @escaping @Sendable (CGEventType, CGEvent) -> Void) -> (() -> Void)? {
+        guard pid ?? 1 > 0, let loop = shared.loop, let id = callbacks.reserve() else { return nil }
         let callback: CGEventTapCallBack = { _, type, event, context in
             let id = UInt(bitPattern: context)
-            guard let box = PressThread.lock.withLock({ PressThread.boxes[id] }) else { return Unmanaged.passUnretained(event) }
+            guard let box = PressThread.callbacks.handler(id) else { return Unmanaged.passUnretained(event) }
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 box.disabled()
-                if let port = box.port { CGEvent.tapEnable(tap: port, enable: true) }
+                if CFMachPortIsValid(box.port) { CGEvent.tapEnable(tap: box.port, enable: true) }
             } else if box.pid == 0 || event.getIntegerValueField(.eventTargetUnixProcessID) == Int64(box.pid),
                       (type != .otherMouseDown && type != .otherMouseUp) || event.getIntegerValueField(.mouseEventButtonNumber) == 2 {
                 box.receive(type, event)
@@ -1527,16 +1503,15 @@ private final class PressThread: Thread, @unchecked Sendable {
                                     callback: callback, userInfo: context)
         } ?? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
                                callback: callback, userInfo: context)
-        guard let port = made else { retire(id); return nil }
+        guard let port = made else { return nil }
         guard let source = CFMachPortCreateRunLoopSource(nil, port, 0) else {
-            retire(id)
             CFMachPortInvalidate(port)
             return nil
         }
-        box.port = port
+        callbacks.publish(Box(port: port, pid: pid ?? 0, disabled: disabled, receive: receive), for: id)
         CFRunLoopAddSource(loop, source, .commonModes)
         return {
-            guard retire(id) else { return }
+            guard callbacks.remove(id) else { return }
             CFRunLoopSourceInvalidate(source)
             CFMachPortInvalidate(port)
         }
