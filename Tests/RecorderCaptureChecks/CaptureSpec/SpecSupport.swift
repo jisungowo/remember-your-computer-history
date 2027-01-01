@@ -66,7 +66,7 @@ func captureSpecChecks(_ app: FixtureApplication, only name: String? = nil) thro
     let groups: [(String, @MainActor (FixtureApplication) throws -> Void)] = [
         ("range", rangeChecks), ("private", privateChecks), ("names", privateNameChecks), ("excursion", excursionChecks), ("password", passwordChecks), ("moment", momentChecks), ("sites", siteRuleChecks), ("change", changeChecks), ("repeat", repeatChecks), ("tick", tickChecks), ("unread", unreadChecks),
         ("order", orderChecks), ("emitter", emitterChecks), ("clue", clueChecks), ("gap", gapChecks),
-        ("receiver", receiverChecks), ("activation", activationChecks), ("shown", shownChecks), ("scroll", scrollChecks), ("leaving", leavingChecks), ("light", lightChecks)
+        ("receiver", receiverChecks), ("activation", activationChecks), ("pair", handoffPairChecks), ("shown", shownChecks), ("scroll", scrollChecks), ("leaving", leavingChecks), ("light", lightChecks)
     ]
     let chosen = groups.filter { name == nil || $0.0 == name }
     guard !chosen.isEmpty else { throw Failed(label: "no such group") }

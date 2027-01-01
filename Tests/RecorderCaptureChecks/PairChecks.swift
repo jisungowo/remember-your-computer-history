@@ -18,10 +18,6 @@ func handoffPairChecks(_ app: FixtureApplication) throws {
         let rect = CGRect(x: 8, y: 12, width: 400, height: 210)
         let entry: NSDictionary = [kCGWindowOwnerPID as String: getpid(), kCGWindowNumber as String: 70,
                                    kCGWindowBounds as String: rect.dictionaryRepresentation]
-        app.fixtureHit = nil
-        var empty: AXUIElement?
-        let status = AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(getpid()), 208, 18, &empty)
-        print("EMPTY synthetic hit AXError=\(status.rawValue) missing=\(empty == nil)")
         for mode in ["matched", "different number", "missing number", "different pointer", "missing pointer",
                      "zero count", "control on up", "mismatched button", "changed hit", "no press hit",
                      "conflict", "no ID", "not active", "late", "reversed", "moved", "out of bounds", "changed count",
@@ -92,13 +88,12 @@ func handoffPairChecks(_ app: FixtureApplication) throws {
             RunLoop.main.run(until: Date().addingTimeInterval(0.055))
             let counts = session.mouseRegistration.counts
             app.setAccessibilityWindows([window, sibling.window])
-            let matches = counts[.invalid] == 1 && counts[.reset] == 1 && counts[.written] == nil &&
-                counts[.received] == 2 && counts[.down] == 1 && counts[.up] == 1
-            print("PAIR \(mode) hits=\(app.hits-before) sameSignature=\(matches) \(session.mouseRegistration.summary)")
-            // The receiver identified the same window before its AX
-            // frontmost flag became true. Only the click has evidence.
-            let valid = ["matched", "different number", "missing pointer", "not active", "transient", "title button",
-                         "no AX key", "no AX key with control"].contains(mode)
+            // A control can replace the coarse window hit before release.
+            // Retain the verified press. A new release target is no proof
+            // of a click on that control, even with another event number.
+            let replaced = mode == "changed hit" || mode == "other hit"
+            let valid = replaced || ["matched", "different number", "missing pointer", "not active",
+                                     "transient", "title button", "no AX key", "no AX key with control"].contains(mode)
             let summary = session.mouseRegistration.summary
             if mode == "absent" {
                 try check("no result on either request never inherits the press hit",
@@ -134,7 +129,7 @@ func handoffPairChecks(_ app: FixtureApplication) throws {
             if valid {
                 let role = mode == "title button" ? "Button" : "Window"
                 try check("both hit roles survive the \(mode) observation",
-                          summary.contains("down" + role + "=1") && summary.contains("up" + role + "=1") &&
+                          summary.contains("down" + role + "=1") && summary.contains("up" + (replaced ? "Button" : role) + "=1") &&
                           sink.last?.body["mouse"]?["target"]?["role"]?.text == "AX" + role)
             }
             // The receiver's coarse AXWindow gets a fresh hit test after
