@@ -287,6 +287,7 @@ func runChecks() throws {
     if let flag = arguments.first { return try selectedChecks(app, flag, extra: arguments.dropFirst()) }
 
     try checkNothingLeaves()
+    try tapLifecycleChecks()
     try typedTextBufferChecks()
     try editorDeltaChecks()
     let frames = try treeChecks()
