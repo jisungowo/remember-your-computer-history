@@ -514,7 +514,7 @@ private func searchStays(_ place: URL) async throws -> [String] {
     at.expect(abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 && at.lowest >= height - 1 && store.search.expanded == open, "search: which stay where they were, and open (\(at.y), at least \(at.lowest) of \(height))")
     at.live.erase(Day.at("11:01") ..< Day.at("11:02"))
     at.expect(!found.hits.contains { $0.app == "example.B" }, "search: a match that is deleted is gone at once")
-    try await at.ready { !found.hits.isEmpty }
+    try await at.ready { found.current == SearchKey(store) && !found.busy && !found.hits.isEmpty }
     at.expect(!found.hits.isEmpty && !found.hits.contains { $0.app == "example.B" }, "search: and the rest is found again")
     return at.problems
 }
