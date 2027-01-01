@@ -354,11 +354,22 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
             store.openHit(other)
             try await at.until { store.source.activity[original] == nil && store.records.opened[other.id]?.visible != nil }
             at.expect(store.source.activity[original] == nil && store.records.opened[other.id]?.visible != nil, "records: inspecting a search result evicts the old list")
+            let file = try at.day.file("events.jsonl", of: "T10-50-00")
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd()
+            for i in 40...48 {
+                let line = typed("10:59:\(i)", open.hit.app, "arrived meanwhile \(i)") + "\n"
+                try handle.write(contentsOf: Data(line.utf8))
+            }
+            try handle.close()
+            try await at.comeBack()
             store.back()
             store.closeSearch()
             at.expect(store.records.landingGroup != nil, "records: the parent was saved before eviction")
             try await at.until(visible)
             try await at.pass(0.32)
+            let count = store.records.landingGroup.flatMap { store.records.counts[$0] } ?? 0
+            at.expect(count > RecordsState.rawStep, "records: newer entries pushed the destination past the old page boundary")
             at.expect(visible() && opened(), "records: returning from a cold range reveals the same page (\(at.depth(open.id) ?? -1))")
         } else { at.expect(false, "records: the search in the next hour succeeded") }
         store.closeRecord(open.id)

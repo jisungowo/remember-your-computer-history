@@ -513,8 +513,19 @@ struct RecordDetail {
                 let grown = before[group.id].map { group.count - $0 } ?? 0
                 return (group, key, (counts[group.id] ?? RecordsState.rawStep) + ((1...160).contains(grown) ? grown : 0))
             }
+            // With an evicted index there is no earlier count. Find the
+            // saved row itself if newer records can push it onto another page.
+            let landing = store.records.landingGroup
+            let target = store.records.selection.map { $0.hasPrefix("run-") ? String($0.dropFirst(4)) : $0 }
             let children: [RecordBatch] = try await opened.isEmpty ? [] : DesktopQuery.read { _ in
-                try opened.map { try $0.group.rows.page(limit: $0.count) }
+                try opened.map { group, _, count in
+                    try Task.checkCancellation()
+                    var limit = count
+                    if group.id == landing, group.count > count, let target, let index = group.rows.index(of: target) {
+                        limit = max(limit, index + 1)
+                    }
+                    return try group.rows.page(limit: limit)
+                }
             }
             guard stamp == ticket, !Task.isCancelled else { return }
             show(scope, in:store) {
@@ -523,7 +534,8 @@ struct RecordDetail {
                 pages = pages.filter { $0.key.session == nil }
                 for (open, page) in zip(opened, children) {
                     pages[open.key] = [page]
-                    if open.count > RecordsState.rawStep { store.records.counts[open.group.id] = open.count }
+                    let limit = max(open.count, page.hits.count)
+                    if limit > RecordsState.rawStep { store.records.counts[open.group.id] = limit }
                 }
                 reopen = []
                 edition += 1

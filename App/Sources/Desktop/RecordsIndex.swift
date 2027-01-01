@@ -44,14 +44,19 @@ struct DesktopRows {
         Hit(query.describe(hit, in: scans, ask: ask, preview: true))
     }
 
+    /// The number is a hint. Only a verified digest in the same session
+    /// can identify a record after the surrounding list has changed.
+    func index(of ref: String) -> Int? {
+        guard let number = ref.split(separator: ":").last.flatMap({ Int($0) }) else { return nil }
+        return rows.firstIndex { row in
+            row.number == number && ref.hasPrefix(session(row) + "/") && item(row)?.id == ref
+        }
+    }
+
     func page(from offset: Int = 0, limit: Int = 100, target: String? = nil) throws -> RecordBatch {
         var start = min(offset, rows.count)
-        if let target, let number = target.split(separator: ":").last.flatMap({ Int($0) }) {
-            // The target need not be in the newest page. Check the digest as
-            // well, since a deletion can move the number within its file.
-            guard let found = rows.firstIndex(where: { row in
-                row.number == number && target.hasPrefix(session(row) + "/") && item(row)?.id == target
-            }) else { throw DesktopQuery.Failure.error("reference_missing_or_changed") }
+        if let target {
+            guard let found = index(of: target) else { throw DesktopQuery.Failure.error("reference_missing_or_changed") }
             start = max(0, found - limit / 3)
         }
         let end = min(start + limit, rows.count)
