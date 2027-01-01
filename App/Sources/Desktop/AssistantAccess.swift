@@ -91,8 +91,7 @@ private struct AssistantAccess: View {
     /// What is on this Mac and in the settings of others is looked up aside.
     /// What was found last time is shown until then.
     private func refresh() async {
-        let seen = await Task.detached(priority: .userInitiated) { [agents] in Seen(agents) }.value
-        guard !Task.isCancelled else { return }
+        guard let seen = await live.assistantEdits.listings.read(agents), !Task.isCancelled else { return }
         show(seen)
         live.assistantEdits.last = seen
     }

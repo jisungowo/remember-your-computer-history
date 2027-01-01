@@ -136,6 +136,16 @@ final class Live: ObservableObject {
     /// An edit outlives the tab that started it. Keep the readback and
     /// the lock on connection controls together for all windows of this app.
     @MainActor @Observable final class AssistantEdits {
+        // A slow directory lookup can outlive the tab. Keep at most one
+        // desktop listing in flight. A task cancelled in line skips the
+        // filesystem entirely, while control requests stay independent.
+        actor Listings {
+            func read(_ agents: Agents) -> Agents.Seen? {
+                guard !Task.isCancelled else { return nil }
+                return Agents.Seen(agents)
+            }
+        }
+        let listings = Listings()
         var busy = false
         var last: Agents.Seen?
         var readbackVersion: Int?

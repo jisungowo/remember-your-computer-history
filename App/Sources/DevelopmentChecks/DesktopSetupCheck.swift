@@ -199,6 +199,29 @@ func checkSetup(in parent: URL) async throws {
                 let closed = try await showsOthers(false)
                 expect(pressed && closed, "the other assistants open and close on successive presses in \(language)")
 
+                // Several activations while one filesystem lookup is still
+                // outstanding must leave only the latest refresh to run.
+                let prior = probes.listings
+                do {
+                    let gate = DispatchSemaphore(value: 0)
+                    probes.holdNextListing(until: gate)
+                    defer { gate.signal() }
+                    live.changedOutside()
+                    try await wait { probes.listings > prior }
+                    for _ in 0..<3 {
+                        live.changedOutside()
+                        view.layoutSubtreeIfNeeded()
+                        try await Task.sleep(for: .milliseconds(30))
+                    }
+                    expect(probes.listings == prior + 1,
+                           "activation does not overlap a pending assistant lookup in \(language) (\(probes.listings - prior))")
+                }
+                try await wait { probes.listings >= prior + 2 }
+                try await Task.sleep(for: .milliseconds(100))
+                let stillClosed = try await showsOthers(false)
+                expect(probes.listings == prior + 2 && stillClosed,
+                       "only the latest pending lookup runs in \(language) (\(probes.listings - prior))")
+
                 // Pause the readback of an edit. Its controls must stay locked,
                 // but reading the names of other assistants is independent.
                 // One edit succeeds, the other hits the unwritable test directory.
