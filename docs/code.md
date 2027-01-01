@@ -4,23 +4,26 @@
 
 ## 数据流
 
-数据沿一个方向流动：
+采集先落到本机。读者各自选择需要的时段，窗口和查询工具共用同一套读取规则。
 
-```
-采集 → 存储 → 摘要
-          ↘ 查询
-```
+```text
+系统通知与输入 → 采集 → 脱敏和分段保存 → 原始记录
+                                      ├─→ 统计 → 统计文件
+                                      └─→ 按选择生成摘要 → 摘要文件 → 工作建议
 
-应用负责让这条链一直运行，并提供控制界面。
+原始记录、统计文件、摘要文件 → 查询 → 窗口、命令行、MCP
+
+窗口与 MCP 管理请求 → Live → 暂停、范围、删除、助手接入等
+```
 
 | 部分 | 负责 | 代码位置 |
 |---|---|---|
 | 采集 | 观察界面、鼠标、键盘、剪贴板，产生事件 | `Sources/RecorderCapture/`，剪贴板在 `App/Sources/Clipboard.swift` |
 | 存储 | 写分段文件、打码、校验、读回 | `Sources/RecorderStore/` |
-| 摘要 | 打开以后定时让选定的 AI 写摘要 | `App/Sources/Summaries.swift`（什么时候写、写成什么）、`SummaryRecords.swift`（时段怎么切、一段有哪些原始记录、哪些时间没记全）、`SummaryText.swift`（给不能自己翻记录的 AI，把一段记录转成文字）、`Writing.swift`（由谁写、怎么交给它、出错怎么说；Claude Code 在这里）、`Codex.swift`、`AssistantCLI.swift`（GitHub Copilot、Antigravity、Cursor、Grok Build）、`ModelService.swift`（自己的密钥：地址、请求、钥匙串）。提示词在 `App/Agent/Summarizer.md` |
+| 摘要 | 打开以后定时让选定的 AI 写摘要 | `App/Sources/Summaries.swift`（安排任务、处理结果）、`SummarySchedule.swift`（哪些时段待写）、`SummaryInput.swift`（交给 AI 的资料）、`SummaryFile.swift`（文件名、版本和解析）、`SummaryRecords.swift`（时段怎么切、一段有哪些原始记录、哪些时间没记全）、`SummaryText.swift`（给不能自己翻记录的 AI，把一段记录转成文字）、`Writing.swift`（由谁写、怎么交给它、出错怎么说；Claude Code 在这里）、`Codex.swift`、`AssistantCLI.swift`（GitHub Copilot、Antigravity、Cursor、Grok Build）、`ModelService.swift`（自己的密钥：地址、请求、钥匙串）。提示词在 `App/Agent/Summarizer.md` |
 | 技能和自动化建议 | 从长摘要对应的短摘要中发现重复的工作 | `App/Sources/Workflows/` 负责组装输入、挑选以往的任务、验证引用、合并和展示。两步说明分别为 `App/Agent/WorkItems.md` 和 `App/Agent/SuggestionDecision.md` |
 | 统计 | 从原始记录算在不在电脑前、时长和次数 | `App/Sources/Statistics.swift`（怎么算，离开规则也在这里）、`Figures.swift`（合成一段时间的数、怎么给出去）、`StatisticsStore.swift`（存下、删、重算）、`Desktop/Stats.swift`、`Desktop/StatsData.swift`（窗口中的统计）、`Coverage.swift`（什么时候在记录、缺什么，摘要也用） |
-| 查询 | 只读查询、技能、MCP 服务 | `App/Sources/Records.swift`（怎么读文件和时间）、`Record.swift`（一行记录是什么、有哪些文字）、`Query.swift`（查询）、`QueryCommand.swift`（`--query` 命令）、`App/Agent/Everywhere.md`（技能）、`App/Sources/Assistant.swift`（MCP）、`App/Sources/Agents.swift`（按助手分别放技能、登记 MCP 或添加全局提示，各家的位置和依据见 [agents.md](agents.md)）、`OthersFiles.swift`（改别人的文件时只动自己那一处） |
+| 查询 | 只读查询、技能、MCP 服务 | `App/Sources/Records.swift`（怎么读文件和时间）、`Record.swift`（一行记录是什么、有哪些文字）、`Query.swift`（查询）、`QueryCommand.swift`（`--query` 命令）、`App/Agent/Everywhere.md`（技能）、`App/Sources/Assistant.swift`（MCP）、`App/Sources/Agents.swift`（按助手分别放技能、登记 MCP 或添加全局提示，各家的位置和依据见 [agents.md](agents.md)）、`AgentTable.swift`（识别可管理的 TOML 配置段）、`OthersFiles.swift`（仅改自己写入的内容） |
 | 桌面窗口 | 首次设置、页面、详情、搜索和界面偏好 | `App/Sources/Desktop/` 中的 `DesktopWindow.swift` 管窗口，`Welcome.swift` 管首次设置，`Model.swift`、`Navigation.swift` 管页面和返回。偏好设置在 `Preferences.swift`、`RecordingPreferences.swift`、`AssistantAccess.swift` 和 `WriterSettings.swift` |
 | 应用 | 菜单栏、常驻、权限、设置、删除、更新交接 | `App/Sources/` 其余文件。AI 来的管理请求在 `Management.swift`；暂停什么时候结束在 `PauseEnd.swift`；应用不回答时从外面能看出什么，在 `Presence.swift`；只开一份、认不认识启动参数、每分钟看一次的后台程序，在 `Resident.swift` |
 | 安装 | 本机签名、构建、原地更新 | `install.sh`（检查环境、编译）、`App/build.sh`、`App/release.sh`（打发布包）、`App/assemble.sh`（两者共用，把程序装进应用包）、`App/Sources/Signing.swift`（签名身份）、`App/Sources/Install.swift`（换上新版、交接、失败退回）、`App/Sources/Download.swift`（双击下载的应用时的安装窗口）。首次装好后要 AI 转告用户的话取自 `docs/installed-zh.md` 和 `installed-en.md`，打包时放进应用，不另写一份。交接里应用自己那一半在 `App/Sources/DailyUpdate.swift`。卸载在 `App/Sources/Uninstall.swift` |
@@ -32,10 +35,19 @@
 - 新装或重装时，`Install.swift` 在打开窗口前写入首次设置标记并处理已确认的查询助手。更新保留标记原状。是否已选助手看 `Agents.kept.chosen`，是否已选或跳过写摘要看 `Summaries`。完成后才清除标记。
 - 两项权限不能同时请求：系统一次只显示一个询问，后来的那个会被丢掉，应用也就不进那份列表。`Live.requestAccess` 先问辅助功能，看到它开启以后再问输入监控。`CGRequestListenEventAccess` 在一个进程里只问系统一次，所以用 `IOHIDRequestAccess`，点按钮时能再问。
 - 界面上只写用户要做决定或动手时用得着的话。「详情」列出没设好的项目。接入会改哪些文件，见 [agents.md](agents.md) 和 `--agents connect` 的输出。首次设置的每一步都要在窗口里放得下，由 `DesktopSetupCheck.swift` 检查。
-- `Desktop/SummarySource.swift` 先读摘要文件头，正文按需读取。`Topics.swift` 在本机从标题和小标题提取重复词组，保留原摘要和段落入口。不会生成额外的摘要。
-- `Desktop/DesktopQuery.swift` 接入 `Query`。`RecordsIndex.swift` 在筛选应用和操作后分页，`RecordsSearch.swift` 负责跨来源搜索。长时间范围的首次全文搜索仍需读取相关文件。
-- 窗口开着时数据会变，只重读变了的部分。`Model.swift` 的 `versions` 分别记摘要、记录和统计读到第几版。版本变了，旧内容先留着，新的全部读好再一次换上，视图的标识不带版本，所以展开的条目和读到第几页都在。换列表前后调用 `keepPlace` 和 `settle`，按视野里的那一行对齐，上面多出新记录也不会把它推走。行在哪里直接问它背后的视图（`rowFrames`），不靠 SwiftUI 报告：换列表时行会短暂消失再回到同一处，这时它不再报告，行就找不到了。
-- 删掉记录是例外：`Live.erase` 真的删了才通知窗口，`forget` 当场清掉可能含有那段时间的列表、搜索结果、统计和找到的那一条，再重读。摘要全文、返回记录和建议草稿不依赖原始记录，不清。改离开阈值、删除或重算统计也从 `Live` 通知，在窗口里改和让 AI 改走同一条路。
+### 一次界面操作会更新什么
+
+- `Model.swift` 中的 `DesktopStore` 由窗口持有。SwiftUI 按视图读到的属性刷新。悬停由当前行和时间条处理，录制计数由状态详情观察。工具栏只订阅它需要的字段。
+- `DesktopQuery.swift` 把查询交给后台任务，页面切换时取消过期读取。`RecordsIndex.swift` 负责应用与动作筛选、剪贴板和原始记录的分组。`RecordsSearch.swift` 在编辑关键词时短暂等待，主动翻页直接取下一批。首次全文搜索仍需读取范围内的文件。
+- `SummarySource.swift` 在刷新时核对各文件的身份和修改情况，只重新解析需要更新的文件头。`NoteIndex.swift` 按标识和时间查找，`SummaryReader.swift` 让正文和目录共用同一次解析。搜索命中和建议只沿用仍有效的来源。`Topics.swift` 从标题和小标题提取重复词组，保留原摘要和段落入口。
+- `HistoryDay.swift` 给时间条、列表和跳转提供共同的日期基准。`PageScroll.swift` 在内容更新时按可见行和行内偏移对齐。多日列表按需排版，跳转后要核对实际位置，手动滚动或后来的跳转优先。
+- `StatsData.swift` 从同一份时段结果计算各列和应用高亮，先用微秒合计，最后再取整。`Figures.swift` 每次查询只列一次统计目录，分别处理主动删除、文件损坏和未记录。目录不可读时不能假定从未保存过统计。
+
+### 后台变动怎样到达窗口
+
+- `Model.swift` 的 `versions` 分别跟踪摘要、记录和统计。正常刷新保留原列表直至替换，视图标识不带版本，尽量保留展开项和阅读位置。
+- 删除记录时 `Live.erase` 通知窗口，`forget` 当场清掉可能含有那段时间的列表、搜索结果、统计和选中项，再重新读取。摘要全文和建议草稿保留。删除统计只让受影响的统计失效。离开规则、删除和重算在窗口和 AI 工具里走同一条更新路径。
+- 窗口重新激活时，开着的设置项检查应用外的变化。`AssistantAccess.swift` 在后台读取助手配置。写入与回读的状态由 `Live` 持有，切换标签页不会发起第二次写入。保存时仍能展开其他助手的名单。
 - `Live.updateMessage` 既说做成了什么，也说没做成什么，只有 `updateFailed` 时才算警告。
 - `Desktop/Ideas.swift` 和 `PromptGroup.swift` 负责灵感页的常用提示词与编辑。`SuggestionFeed.swift` 按来源读取既有建议。复制建议附上摘要的本机路径，不启动外部助手。
 - `DesktopOptions.swift` 负责界面偏好和个人提示词。设置工具和窗口共用页面顺序、界面语言、菜单栏图标和剪贴板显示偏好。个人提示词单独写入私有文件，更新和保留记录的卸载都会保留它。
@@ -88,9 +100,11 @@
 - **不能让别的应用变卡。** 读界面就是去问那个应用，它要在处理按键和画面的同一个线程上回答，问一句它就停一下。日常记录用 `CaptureConfiguration.readsLightly`：
   - 键入、选中和快捷键只读有焦点的控件和它的上级（`Snapshot.swift` 的 `walkUp`），窗口里有哪些网页用上次整窗读取的结果，地址当场再问。对不上就退回整窗读取。
   - 整个窗口在后台线程读（`SlowWindows.swift` 的 `gently`），问几毫秒歇五倍的时间，有人在打字就先停。
-  - 正在运行的应用只在有变化时重新枚举。
+  - `CaptureSession.swift` 的 `syncPins` 观察应用清单的变化。`refreshInactiveMice` 仍要核对非前台接收者。`ActivationWatch.swift` 在后台注册通知，主线程接收结果时核对进程、会话和监听者是否仍然匹配。
+  - 明确发往自身等范围外进程的滚动，在检查窗口和控件前就能排除。系统没有给出目标时仍要核对指针下的窗口。
   - 改这里要量被问的应用，不能只看自己占多少 CPU。`LightChecks.swift` 守着打字时不去问窗口的其他部分。
 - 要先确认的操作，应用在 `App/Sources/Management.swift` 里记着告知过什么。**告知以后，请求涉及的状态有任何变化，确认就作废，重新告知。** 不去判断变化要不要紧：按情况放行的写法，每加一条就冒出一个新反例。变化包括暂停、设置、记录，以及 AI 的设置文件这些应用外面的东西；参数照 `Assistant.swift` 里工具声明的格式核对，两边只写一份。
+- `Control.swift` 把应用状态与需要查看助手文件的工作分开。`Management.swift` 的助手配置写入和设置页共用串行队列，排队后再次核对调用方及要写入的配置。读取状态无需等待这条写队列。
 - MCP 服务和应用通过只有本人能访问的 `control.sock` 交换状态和控制指令。普通记录查询不走这里。个人提示词由 `Management.swift` 单独处理，确认请求与文件版本后才经这个连接返回。每次确认只用一次，`Control.swift` 不把选择条件、确认编号或回答写入状态记录。
 - 给 AI 的说明只有一份全文，在 `App/Agent/Everywhere.md`：装成技能，也由 `mac_history_guide` 给出。MCP 开头那段短说明在 `Assistant.swift`，要在 2000 字节以内，有的客户端会截断。
 - 给 AI 看的文字用英文：技能、MCP 的说明和返回、`--query` 和 `--agents` 的输出、全局说明里的那一句。同一件事窗口里也要说时，各有一份，不共用：写摘要的 AI 出了什么问题，窗口用 `Summaries.trouble`，AI 用 `troubleForAgent`；接上和去掉助手的结果，AI 用 `Agents.forAgent`。安装和卸载的输出是给用户看的，用中文。
@@ -132,9 +146,11 @@
 
 `python3 -B Tests/spec_index.py` 检查每项都写了、写的节都存在，`check.sh` 会先跑它；加 `--list` 按节列出有哪些检查，哪一节还没有。
 
+只查隐私边界可运行 `swift run recorder-capture-checks --privacy`，只查凭据脱敏用 `swift run recorder-capture-checks --redaction`。输入了未知的选项会直接报错。
+
 耗时较长的诊断按改动单独运行。`swift run recorder-capture-checks --cut-click` 在点击后前两轮检查的每次回调中分别暂停或停止，另在最后一轮内容读取时检查暂停、停止、恢复和重启。`swift run recorder-capture-checks --ax-limits` 检查大文本、宽控件树和密码框。这两项不计入默认的 `capture` 组。
 
-`Tests/RecorderE2E/` 用隐藏窗口走完采集、写文件、读回。`check.sh` 只跑默认的那组；`swift run recorder-e2e --system-ax` 用系统辅助功能接口读本进程的窗口，`--soak` 和 `--soak-long` 模拟连续 6 小时和 7 天，查占用和漏放。这三个要在没有安全输入时单独运行。
+`Tests/RecorderE2E/` 用隐藏窗口走完采集、写文件、读回。默认还会在测试进程内重复启动、暂停、恢复和停止 12 次，检查每次的录制对象和存储都能释放，文件描述符没有持续增加。`check.sh` 只跑默认的那组；`swift run recorder-e2e --system-ax` 用系统辅助功能接口读本进程的窗口，`--soak` 和 `--soak-long` 模拟连续 6 小时和 7 天，查占用和漏放。这三个要在没有安全输入时单独运行。
 
 ## 其他
 
