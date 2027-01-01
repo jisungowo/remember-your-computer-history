@@ -57,7 +57,9 @@ struct Signing {
     }
 
     private func make() throws {
-        FileHandle.standardError.write(Data("将在你的登录钥匙串里建立一份只用于本机签名的证书。\n".utf8))
+        if !place.synthetic {
+            FileHandle.standardError.write(Data("将在你的登录钥匙串里建立一份只用于本机签名的证书。\n".utf8))
+        }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ch-sign-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -62,7 +62,12 @@ enum StandIn {
             if behaviour == "sees it stay" { answer(step, "error", previous, stayed: true); exit(0) }
             kill(old, SIGTERM)
             while kill(old, 0) == 0 { usleep(20_000) }
+            let before = place.records
             DataFolder.move(in: place.base)
+            if before.path != place.records.path {
+                // The fixture must exercise the move before a simulated crash.
+                try? Data(String(build).utf8).write(to: place.home.appendingPathComponent("moved"))
+            }
             if behaviour == "dies" { exit(1) }
             if behaviour == "hangs" {
                 // It got as far as taking the records.

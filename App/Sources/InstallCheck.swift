@@ -197,7 +197,8 @@ private func updates(_ folder: URL) throws -> [String] {
     let old = try home.app(1), new = try home.app(2), place = home.place
     defer { home.end() }
     /// Which version is there afterwards, which one is open, and what it does.
-    let cases: [(name: String, state: String?, behaviour: String, done: Bool, build: Int, open: Bool, same: Bool)] = [
+    typealias Scenario = (name: String, state: String?, behaviour: String, done: Bool, build: Int, open: Bool, same: Bool)
+    let cases: [Scenario] = [
         ("recording", "running", "", true, 2, true, false), ("paused", "paused", "", true, 2, true, false), ("open without recording", "idle", "", true, 2, true, false),
         ("closed", nil, "", true, 2, false, false),
         ("the new one refuses", "running", "refuses", false, 1, true, true), ("the one before does not quit", "running", "sees it stay", false, 1, true, true), ("nor without a recording", "idle", "sees it stay", false, 1, true, true), ("the new one dies", "running", "dies", false, 1, true, false),
@@ -206,18 +207,25 @@ private func updates(_ folder: URL) throws -> [String] {
         ("the new one hangs, from a pause", "paused", "hangs", false, 1, true, false), ("the new one answers oddly", "running", "says something else", false, 1, true, false),
         ("the new one answers oddly, from a pause", "paused", "says something else", false, 1, true, false), ("it forgets the pause", "paused", "forgets the pause", false, 1, true, false)
     ]
-    for test in cases {
+    // A move may still be pending if a writer held the folder. The two
+    // versions must agree where records are, even if the new one dies.
+    let pending: [Scenario] = [
+        ("take over existing records", "running", "", true, 2, true, false),
+        ("restore paused records after a failed handover", "paused", "dies", false, 1, true, false)
+    ]
+    let current = place.base.appendingPathComponent(DataFolder.name + "/Records")
+    let previous = place.base.appendingPathComponent("Records")
+    for (test, moving) in cases.map({ ($0, false) }) + pending.map({ ($0, true) }) {
         home.end()
-        // Both builds use the current data layout. A successful update and
-        // every rollback must leave a previously closed segment byte-for-byte intact.
-        let records = place.base.appendingPathComponent(DataFolder.name + "/Records")
-        for url in [place.app, records, place.updates] { try? FileManager.default.removeItem(at: url) }
+        let records = moving ? previous : current
+        for url in [place.app, current, previous, place.updates] { try? FileManager.default.removeItem(at: url) }
         for url in [records, place.updates] { try place.folder(url) }
         let sessionFolder = records.appendingPathComponent(UUID().uuidString)
         let events = try segment(sessionFolder, "2026-01-01T00-00-00Z").appendingPathComponent("events.jsonl")
         let saved = try Data(contentsOf: events)
         try home.tell("state", test.state ?? "running")
         try home.tell("ended", "")
+        try home.tell("moved", "")
         try home.tell("behaviour", test.behaviour == "interrupted" ? "hangs" : test.behaviour)
         var installer = home.installer()
         guard let first = try? installer.publish(old, only: test.state == nil), first, test.state == nil || home.open().count == 1 else { problems.append("\(test.name): the first installation does not open it"); continue }
@@ -235,7 +243,7 @@ private func updates(_ folder: URL) throws -> [String] {
             }
         }
         // Somebody else's, which only mention the program, or run it for another purpose.
-        let program = InstallPlace.program(place.app).path, others = try [("/bin/sh", ["-c", "sleep 60; :", "x", program, "--background"]), (program, ["--query", "find"])].map { path, arguments in
+        let program = InstallPlace.program(place.app).path, others = [("/bin/sh", ["-c", "sleep 60; :", "x", program, "--background"]), (program, ["--query", "find"])].map { path, arguments in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
             process.arguments = arguments
@@ -267,8 +275,13 @@ private func updates(_ folder: URL) throws -> [String] {
         if !remains.isEmpty { problems.append("\(test.name): \(remains) is left") }
         for _ in 0..<50 where test.state != nil && test.state != "idle" { if try installer.writer() != nil { break }; usleep(50_000) }
         let after = home.open(), writer = try installer.writer()
-        if place.records.path != records.path || (try? Data(contentsOf: events)) != saved {
-            problems.append("\(test.name): an existing segment was moved, lost or changed")
+        let expected = moving && !test.done ? previous : current
+        let other = expected == previous ? current : previous
+        let file = expected.appendingPathComponent(sessionFolder.lastPathComponent + "/segments/2026-01-01T00-00-00Z/events.jsonl")
+        let moved = try String(contentsOf: place.home.appendingPathComponent("moved"), encoding: .utf8)
+        if moved != (moving ? "2" : "") || place.records.path != expected.path ||
+            FileManager.default.fileExists(atPath: other.path) || (try? Data(contentsOf: file)) != saved {
+            problems.append("\(test.name): an existing segment changed, went missing or ended up in the wrong folder")
         }
         if done != test.done || home.build != test.build || (try? home.signing.verify(place.app)) == nil { problems.append("\(test.name): done \(done), build \(home.build ?? 0)") }
         if after.count != (test.open ? 1 : 0) || test.same != (after == before && test.open) { problems.append("\(test.name): open before \(before), after \(after)") }
