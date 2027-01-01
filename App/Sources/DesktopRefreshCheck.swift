@@ -351,7 +351,9 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
         // A search result in another quarter evicts both the activity
         // index and this row's page. Returning cannot rely on either cache.
         let original = scope
-        store.records.landingGroup = nil
+        let last = list.first(where: { $0.interval.contains(Day.at("10:50")) && $0.app == open.hit.app })
+            .flatMap { store.source.children($0, original, store.records).groups.last?.id }
+        store.records.landing = nil
         store.query = "later"
         try await at.until { store.results.groups.first != nil }
         if let other = store.results.groups.first?.hit {
@@ -373,7 +375,10 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
             try await at.until(visible)
             try await at.pass(0.32)
             let count = store.records.landingGroup.flatMap { store.records.counts[$0] } ?? 0
-            at.expect(count > RecordsState.rawStep, "records: newer entries pushed the destination past the old page boundary")
+            let lastAfter = list.first(where: { $0.id == store.records.landingGroup })
+                .flatMap { store.source.children($0, original, store.records).groups.last?.id }
+            at.expect(count > RecordsState.rawStep && last != nil && lastAfter == last,
+                      "records: newer entries pushed the destination and its tail past the old page boundary")
             at.expect(visible() && opened(), "records: returning from a cold range reveals the same page (\(at.depth(open.id) ?? -1))")
         } else { at.expect(false, "records: the search in the next hour succeeded") }
         store.closeRecord(open.id)

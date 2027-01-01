@@ -161,8 +161,13 @@ struct RecordsState {
     }
     var combine = true, includeTemporary = false, includeUnavailable = false
     var openGroups = Set<String>()
-    /// The one offscreen group whose child has an explicit destination.
-    var landingGroup: String?
+    /// Save the tail of the displayed page by length. A collapsed run
+    /// needs its following rows too, or it ceases to be a run on return.
+    struct Landing {
+        let group: String, ref: String, length: Int
+    }
+    var landing: Landing?
+    var landingGroup: String? { landing?.group }
     var counts = [String:Int]()
     static let clipPage = 40
     static let rawStep = 16
@@ -174,7 +179,7 @@ struct RecordsState {
         includeUnavailable = pref.bool(forKey:"clips.unavailable")
         combine = !pref.bool(forKey:"clips.separate")
     }
-    mutating func deselect() { landingGroup = nil; pendingQuarter = nil; selection = nil; opened.removeAll() }
+    mutating func deselect() { landing = nil; pendingQuarter = nil; selection = nil; opened.removeAll() }
     mutating func resetRaw() { deselect(); match = nil; pageIndex = 0; unfolded.removeAll(); openGroups.removeAll(); counts.removeAll() }
 }
 
@@ -522,14 +527,14 @@ struct RecordDetail {
             }
             // With an evicted index there is no earlier count. Find the
             // saved row itself if newer records can push it onto another page.
-            let landing = store.records.landingGroup
-            let target = store.records.selection.map { $0.hasPrefix("run-") ? String($0.dropFirst(4)) : $0 }
+            let landing = store.records.landing
             let children: [RecordBatch] = try await opened.isEmpty ? [] : DesktopQuery.read { _ in
                 try opened.map { group, _, count in
                     try Task.checkCancellation()
                     var limit = count
-                    if group.id == landing, group.count > count, let target, let index = group.rows.index(of: target) {
-                        limit = max(limit, index + 1)
+                    if let landing, group.id == landing.group, group.count > count,
+                       let index = group.rows.index(of: landing.ref) {
+                        limit = max(limit, min(group.count, index + landing.length))
                     }
                     return try group.rows.page(limit: limit)
                 }
@@ -614,14 +619,18 @@ extension DesktopStore {
     }
     /// An offscreen child has no scroll destination until its lazy group
     /// is on screen. Only look through already loaded, expanded groups.
-    func recordParent(of id: String) -> String? {
+    func recordParent(of id: String) -> RecordsState.Landing? {
         guard page == .raw, target == nil, id != "top", !id.hasPrefix("activity-"),
               !records.openGroups.isEmpty else { return nil }
         let scope = RecordScope(self, false)
         let ref = id.hasPrefix("run-") ? String(id.dropFirst(4)) : id
         for group in source.activity[scope]?.activities ?? [] where records.openGroups.contains(group.id) {
-            if source.pages[group.scope(scope)]?.contains(where: { $0.hits.contains(where: { $0.id == ref }) }) == true {
-                return group.id
+            guard let pages = source.pages[group.scope(scope)] else { continue }
+            let limit = records.counts[group.id] ?? RecordsState.rawStep
+            let count = min(limit, pages.reduce(0) { $0 + $1.hits.count })
+            let shown = pages.lazy.flatMap(\.hits).prefix(count)
+            if let row = shown.enumerated().first(where: { $0.element.id == ref }) {
+                return .init(group: group.id, ref: ref, length: count - row.offset)
             }
         }
         return nil

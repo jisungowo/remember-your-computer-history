@@ -55,7 +55,7 @@ extension DesktopStore {
         // to a different range can evict both the index and its child pages.
         var saved = records
         if (query ?? self.query).isEmpty, let landing, let parent = recordParent(of: landing) {
-            saved.landingGroup = parent
+            saved.landing = parent
         }
         return Location(page: page, scale: scale, custom: custom, day: day, range: range, exact: exact, focus: focus,
                  query: query ?? self.query, target: page == .summary && reader == nil ? nil : target, term: term, records: saved, toggles: readerToggles,
@@ -137,7 +137,7 @@ extension DesktopStore {
     }
     func scrollTo(_ id: String) {
         if page == .raw, query.isEmpty, !records.openGroups.isEmpty, rowFrames[id] == nil,
-           let parent = recordParent(of: id) { records.landingGroup = parent }
+           let parent = recordParent(of: id) { records.landing = parent }
         scrollID = id
         scrollTick += 1
     }
