@@ -152,7 +152,8 @@ func mode(_ file: URL, _ expected: mode_t) throws {
     try expect(st.st_uid == getuid() && st.st_mode & 0o7777 == expected)
 }
 
-if CommandLine.arguments.dropFirst().first == "--live-writer" {
+let options = Array(CommandLine.arguments.dropFirst())
+if options.first == "--live-writer" {
     let args = CommandLine.arguments
     guard args.count == 4, let count = Int(args[2]), let fixture = LiveFixture(rawValue: args[3]) else { exit(1) }
     do { try liveWriter(count, fixture: fixture) }
@@ -160,26 +161,31 @@ if CommandLine.arguments.dropFirst().first == "--live-writer" {
     exit(0)
 }
 
-if CommandLine.arguments.dropFirst().first == "--live-race" {
+if options == ["--live-race"] {
     check("two-process live read control") { try liveRace($0, count: 1000) }
     exit(failed == 0 ? 0 : 1)
 }
 
-if CommandLine.arguments.dropFirst().first == "--live-snapshots" {
+if options == ["--live-snapshots"] || options == ["--live-snapshots", "--large"] {
     check("two-process live snapshots") {
         try liveSnapshots($0, count: 1000, report: true, large: CommandLine.arguments.contains("--large"))
     }
     exit(failed == 0 ? 0 : 1)
 }
 
-if CommandLine.arguments.dropFirst().first == "--live-buckets" {
+if options == ["--live-buckets"] {
     check("two-process interleaved late arrivals") { try liveBuckets($0, count: 1000, report: true) }
     exit(failed == 0 ? 0 : 1)
 }
 
-if CommandLine.arguments.dropFirst().first == "--benchmark" {
+if options.first == "--benchmark" {
     check("synthetic storage benchmark") { try benchmark(root: $0, arguments: Array(CommandLine.arguments.dropFirst(2))) }
     exit(failed == 0 ? 0 : 1)
+}
+
+guard options.isEmpty else {
+    print("Unknown storage check or extra arguments. Omit the arguments to run the full suite.")
+    exit(2)
 }
 
 // Mechanism: files of ten minutes and the seconds at their edges.

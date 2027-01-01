@@ -171,6 +171,107 @@ func actionChecks() throws -> [Event] {
     return sink.events
 }
 
+/// A named diagnostic is opt-in. A typo must never start the entire suite.
+/// Helper
+@MainActor
+private func selectedChecks(_ app: FixtureApplication, _ flag: String, extra: ArraySlice<String>) throws {
+    if flag == "--capture-spec", extra.count <= 1 {
+        return try captureSpecChecks(app, only: extra.first)
+    }
+    if flag == "--contract-writer", extra.count == 1, let value = extra.first, let token = UUID(uuidString: value) {
+        return try integrationWriter(token)
+    }
+    guard extra.isEmpty else { throw Failed(label: "unexpected arguments for capture check") }
+    switch flag {
+    case "--tap-lifecycle": try tapLifecycleChecks()
+    case "--ax-resilience": try axResilienceChecks(app)
+    case "--early-click":
+        try earlyClickChecks(app)
+        try pressChecks(app)
+    case "--list-selection": try listSelectionChecks(app)
+    case "--announced": try announcedChecks(app)
+    case "--privacy": _ = try privacyChecks()
+    case "--redaction": try redactionChecks()
+    case "--attached": try attachedChecks(app)
+    case "--compact": try compactChecks(app)
+    case "--typed-runs": try typedRunChecks(app)
+    case "--recovery-panel", "--recovery-path", "--recovery-scope", "--recovery-return", "--recovery-twins":
+        try recoveryChecks(app, group: flag)
+    case "--resume-screen", "--address-screen", "--resume-scope":
+        try screenChecks(app, group: flag)
+    case let name where name.hasPrefix("--cut-"):
+        try lifecycleCuts(app, path: String(name.dropFirst("--cut-".count)))
+    case "--passive-actions": try passiveActionsChecks(app)
+    case "--passive-content": try passiveContentChecks(app)
+    case "--command-supplement": try commandSupplementChecks(app)
+    case "--app-contract": try integrationChecks(app)
+    case "--self-supplement-rotation": try supplementRotationChecks(app)
+    case "--self-supplement-scope": try supplementScopeChecks(app)
+    case "--self-equal-help": try equalHelpChecks(app)
+    case "--excluded-selection": try excludedSelectionChecks(app)
+    case "--startup": try startupChecks(app)
+    case "--handoff-peer": try serveHandoffPeer(app)
+    case "--self-remote-handoff": try remoteHandoffChecks(app)
+    case "--self-window-alias": try windowAliasChecks(app)
+    case "--self-heading": try headingChecks(app)
+    case "--self-control-click": try controlClickChecks(app)
+    case "--self-drop": try overlayChecks(app)
+    case "--drop-peer": try serveDragPeer(app)
+    case "--self-activation": try activationChecks(app)
+    case "--handoff-pair": try handoffPairChecks(app)
+    case "--command-order": try commandOrderChecks(app)
+    case "--handoff-commands": try handoffCommandChecks(app)
+    case "--self-handoff": try handoffChecks(app)
+    case "--click-range": try clickRangeChecks(app)
+    case "--self-list": try listUpdateChecks(app)
+    case "--self-replacement": try replacementChecks(app)
+    case "--self-web-text": try webTextChecks(app)
+    case "--self-web-boundaries": try webBoundaryChecks(app)
+    case "--self-page": try pageChecks(app)
+    case "--self-sites": try siteChecks(app)
+    case "--self-navigation": try navigationChecks(app)
+    case "--self-renderer": try rendererChecks(app)
+    case "--self-help": try helpChecks(app)
+    case "--self-load": try delayedInterfaceChecks(app)
+    case "--self-fields": try adjacentFieldChecks(app)
+    case "--self-titles": try titleClickChecks(app)
+    case "--self-inactive", "--self-inactive-window": try inactiveClickChecks(app, realWindow: flag == "--self-inactive-window")
+    case "--ax-syntax", "--ax-words", "--ax-literal", "--ax-search", "--ax-deep", "--ax-small", "--ax-wide",
+         "--ax-value", "--ax-help", "--ax-boundaries", "--ax-slow", "--ax-overflow", "--ax-guards", "--ax-capacity":
+        try largeInterfaceChecks(app, flag: flag)
+    case "--ax-limits": try axLimitChecks(app)
+    case "--input-fragments": try inputFragmentChecks(app)
+    case "--table-rows": try tableChecks(app)
+    case "--byte-fidelity": try byteChecks(app)
+    case "--segment-edges": try segmentEdgeChecks(app)
+    case "--focus-recovery": try focusRecoveryChecks(app)
+    case "--self-form": try formSequenceChecks(app)
+    case "--self-initial": try initialEditorChecks(app)
+    case "--self-controls": try controlStateChecks(app)
+    case "--self-selection-order": try selectionOrderChecks(app)
+    case "--self-observer": try selfObserverCheck(app)
+    case "--self-window": try selfWindowCheck(app)
+    case "--self-geometry": try selfGeometryCheck(app)
+    case "--window-retry": try windowRetryChecks(app)
+    case "--self-fresh": try freshWindowChecks(app)
+    case "--self-edits": try selfEditChecks(app)
+    case "--self-boundaries": try selfBoundaryChecks(app)
+    case "--self-sentinel": try selfSentinelChecks(app)
+    case "--audit":
+        try checkNoPosting()
+        try checkNothingLeaves()
+    case "--source-checks": try sourceChecks()
+    case "--self-mouse": try selfMouseChecks(app)
+    case "--self-keyboard": try selfKeyboardChecks(app)
+    case "--self-versions", "--self-return": try editorVersionChecks(app, returnOnly: flag == "--self-return")
+    case "--self-popup": try popupChecks(app)
+    case "--self-refocus", "--self-registration": try receiverContinuity(app, recorderFirst: flag == "--self-registration")
+    case "--self-scope": try selfScopeChecks(app)
+    case "--benchmark": try benchmark(app)
+    default: throw Failed(label: "unknown capture check; omit the arguments to run the full suite")
+    }
+}
+
 /// Mechanism: the hidden process stays in the background.
 @MainActor
 func runChecks() throws {
@@ -182,324 +283,9 @@ func runChecks() throws {
         throw Failed(label: "fixture must be inactive before AX initialization")
     }
     app.finishLaunching()
-    if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--capture-spec" {
-        try captureSpecChecks(app, only: CommandLine.arguments.dropFirst(2).first)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--tap-lifecycle"]) {
-        try tapLifecycleChecks()
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--ax-resilience"]) {
-        try axResilienceChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--early-click"]) {
-        try earlyClickChecks(app)
-        try pressChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--list-selection"]) {
-        try listSelectionChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--announced"]) {
-        try announcedChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--redaction"]) {
-        try redactionChecks()
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--attached"]) {
-        try attachedChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--compact"]) {
-        try compactChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--typed-runs"]) {
-        try typedRunChecks(app)
-        return
-    }
-    if CommandLine.arguments.count == 2,
-       ["--recovery-panel", "--recovery-path", "--recovery-scope", "--recovery-return", "--recovery-twins"].contains(CommandLine.arguments[1]) {
-        try recoveryChecks(app, group: CommandLine.arguments[1])
-        return
-    }
-    if CommandLine.arguments.count == 2,
-       ["--resume-screen", "--address-screen", "--resume-scope"].contains(CommandLine.arguments[1]) {
-        try screenChecks(app, group: CommandLine.arguments[1])
-        return
-    }
-    if CommandLine.arguments.count == 2, CommandLine.arguments[1].hasPrefix("--cut-") {
-        try lifecycleCuts(app, path: String(CommandLine.arguments[1].dropFirst(6)))
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--passive-actions"]) {
-        try passiveActionsChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--passive-content"]) {
-        try passiveContentChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--command-supplement"]) {
-        try commandSupplementChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--app-contract"]) {
-        try integrationChecks(app)
-        return
-    }
-    if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--contract-writer",
-       let token = UUID(uuidString: CommandLine.arguments[2]) {
-        try integrationWriter(token)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-supplement-rotation"]) {
-        try supplementRotationChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-supplement-scope"]) {
-        try supplementScopeChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-equal-help"]) {
-        try equalHelpChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--excluded-selection"]) {
-        try excludedSelectionChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--startup"]) {
-        try startupChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--handoff-peer"]) {
-        try serveHandoffPeer(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-remote-handoff"]) {
-        try remoteHandoffChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-window-alias"]) {
-        try windowAliasChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-heading"]) {
-        try headingChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-control-click"]) {
-        try controlClickChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-drop"]) {
-        try overlayChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--drop-peer"]) {
-        try serveDragPeer(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-activation"]) {
-        try activationChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--handoff-pair"]) {
-        try handoffPairChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--command-order"]) {
-        try commandOrderChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--handoff-commands"]) {
-        try handoffCommandChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-handoff"]) {
-        try handoffChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--click-range"]) {
-        try clickRangeChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-list"]) {
-        try listUpdateChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-replacement"]) {
-        try replacementChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-web-text"]) {
-        try webTextChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-web-boundaries"]) {
-        try webBoundaryChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-page"]) {
-        try pageChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-sites"]) {
-        try siteChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-navigation"]) {
-        try navigationChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-renderer"]) {
-        try rendererChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-help"]) {
-        try helpChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-load"]) {
-        try delayedInterfaceChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-fields"]) {
-        try adjacentFieldChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-titles"]) {
-        try titleClickChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-inactive"]) ||
-       CommandLine.arguments.dropFirst().elementsEqual(["--self-inactive-window"]) {
-        try inactiveClickChecks(app, realWindow: CommandLine.arguments.last == "--self-inactive-window")
-        return
-    }
-    if let flag = CommandLine.arguments.dropFirst().first, CommandLine.arguments.count == 2,
-       ["--ax-syntax", "--ax-words", "--ax-literal", "--ax-search", "--ax-deep", "--ax-small", "--ax-wide", "--ax-value", "--ax-help", "--ax-boundaries",
-        "--ax-slow", "--ax-overflow", "--ax-guards", "--ax-capacity"].contains(flag) {
-        try largeInterfaceChecks(app, flag: flag)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--ax-limits"]) {
-        try axLimitChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--input-fragments"]) {
-        try inputFragmentChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--table-rows"]) {
-        try tableChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--byte-fidelity"]) {
-        try byteChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--segment-edges"]) {
-        try segmentEdgeChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--focus-recovery"]) {
-        try focusRecoveryChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-form"]) {
-        try formSequenceChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-initial"]) {
-        try initialEditorChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-controls"]) {
-        try controlStateChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-selection-order"]) {
-        try selectionOrderChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-observer"]) {
-        try selfObserverCheck(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-window"]) {
-        try selfWindowCheck(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-geometry"]) {
-        try selfGeometryCheck(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--window-retry"]) {
-        try windowRetryChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-fresh"]) {
-        try freshWindowChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-edits"]) {
-        try selfEditChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-boundaries"]) {
-        try selfBoundaryChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-sentinel"]) {
-        try selfSentinelChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--audit"]) {
-        try checkNoPosting()
-        try checkNothingLeaves()
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--source-checks"]) {
-        try sourceChecks()
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-mouse"]) {
-        try selfMouseChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-keyboard"]) {
-        try selfKeyboardChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-versions"]) ||
-        CommandLine.arguments.dropFirst().elementsEqual(["--self-return"]) {
-        try editorVersionChecks(app, returnOnly: CommandLine.arguments.last == "--self-return")
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-popup"]) {
-        try popupChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-refocus"]) ||
-       CommandLine.arguments.dropFirst().elementsEqual(["--self-registration"]) {
-        try receiverContinuity(app, recorderFirst: CommandLine.arguments.last == "--self-registration")
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--self-scope"]) {
-        try selfScopeChecks(app)
-        return
-    }
-    if CommandLine.arguments.dropFirst().elementsEqual(["--benchmark"]) {
-        try benchmark(app)
-        return
-    }
+    let arguments = CommandLine.arguments.dropFirst()
+    if let flag = arguments.first { return try selectedChecks(app, flag, extra: arguments.dropFirst()) }
+
     try checkNothingLeaves()
     try typedTextBufferChecks()
     try editorDeltaChecks()
