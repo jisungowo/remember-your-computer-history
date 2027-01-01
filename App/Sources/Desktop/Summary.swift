@@ -23,13 +23,10 @@ private struct AppList: View {
     let apps:[String]
     @State private var open = false
 
-    private func strip(_ width:CGFloat) -> some View {
-        let step = floor((width + 1) / CGFloat(max(apps.count,1)))
-        let size = min(17,max(15,step-1))
-        let gap = min(4,max(1,step-size))
+    private func strip(size: CGFloat = 17, gap: CGFloat = 4) -> some View {
         return Button { open = true } label: {
             HStack(spacing:gap) {
-                ForEach(Array(apps.enumerated()),id:\.offset) { _,app in Icon(app:app,size:size) }
+                ForEach(apps.indices,id:\.self) { index in Icon(app:apps[index],size:size) }
             }.fixedSize().frame(minHeight:20).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -37,13 +34,24 @@ private struct AppList: View {
     var body:some View {
         if !apps.isEmpty {
             let names = apps.map(App.name)
-            GeometryReader { box in
-                if CGFloat(apps.count * 16 - 1) > box.size.width {
-                    ScrollView(.horizontal,showsIndicators:false) { strip(box.size.width) }
+            Group {
+                // Six icons at full size need 122 points. Even the narrowest
+                // nested summary fits them without measuring its container.
+                if apps.count <= 6 {
+                    strip()
                 } else {
-                    strip(box.size.width)
+                    GeometryReader { box in
+                        let step = floor((box.size.width + 1) / CGFloat(apps.count))
+                        let size = min(17, max(15, step - 1))
+                        let gap = min(4, max(1, step - size))
+                        if CGFloat(apps.count * 16 - 1) > box.size.width {
+                            ScrollView(.horizontal, showsIndicators:false) { strip(size:size, gap:gap) }
+                        } else {
+                            strip(size:size, gap:gap)
+                        }
+                    }
                 }
-            }.frame(height:20)
+            }.frame(maxWidth:.infinity, alignment:.leading).frame(height:20)
                 .accessibilityElement(children:.combine)
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { open = true }
@@ -349,13 +357,10 @@ struct SummaryRow:View,Equatable {
                 // 同一行宽下比较实际高度，短简介不增加任何操作或额外行。
                 if !expanded {
                     GeometryReader { clipped in
+                        let limit = clipped.size.height + 0.5
                         text.fixedSize(horizontal:false,vertical:true).hidden()
-                            .background {
-                                GeometryReader { full in
-                                    Color.clear.onChange(of:full.size.height > clipped.size.height + 0.5,initial:true) {
-                                        _, value in truncated = value
-                                    }
-                                }
+                            .onGeometryChange(for:Bool.self) { $0.size.height > limit } action: { value in
+                                if truncated != value { truncated = value }
                             }
                     }.allowsHitTesting(false)
                 }

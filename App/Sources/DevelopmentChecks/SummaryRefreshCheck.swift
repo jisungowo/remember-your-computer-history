@@ -7,13 +7,15 @@ import SwiftUI
 @MainActor
 func denseDay(_ place: URL) async throws -> [String] {
     let folder = place.appendingPathComponent("Mac History/Data.noindex/Memory/resources")
+    let many = (1...28).map { "example.Application\($0)" }
     let at = try Reading(place) { _ in
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         for index in 0..<48 {
             let start = HistoryDay.start(-2, 7 * 3600 + index * 900)
             let summary = String(repeating: "You compared both reports, checked the figures and marked the differences. ", count: index == 46 ? 7 : 1)
             let detail = index == 5 || index == 47 ? String(repeating: "\nCompare the two reports.", count: 72) : ""
-            let text = "---\ntitle: Check \(index)\ndescription: \(summary)\napplications: [com.apple.finder, com.apple.Safari]\n---\nSection \(index)\(detail)"
+            let apps = index == 47 ? many.joined(separator: ", ") : "com.apple.finder, com.apple.Safari"
+            let text = "---\ntitle: Check \(index)\ndescription: \(summary)\napplications: [\(apps)]\n---\nSection \(index)\(detail)"
             try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, start)))
         }
     }
@@ -25,6 +27,11 @@ func denseDay(_ place: URL) async throws -> [String] {
     guard let view = at.window.contentView else { throw PrivateFile.invalid }
     try await at.until { store.shown.count == 48 && words(view).contains(Words.summaries.showMore) }
     guard store.shown.count == 48 else { throw PrivateFile.invalid }
+    let appNames = words(view)
+    at.expect(appNames.contains(Words.summaries.viewCountApps(count: 2)) &&
+              appNames.contains(Words.summaries.viewCountApps(count: many.count)) &&
+              appNames.contains(many.map(App.name).joined(separator: Words.catchup.separator)),
+              "summaries: compact and scrolling icon lists name their apps even beyond the right edge")
     // Simulate a local day boundary with exactly the same files. The
     // heading list and the statistics strip must agree about the new day.
     let midnight = store.today
