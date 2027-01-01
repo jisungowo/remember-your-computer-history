@@ -208,10 +208,14 @@ private func updates(_ folder: URL) throws -> [String] {
     ]
     for test in cases {
         home.end()
-        // The records lie where 0.42.0 left them.
-        let oldPlace = place.base.appendingPathComponent("Records"), newPlace = place.base.appendingPathComponent(DataFolder.name + "/Records")
-        for url in [place.app, oldPlace, newPlace, place.updates] { try? FileManager.default.removeItem(at: url) }
-        for url in [oldPlace, place.updates] { try place.folder(url) }
+        // Both builds use the current data layout. A successful update and
+        // every rollback must leave a previously closed segment byte-for-byte intact.
+        let records = place.base.appendingPathComponent(DataFolder.name + "/Records")
+        for url in [place.app, records, place.updates] { try? FileManager.default.removeItem(at: url) }
+        for url in [records, place.updates] { try place.folder(url) }
+        let sessionFolder = records.appendingPathComponent(UUID().uuidString)
+        let events = try segment(sessionFolder, "2026-01-01T00-00-00Z").appendingPathComponent("events.jsonl")
+        let saved = try Data(contentsOf: events)
         try home.tell("state", test.state ?? "running")
         try home.tell("ended", "")
         try home.tell("behaviour", test.behaviour == "interrupted" ? "hangs" : test.behaviour)
@@ -263,9 +267,9 @@ private func updates(_ folder: URL) throws -> [String] {
         if !remains.isEmpty { problems.append("\(test.name): \(remains) is left") }
         for _ in 0..<50 where test.state != nil && test.state != "idle" { if try installer.writer() != nil { break }; usleep(50_000) }
         let after = home.open(), writer = try installer.writer()
-        // They go along with the version that stays, and are never in two places.
-        let moved = FileManager.default.fileExists(atPath: newPlace.path), stayed = FileManager.default.fileExists(atPath: oldPlace.path)
-        if moved == stayed || moved != (test.done && test.state != nil) { problems.append("\(test.name): the records are at the \(moved ? "new" : "old") place") }
+        if place.records.path != records.path || (try? Data(contentsOf: events)) != saved {
+            problems.append("\(test.name): an existing segment was moved, lost or changed")
+        }
         if done != test.done || home.build != test.build || (try? home.signing.verify(place.app)) == nil { problems.append("\(test.name): done \(done), build \(home.build ?? 0)") }
         if after.count != (test.open ? 1 : 0) || test.same != (after == before && test.open) { problems.append("\(test.name): open before \(before), after \(after)") }
         let state = test.state == "idle" ? nil : test.state
