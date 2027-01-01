@@ -13,6 +13,7 @@ public enum Redaction {
 
     private static let names = ["password", "passwd", "secret", "token", "api_key", "api-key", "api key", "apikey",
                                 "密码", "密碼", "口令", "パスワード", "비밀번호", "密钥", "令牌"].map { Array($0.utf8) }
+    private static let passwords = ["password", "passwd"].map { Array($0.utf8) }
     /// Names whose value can be written in any script.
     private static let spoken: Set<[UInt8]> = Set(["密码", "密碼", "口令", "パスワード", "비밀번호"].map { Array($0.utf8) })
     private static let prefixes = [("sk-", 20), ("ghp_", 20), ("gho_", 20), ("ghu_", 20), ("ghs_", 20),
@@ -181,6 +182,19 @@ public enum Redaction {
         let end = run(b, at) { $0 > 0x20 && $0 < 0x7f && !quote($0) && ![38, 41, 44, 59].contains($0) }
         let value = String(decoding: b[at..<end], as: UTF8.self), digits = value.utf8.filter(digit).count
         if value.hasPrefix("[REDACTED_") || plain.contains(value.lowercased().trimmingCharacters(in: .punctuationCharacters)) { return nil }
+        // A change of script in a password is not a delimiter. Preserve
+        // text after punctuation or whitespace and the existing prose rules.
+        if end < b.count, b[end] >= 0x80, passwords.contains(name) {
+            let limit = token(b, at)
+            if limit > end {
+                let text = String(decoding: b[at..<limit], as: UTF8.self).prefix { !$0.isWhitespace }
+                let stop = at + text.utf8.count
+                if stop > end, text.utf8.contains(where: word), text.count >= 4,
+                   !sentence.contains(where: text.hasPrefix), !about.contains(where: text.contains) {
+                    return at..<stop
+                }
+            }
+        }
         if spoken.contains(name) {
             let whole = token(b, at)
             // A length such as 8-16位 is no value.
