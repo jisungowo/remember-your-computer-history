@@ -612,6 +612,21 @@ private func denseDay(_ place: URL) async throws -> [String] {
     guard let view = at.window.contentView else { throw PrivateFile.invalid }
     try await at.until { store.shown.count == 48 && words(view).contains(Words.summaries.showMore) }
     guard store.shown.count == 48 else { throw PrivateFile.invalid }
+    // Simulate a local day boundary with exactly the same files. The
+    // heading list and the statistics strip must agree about the new day.
+    let midnight = store.today
+    let first = store.shown[0].id
+    let before = store.versions.notes
+    store.updateTime(HistoryDay.date(1, relativeTo:midnight))
+    try await at.until { store.shown.isEmpty && at.depth(first) == nil }
+    at.expect(store.shown.isEmpty && at.depth(first) == nil && StatsRequest(store).span == store.interval,
+              "summaries: at midnight an unchanged index follows the day shown on the strip")
+    store.updateTime(midnight)
+    try await at.until { store.shown.count == 48 && words(view).contains(Words.summaries.showMore) }
+    guard store.shown.count == 48 else { throw PrivateFile.invalid }
+    at.expect(store.versions.notes == before && store.shown.first?.id == first && at.depth(first) != nil,
+              "summaries: moving across midnight requires no new files")
+    store.updateTime()
     let intro = "intro/" + store.shown[1].id
     let small = at.height
     let controls = words(view).components(separatedBy: "\n").filter { $0 == Words.summaries.showMore }
@@ -758,27 +773,30 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     try await at.pass(0.4)
     // A failed enumeration must hide the old text. Restoring the very same
     // directory and marks must still allow it to be opened on the next read.
-    let matches = Matches()
+    let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    NSApp.accessibilitySetValue(true, forAttribute: spoken)
+    defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
+    guard let view = at.window.contentView else { throw PrivateFile.invalid }
+    let matches = store.results
     store.query = "核对周报"
-    let key = SearchKey(store)
-    await matches.load(key, key.version(in: store), 0, store: store)
+    try await at.until { !matches.busy && !matches.notes.isEmpty }
     at.expect(!matches.notes.isEmpty, "summaries: a search before the failure has results")
-    store.closeSearch()
     let aside = place.appendingPathComponent("Aside")
     try FileManager.default.moveItem(at: folder, to: aside)
     try PrivateFile.create(Data("unavailable".utf8), at: folder)
     store.reload(.notes)
-    for _ in 0..<100 where store.loading { try await at.pass(0.025) }
+    try await at.until { !store.loading && !matches.issue.isEmpty && !matches.busy }
     at.expect(!store.failure.isEmpty && store.reading.unavailable && store.reading.document == nil,
               "summaries: an unreadable folder invalidates the text and outline")
-    store.query = "核对周报"
-    await matches.load(key, key.version(in: store), 0, store: store)
     at.expect(matches.notes.isEmpty && matches.issue == store.failure, "summaries: unavailable previews cannot return via a search")
-    store.closeSearch()
     try FileManager.default.removeItem(at: folder)
     try FileManager.default.moveItem(at: aside, to: folder)
-    store.reload(.notes)
-    for _ in 0..<100 where store.loading { try await at.pass(0.025) }
+    try await at.until { words(view).contains(Words.provider.retry) }
+    let pressed = press(view, Words.provider.retry)
+    try await at.until { !store.loading && !matches.busy && matches.issue.isEmpty && !matches.notes.isEmpty }
+    at.expect(pressed && !matches.notes.isEmpty && matches.issue.isEmpty && store.query == "核对周报",
+              "summaries: retry in the search results reopens the restored folder without changing the query")
+    store.closeSearch()
     await store.reading.task?.value
     at.expect(store.reading.document?.sections.first?.title == "08:45" && !store.reading.unavailable,
               "summaries: retry with an unchanged file recovers the reader")

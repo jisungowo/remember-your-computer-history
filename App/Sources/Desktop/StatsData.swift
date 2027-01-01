@@ -159,7 +159,7 @@ struct StatsRequest: Equatable {
     let span: Range<Date>
     @MainActor init(_ store: DesktopStore) {
         if store.page != .stats, store.scale == .day {
-            span = HistoryDay.start(store.day,0)..<HistoryDay.start(store.day,86400)
+            span = HistoryDay.date(store.day, relativeTo:store.today)..<HistoryDay.date(store.day + 1, relativeTo:store.today)
         } else { span = store.interval }
     }
 }

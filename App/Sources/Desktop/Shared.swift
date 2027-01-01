@@ -75,16 +75,16 @@ enum HistoryDay {
         let c = calendar.dateComponents([.hour,.minute,.second], from:date)
         return (c.hour ?? 0) * 3600 + (c.minute ?? 0) * 60 + (c.second ?? 0)
     }
-    static func start(_ d:Int, _ sec:Int) -> Date {
-        if sec >= 86400 { return date(d+1) }
+    static func start(_ d:Int, _ sec:Int, relativeTo today: Date = base) -> Date {
+        if sec >= 86400 { return date(d+1, relativeTo:today) }
         let s = max(0,sec)
-        return calendar.date(bySettingHour:s/3600,minute:s/60%60,second:s%60,of:date(d)) ?? date(d)
+        return calendar.date(bySettingHour:s/3600,minute:s/60%60,second:s%60,of:date(d, relativeTo:today)) ?? date(d, relativeTo:today)
     }
     static func stamp(_ time:Date) -> String { short(offset(time)) + " " + clock(seconds(time)) }
     static func span(_ a:Date,_ b:Date) -> String {
         clock(seconds(a)) + "–" + (seconds(b)==0 && b > a ? "24:00" : clock(seconds(b)))
     }
-    static func date(_ day: Int) -> Date { calendar.date(byAdding: .day, value: day, to: base)! }
+    static func date(_ day: Int, relativeTo today: Date = base) -> Date { calendar.date(byAdding: .day, value: day, to: today)! }
     static func offset(_ date: Date) -> Int { calendar.dateComponents([.day], from: base, to: calendar.startOfDay(for: date)).day ?? 0 }
     static func short(_ day: Int) -> String {
         let c = calendar.dateComponents([.month, .day], from: date(day))

@@ -350,7 +350,16 @@ struct SearchResults:View {
                 else if !result.issue.isEmpty {
                     HStack {
                         Text(result.issue).foregroundStyle(.secondary)
-                        Button(Words.provider.retry) { result.invalidate(keepingQuery: true); store.search.more += 1 }.buttonStyle(.link)
+                        Button(Words.provider.retry) {
+                            if key.includesNotes && !store.failure.isEmpty {
+                                // The same search runs again after the underlying
+                                // directory is read, leaving other hits in place.
+                                store.reload(.notes)
+                            } else {
+                                result.invalidate(keepingQuery: true)
+                                store.search.more += 1
+                            }
+                        }.buttonStyle(.link)
                     }.padding(10)
                 }
                 if result.hasMore && !result.busy {

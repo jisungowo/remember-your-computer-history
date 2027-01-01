@@ -82,7 +82,6 @@ struct Hover<Content: View>: View {
 
 struct MainView: View {
     @Bindable var store: DesktopStore
-    private var key: String { "\(store.page)/\(store.day)/\(store.scale)/\(store.rangeLabel)/\(store.rangeTitle)/\(store.query)/\(store.reader?.id ?? "")" }
     var body: some View {
         VStack(spacing: 0) {
             if store.finding || !store.query.isEmpty { searchHead }
@@ -113,7 +112,7 @@ struct MainView: View {
                     }.padding(.horizontal,Look.edge).padding(.vertical,Look.inset).frame(maxWidth:Look.width).frame(maxWidth: .infinity)
                     }.coordinateSpace(.named("page"))
                 }
-                .modifier(PageNavigation(store:store, scroll:scroll, page:key))
+                .modifier(PageNavigation(store:store, scroll:scroll))
             }.background(Color(nsColor: .textBackgroundColor))
             Divider()
             RecordingBar(store:store)

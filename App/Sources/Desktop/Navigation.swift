@@ -376,14 +376,19 @@ private extension NSScrollView {
 struct PageNavigation: ViewModifier {
     let store: DesktopStore
     let scroll: ScrollViewProxy
-    let page: String
     @State private var previous = 0
     private struct Request: Equatable {
-        let page: String
+        let page: Page
+        let scale: Scale
+        let span: Range<Date>
+        let query: String
+        let reader: String?
         let tick: Int
     }
 
     func body(content: Content) -> some View {
+        let request = Request(page:store.page, scale:store.scale, span:store.interval,
+                              query:store.query, reader:store.reader?.id, tick:store.scrollTick)
         content
             .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { event in
                 guard let view = event.object as? NSScrollView, view === store.scroller else { return }
@@ -391,15 +396,14 @@ struct PageNavigation: ViewModifier {
                 store.reading.pendingY = nil
                 store.place = nil
             }
-            .task(id: Request(page:page, tick:store.scrollTick)) {
-                guard !Task.isCancelled else { return }
+            .task(id: request) {
+                guard !Task.isCancelled, request.tick == store.scrollTick else { return }
                 // A new page without an explicit target starts at the top.
                 // Never ask the proxy to go there as well as restoring a row.
-                let tick = store.scrollTick
-                let explicit = !store.scrollID.isEmpty && previous != tick
-                previous = tick
+                let explicit = !store.scrollID.isEmpty && previous != request.tick
+                previous = request.tick
                 if explicit {
-                    await move(to: store.scrollID, tick:tick, position: store.scrollPosition)
+                    await move(to: store.scrollID, tick:request.tick, position: store.scrollPosition)
                 } else {
                     scroll.scrollTo("top", anchor:.top)
                 }

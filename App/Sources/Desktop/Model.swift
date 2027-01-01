@@ -158,14 +158,22 @@ final class DesktopStore {
     @ObservationIgnored var place: Place?
     /// The views behind the rows, which go with them.
     let rowSpots = NSHashTable<NSView>.weakObjects()
-    var now = Date()
+    private(set) var now = Date()
+    private(set) var today = HistoryDay.base
+
+    // Views bound to a day move at midnight, not on every clock tick.
+    func updateTime(_ instant: Date = Date()) {
+        now = instant
+        let midnight = HistoryDay.calendar.startOfDay(for: instant)
+        if today != midnight { today = midnight }
+    }
     var said = ""
     var loading = false
     var failure = ""
     var interval: Range<Date> {
         let a = days.first ?? day
-        let lower = HistoryDay.start(a,seconds(a).lowerBound)
-        return lower ..< max(lower,HistoryDay.start(day,seconds(day).upperBound))
+        let lower = HistoryDay.start(a,seconds(a).lowerBound, relativeTo:today)
+        return lower ..< max(lower,HistoryDay.start(day,seconds(day).upperBound, relativeTo:today))
     }
     func reload(_ parts: Parts = [.notes, .others, .manual]) {
         // One that is cut short is made up for by the next.
@@ -200,14 +208,14 @@ final class DesktopStore {
                 versions.notes += 1
                 failure = L("无法读取摘要文件。请检查电脑历史的数据目录。","Couldn’t read summaries. Check your data folder.")
             }
-            now = Date(); loading = false
+            updateTime(); loading = false
             suggestionVersion += 1
             if due.contains(.others) { versions.records += 1; versions.statistics += 1 }
             due = []
         }
     }
     func refreshStatistics() {
-        now = Date(); versions.statistics += 1
+        updateTime(); versions.statistics += 1
     }
     /// Records of this time are gone. Everything that could show one of them
     /// is emptied at once and read again. Summaries, drafts and the way back
