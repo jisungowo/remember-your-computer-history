@@ -301,6 +301,8 @@ final class Summaries: ObservableObject {
     private var timer: Timer?
     private(set) var task: Task<Void, Never>?
     private var generation = 0
+    // A deletion can race the lookup of context whose IDs are not known yet.
+    private var deletions = 0
     /// The request that is under way.
     private var asking: Task<Writing.Answer, Error>?
     /// Asked by whoever sends, right before that and wherever it is by then.
@@ -690,9 +692,18 @@ final class Summaries: ObservableObject {
             if place == 1, first.down == nil || !first.gives { break }
             guard !(place == 0 ? first : second).rests(clock(), forced: forced) else { continue }
             input.writer = writer
-            input.earlier = writer.opensRecords ? [] : await Task.detached { Self.before(start, level, in: folder).map { ($0.name, placeless($0.text)) } }.value
+            var snapshot: Int
+            repeat {
+                snapshot = deletions
+                input.earlier = writer.opensRecords ? [] : await Task.detached {
+                    Self.before(start, level, in: folder).map { ($0.name, placeless($0.text)) }
+                }.value
+                guard token == generation, !Task.isCancelled else { return false }
+                ready()
+                // Once registered, deleting a source cancels the request.
+                // Until then discard a stale read and choose from what remains.
+            } while !writer.opensRecords && snapshot != deletions && token == generation
             notes.formUnion(input.earlier.map(\.name))
-            ready()
             // Choosing and reading the records took a moment.
             guard token == generation, chosen, asked || !held(), !Task.isCancelled else { return false }
             began = Date()
@@ -983,6 +994,7 @@ final class Summaries: ObservableObject {
         guard !files.isEmpty else { return nil }
         let window = start ..< (files.last?.end ?? level.end(start))
         // The one that is being written, or one that it is written with.
+        deletions += 1
         let removed = Set(files.map(\.id))
         reviews = reviews.filter { !removed.contains($0.key) && removed.isDisjoint(with: $0.value.batch.sources.map(\.name)) }
         if current.map({ $0.window == window || !removed.isDisjoint(with: notes) }) != false { cancel(keepQueue: true) }

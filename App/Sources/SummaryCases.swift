@@ -252,16 +252,25 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     await lasting.go(slow)
     try require(lasting.sent.count == 2 && !lasting.texts[1].contains("Long drag") && lasting.texts[1].contains("Save") && slow.writtenForCheck.count == 1, #line)
     // A note from before that is deleted goes with no request any more.
-    let (noted, notes) = try await new("Note")
-    notes.choose(.claude, nil)
-    try noted.click(["05T10:01", "05T10:16"])
-    await noted.run(notes, until: at("05T10:20"))
-    noted.now = at("05T10:32")
-    notes.ready = { notes.ready = {}; Task { @MainActor in _ = notes.delete(.short, at("05T10:00")) } }
-    let before = noted.script.inputs.count
-    await noted.go(notes)
-    await noted.go(notes)
-    try require(noted.script.inputs.count == before + 1 && noted.sent.last == "05T10:15" && !noted.script.inputs.last!.contains("EARLIER NOTE"), #line)
+    for registered in [false, true] {
+        let (noted, notes) = try await new("Note \(registered)")
+        notes.choose(.claude, nil)
+        try noted.click(["05T10:01", "05T10:16"])
+        await noted.run(notes, until: at("05T10:20"))
+        noted.now = at("05T10:32")
+        try require(Summaries.before(at("05T10:15"), .short, in:notes.resources).count == 1, #line)
+        var deleted: Summaries.Deleted?
+        notes.ready = {
+            notes.ready = {}
+            if registered { Task { @MainActor in deleted = notes.delete(.short, at("05T10:00")) } }
+            else { deleted = notes.delete(.short, at("05T10:00")) }
+        }
+        let before = noted.script.inputs.count
+        await noted.go(notes)
+        await noted.go(notes)
+        try require(deleted == .init() && noted.script.inputs.count == before + 1 &&
+                    noted.sent.last == "05T10:15" && !noted.script.inputs.last!.contains("EARLIER NOTE"), #line)
+    }
 
     // A pause between the two sides of prompt assembly. A postponed
     // request is eligible immediately when recording resumes.
