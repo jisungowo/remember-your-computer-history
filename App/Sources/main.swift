@@ -114,9 +114,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 Resident.sync()
                 if live.needsAccessibility { show() }
             }
-        } else if mode == "--start-mvp" {
-            live.open()
-            window.orderFrontRegardless()
         } else if mode == "--background" {
             openInBackground()
         } else {

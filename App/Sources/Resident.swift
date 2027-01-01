@@ -153,7 +153,7 @@ enum Resident {
     /// The app itself was asked for, with what macOS may add. Else what to
     /// say instead: a word that nobody knows opens nothing.
     static func refusal(_ word: String) -> (text: String, status: Int32)? {
-        if ["", "--background", "--start-mvp", "--continue-update", "--update-idle"].contains(word) || ["-psn_", "-NS", "-Apple"].contains(where: word.hasPrefix) { return nil }
+        if ["", "--background", "--continue-update", "--update-idle"].contains(word) || ["-psn_", "-NS", "-Apple"].contains(where: word.hasPrefix) { return nil }
         let help = "Run MacHistory without arguments to open Mac History. Use --query to search history, --agents to connect or disconnect assistants, or --uninstall to remove the app."
         return ["--help", "-h", "help"].contains(word) ? (help, 0) : ("Unknown argument \(word). Mac History did not open. " + help, 2)
     }

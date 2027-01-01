@@ -585,7 +585,7 @@ private func alone(_ parent: URL) async throws -> [String] {
     if case .mine(let next) = Resident.claim(folder, waiting: 5) { close(next) } else { problems.append("it is not free after the first one has gone") }
     if try !FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty { problems.append("it leaves a file") }
     for word in ["", "--background", "--continue-update", "--update-idle", "-psn_0_1", "-NSDocumentRevisionsDebugMode", "-AppleLanguages"] where Resident.refusal(word) != nil { problems.append("\(word) does not open it") }
-    for (word, status) in [("--help", 0), ("-h", 0), ("--status", 2), ("status", 2), ("--backgroun", 2)] as [(String, Int32)] where Resident.refusal(word)?.status != status { problems.append("\(word) opens it, or says something else") }
+    for (word, status) in [("--help", 0), ("-h", 0), ("--status", 2), ("status", 2), ("--start-mvp", 2), ("--backgroun", 2)] as [(String, Int32)] where Resident.refusal(word)?.status != status { problems.append("\(word) opens it, or says something else") }
     return problems
 }
 
