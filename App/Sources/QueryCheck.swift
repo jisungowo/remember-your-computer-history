@@ -27,6 +27,7 @@ private let queries: [(String, @MainActor (Store) throws -> [String])] = [
     ("a list says once what repeats, and what was put back is not the latest copy", folded),
     ("a time is told by its long summaries first", overview),
     ("record search preserves the page and exposes verified session metadata only in the inspector", desktopSearch),
+    ("search groups span pages, keeping record identities, source and day", searchGroups),
     ("the desktop retains folded suggestions, reloading only changed summaries", desktopNotes),
     ("the desktop uses full-precision figures with no command-line limit", desktopFigures),
     ("the window, the command and MCP give the same rows for the same words", window),
@@ -975,6 +976,29 @@ private func desktopFigures(_ store: Store) throws -> [String] {
     return []
 }
 
+
+/// Spec: interface.md 能有什么
+private func searchGroups(_ store: Store) throws -> [String] {
+    let start = Query.date("2026-01-01T12:00:00Z")!
+    func item(_ id: String, _ action: String, _ app: String = "example.A", _ seconds: Double = 0) -> Hit {
+        Hit(["ref": id, "action": action, "time": start.addingTimeInterval(seconds), "app": app,
+             "untrusted": ["excerpt": "a needle in context"]])!
+    }
+    let first = RecordBatch(hits: [item("input", "input"), item("clip", "clipboard"), item("snap", "snapshot")])
+    let second = RecordBatch(hits: [item("edit", "editor"), item("other", "editor", "example.B"),
+                                    item("day", "input", "example.A", -86_400)])
+    var rows = SearchRows()
+    try rows.append(first, term: "needle")
+    let before = rows
+    try rows.append(second, term: "needle")
+    guard before.raw.groups.map(\.id) == ["input"], before.hits.count == 3,
+          rows.clips.groups.map(\.id) == ["clip"], rows.raw.groups.map(\.id) == ["edit", "other", "day"],
+          rows.representative("input") == "edit", rows.representative("snap") == "edit",
+          rows.raw.groups.first?.rows.map(\.id) == ["input", "snap", "edit"], rows.hits.count == 6 else {
+        return ["incremental search changed the grouping or the prior page"]
+    }
+    return []
+}
 
 /// Spec: interface.md 能有什么
 @MainActor

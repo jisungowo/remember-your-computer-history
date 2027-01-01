@@ -511,7 +511,7 @@ struct RecordDetail {
     private func loadPeriods(_ scope:RecordScope,store:DesktopStore,ticket:UUID) async throws {
         if !current.contains(scope) {
             if snapshot?.interval != scope.interval || snapshot?.version != version {
-                try await Task.sleep(for: .milliseconds(120))
+                try Task.checkCancellation()
                 let (rows, apps) = try await DesktopQuery.read { query in
                     let all = try DesktopRows(query, interval: scope.interval, includeSystem: true)
                     return (all, Set(all.rows.lazy.map { $0.app ?? "unknown" }))
@@ -520,6 +520,7 @@ struct RecordDetail {
                 snapshot = (scope.interval, version, rows, apps)
             }
             let next = try await ActivityIndex.load(scope, before: nil, snapshot: snapshot?.rows)
+            guard stamp == ticket, !Task.isCancelled else { return }
             // The groups that are open come with it.
             let counts = store.records.counts, before = Dictionary((activity[scope]?.activities ?? []).map { ($0.id, $0.count) }) { $1 }
             let opened = next.activities.compactMap { group -> (group: ActivityGroup, key: RecordScope, count: Int)? in
@@ -529,7 +530,9 @@ struct RecordDetail {
                 let grown = before[group.id].map { group.count - $0 } ?? 0
                 return (group, key, (counts[group.id] ?? RecordsState.rawStep) + ((1...160).contains(grown) ? grown : 0))
             }
-            let children = try await DesktopQuery.read { _ in try opened.map { try $0.group.rows.page(limit: $0.count) } }
+            let children: [RecordBatch] = try await opened.isEmpty ? [] : DesktopQuery.read { _ in
+                try opened.map { try $0.group.rows.page(limit: $0.count) }
+            }
             guard stamp == ticket, !Task.isCancelled else { return }
             show(scope, in:store) {
                 activity[scope] = next
@@ -550,7 +553,8 @@ struct RecordDetail {
     }
     func loadChildren(_ group: ActivityGroup, scope: RecordScope, count: Int) async throws {
         let key = group.scope(scope), began = edition
-        if pages[key] == nil { try await Task.sleep(for: .milliseconds(85)) }
+        let read = generation
+        try Task.checkCancellation()
         while childHits(key).count < count {
             let previous = pages[key]?.last
             if let previous, previous.omitted == 0 { break }
@@ -559,7 +563,7 @@ struct RecordDetail {
                 return try group.rows.page(limit: max(RecordsState.rawStep, count))
             }
             try Task.checkCancellation()
-            guard order.last == scope, edition == began else { throw CancellationError() }
+            guard generation == read, order.last == scope, edition == began else { throw CancellationError() }
             pages[key, default: []].append(value)
         }
         loadPreviews(Array(childHits(key).prefix(count)), clips: false)

@@ -51,6 +51,11 @@ struct SearchKey:Equatable {
     let term:String, domain:Domain, interval:Range<Date>?
     let apps, kinds: Set<String>
     var filtered: Bool { !apps.isEmpty || !kinds.isEmpty }
+    var includesNotes: Bool { !filtered && (domain == .notes || domain == .all) }
+    @MainActor func version(in store: DesktopStore) -> DesktopStore.Versions {
+        DesktopStore.Versions(notes: includesNotes ? store.versions.notes : 0,
+                              records: domain == .notes ? 0 : store.versions.records)
+    }
     @MainActor init(_ s:DesktopStore) {
         apps = s.search.apps; kinds = s.search.kinds
         term = s.query; domain = s.search.domain
@@ -81,37 +86,106 @@ private func context(_ source:String,_ term:String,_ before:Int = 42,_ after:Int
     let b = flat.index(r.upperBound,offsetBy:after,limitedBy:flat.endIndex) ?? flat.endIndex
     return String(flat[a..<b])
 }
-@MainActor final class Matches:ObservableObject {
-    @Published var notes = [NoteFound]()
-    @Published var hits = [Hit]()
-    @Published var groups = [FoundGroup]()
-    @Published var total = 0
-    @Published var hasMore = false
-    @Published var busy = false
-    @Published var term = ""
-    @Published var issue = ""
-    fileprivate var current:SearchKey?
-    private var ticket = UUID()
-    private var done = -1
-    private var cursor: DesktopRows.Cursor?
-    private var version = DesktopStore.Versions()
+/// A page cursor and the buckets it has already produced travel together.
+/// Appending a page never has to normalize all the older excerpts again.
+struct SearchRows {
+    struct Section {
+        private struct Key: Hashable {
+            let day: Date
+            let app, excerpt: String
+        }
+        private var locations = [Key: Int]()
+        private var owners = [String: Int]()
+        private(set) var groups = [FoundGroup]()
+
+        mutating func append(_ hit: Hit, term: String) {
+            let key = Key(day: HistoryDay.calendar.startOfDay(for: hit.date), app: hit.app,
+                          excerpt: context(hit.text, term, 12, 10).lowercased())
+            let index = locations[key] ?? groups.count
+            if index == groups.count {
+                locations[key] = index
+                groups.append(FoundGroup(hit: hit, rows: [hit]))
+            } else {
+                groups[index].rows.append(hit)
+                if hit.action == "editor" && groups[index].hit.action != "editor" { groups[index].hit = hit }
+            }
+            owners[hit.id] = index
+        }
+
+        func representative(_ id: String) -> String? { owners[id].map { groups[$0].id } }
+    }
+
+    private(set) var raw = Section(), clips = Section()
+    private(set) var hits = [Hit]()
+    private(set) var issues = false
+    private(set) var cursor: DesktopRows.Cursor?
+
+    mutating func append(_ page: RecordBatch, term: String) throws {
+        for hit in page.hits {
+            try Task.checkCancellation()
+            if hit.isClipboard { clips.append(hit, term: term) }
+            else { raw.append(hit, term: term) }
+        }
+        hits += page.hits
+        issues = issues || page.issues
+        cursor = page.next
+    }
+
+    func representative(_ id: String) -> String? { clips.representative(id) ?? raw.representative(id) }
+
+    /// On refresh, replace the whole visible depth in one go. For an
+    /// explicit next page, resume the current immutable file snapshot.
+    func reading(_ query: Query, key: SearchKey, through goal: Int) throws -> Self {
+        var next = self
+        repeat {
+            try Task.checkCancellation()
+            let page: RecordBatch
+            if let cursor = next.cursor {
+                page = try cursor.next()
+            } else {
+                page = try DesktopRows(query, interval: key.interval, term: key.term, domain: key.domain,
+                                       apps: key.apps, kinds: key.kinds).page()
+            }
+            try next.append(page, term: key.term)
+        } while next.hits.count < goal && next.cursor != nil
+        return next
+    }
+}
+
+@MainActor @Observable
+final class Matches {
+    private(set) var notes = [NoteFound]()
+    private(set) var rows = SearchRows()
+    private(set) var busy = false
+    private(set) var issue = ""
+    private(set) var current: SearchKey?
+    var hits: [Hit] { rows.hits }
+    var groups: [FoundGroup] { rows.clips.groups + rows.raw.groups }
+    var hasMore: Bool { rows.cursor != nil }
+    @ObservationIgnored private var ticket = UUID()
+    @ObservationIgnored private var done = -1
+    @ObservationIgnored private var version = DesktopStore.Versions()
+
     func forget(_ gone: (Range<Date>) -> Bool) -> Bool {
-        guard let current, current.interval.map(gone) != false else { return false }
+        guard let current, current.domain != .notes, current.interval.map(gone) != false else { return false }
         invalidate()
         return true
     }
+
     func invalidate() {
         ticket = UUID()
         current = nil
-        cursor = nil
         done = -1
-        notes = []; hits = []; groups = []; total = 0; issue = ""; hasMore = false; busy = false; term = ""
+        notes = []
+        rows = SearchRows()
+        issue = ""
+        busy = false
     }
+
     private static nonisolated func lookup(_ key:SearchKey, _ notes:[Note]) throws -> [NoteFound] {
         let term = key.term
         return try notes.compactMap { n -> NoteFound? in
             try Task.checkCancellation()
-            if let r = key.interval, n.start >= r.upperBound || n.end <= r.lowerBound { return nil }
             if n.title.localizedCaseInsensitiveContains(term) || n.detail.localizedCaseInsensitiveContains(term) {
                 return NoteFound(note:n,preview:context(n.detail,term),section:"")
             }
@@ -125,72 +199,48 @@ private func context(_ source:String,_ term:String,_ before:Int = 42,_ after:Int
             return nil
         }
     }
-    func load(_ key:SearchKey, _ version:DesktopStore.Versions, _ more:Int, store:DesktopStore) async {
-        guard !key.term.isEmpty else { return }
-        // The same search over newer records. What was found stays until all of it is there.
-        let again = key == current && done >= 0 && version != self.version
-        if key == current && more <= done && !again { return }
-        let list = store.notes, shown = again ? hits.count : 0
-        let mine = UUID(); ticket = mine
-        if key != current || (!again && !issue.isEmpty && cursor == nil) {
-            cursor = nil
-            current = key; term = key.term
-            notes = []; hits = []; groups = []; total = 0; issue = ""; hasMore = false; done = -1
-        }
-        busy = !again || more > done
+    func load(_ key: SearchKey, _ version: DesktopStore.Versions, _ more: Int, store: DesktopStore) async {
+        guard !key.term.isEmpty, !Task.isCancelled else { return }
+        let same = current == key && done >= 0
+        let refresh = same && version != self.version
+        if same && !refresh && more <= done { return }
+        let typing = current?.term != key.term
+        let resume = same && !refresh && hasMore
+        let goal = refresh ? hits.count + (more > done ? 1 : 0) : (resume ? hits.count : 0) + 1
+        let index = store.noteIndex
+        if !same { invalidate() }
+        let mine = UUID()
+        ticket = mine
+        current = key
+        busy = !refresh || more > done
         defer { if mine == ticket { busy = false } }
+
         do {
-            try await Task.sleep(nanoseconds:260_000_000)
-            var found = notes
-            if key.domain == .notes || key.domain == .all, !key.filtered, done == -1 || again {
-                found = try await DesktopQuery.read { _ in try Self.lookup(key,list) }
-                guard mine == ticket, !Task.isCancelled else { return }
-            }
-            var previous = again ? nil : cursor, all = previous == nil ? [] : hits, last: RecordBatch?
-            if key.domain != .notes {
-                // As far down as it was, and one page more if that was asked for.
-                let goal = again ? shown + (more > done ? 1 : 0) : all.count + 1
-                repeat {
-                    let from = previous
-                    let page = try await DesktopQuery.read { query in
-                        if let from { return try from.next() }
-                        return try DesktopRows(query, interval: key.interval, term: key.term, domain: key.domain,
-                                               apps: key.apps, kinds: key.kinds).page()
-                    }
-                    guard mine == ticket, !Task.isCancelled else { return }
-                    all += page.hits
-                    (previous, last) = (page.next, page)
-                } while all.count < goal && previous != nil
-            }
-            if again { store.keepPlace() }
-            notes = found; issue = ""
-            if let page = last {
-                cursor = page.next
-                hits = all
-                total = page.total
-                hasMore = page.next != nil
-                issue = page.issues ? Words.find.someRecordsCouldnTBeLoaded : ""
-                var merged = [FoundGroup](), source = [String:Int]()
-                for hit in hits {
-                    let stamp = context(hit.text,term,12,10).lowercased()
-                    let id = "\(hit.day)/\(hit.app)/\(hit.isClipboard)/\(stamp)"
-                    if let slot = source[id] {
-                        merged[slot].rows.append(hit)
-                        if hit.action == "editor" && merged[slot].hit.action != "editor" { merged[slot].hit = hit }
-                    } else {
-                        source[id] = merged.count
-                        merged.append(FoundGroup(hit:hit,rows:[hit]))
-                    }
+            // Only coalesce successive edits. A filter, refresh or next-page
+            // request is already complete when it arrives.
+            if typing { try await Task.sleep(for: .milliseconds(260)) }
+            guard mine == ticket, !Task.isCancelled else { return }
+            let previous = resume ? rows : SearchRows()
+            let existing = notes
+            let (found, loaded) = try await DesktopQuery.read { query in
+                var found = existing
+                if key.includesNotes && !resume {
+                    let list = key.interval.map(index.overlapping) ?? index.all
+                    found = try Self.lookup(key, list)
                 }
-                // 同一段文字在两个来源出现时，各自保留时间和引用。键盘与界面顺序一致。
-                groups = key.domain == .all
-                    ? merged.filter { $0.hit.isClipboard } + merged.filter { !$0.hit.isClipboard }
-                    : merged
-                if again {
-                    // A newer row can stand for the same group.
-                    let group = Dictionary(groups.flatMap { group in group.rows.map { ($0.id, group.id) } }) { old, _ in old }
-                    store.search.expanded = Set(store.search.expanded.compactMap { group[$0] })
-                }
+                let rows = try key.domain == .notes ? SearchRows() : previous.reading(query, key: key, through: goal)
+                return (found, rows)
+            }
+            guard mine == ticket, !Task.isCancelled, key == SearchKey(store),
+                  version == key.version(in: store), more == store.search.more else { return }
+            if refresh { store.keepPlace() }
+            notes = found
+            rows = loaded
+            issue = loaded.issues ? Words.find.someRecordsCouldnTBeLoaded : ""
+            // An editor hit from the next page can take over as the
+            // representative of a group that is already expanded.
+            if !store.search.expanded.isEmpty {
+                store.search.expanded = Set(store.search.expanded.compactMap(loaded.representative))
             }
             (done, self.version) = (max(done, more), version)
             store.settle()
@@ -232,7 +282,7 @@ extension DesktopStore {
 }
 struct SearchResults:View {
     @Bindable var store: DesktopStore
-    @ObservedObject var result:Matches
+    let result: Matches
     init(store:DesktopStore) { self.store = store; result = store.results }
     private var scope:String {
         if store.scale != .day { return store.rangeTitle }
@@ -248,8 +298,7 @@ struct SearchResults:View {
     }
     var body:some View {
         let key = SearchKey(store), more = store.search.more
-        // Statistics are not searched.
-        let version = DesktopStore.Versions(notes:store.versions.notes, records:store.versions.records)
+        let version = key.version(in: store)
         VStack(alignment:.leading,spacing:11) {
             HStack {
                 Picker(Words.find.source,selection:$store.search.domain) {
@@ -285,8 +334,8 @@ struct SearchResults:View {
                         }
                     }
                 }
-                section(.clips, result.groups.filter { $0.hit.isClipboard })
-                section(.raw, result.groups.filter { !$0.hit.isClipboard })
+                section(.clips, result.rows.clips.groups)
+                section(.raw, result.rows.raw.groups)
                 if result.busy { HStack { ProgressView().controlSize(.small); Text(Words.find.searching).foregroundStyle(.secondary) }.padding(.horizontal,10) }
                 else if !result.issue.isEmpty {
                     HStack {
@@ -297,7 +346,7 @@ struct SearchResults:View {
                 if result.hasMore && !result.busy {
                     Button(Words.find.loadEarlierResults) { store.search.more += 1 }.frame(maxWidth:.infinity)
                 }
-                else if result.notes.isEmpty && result.groups.isEmpty && !result.busy && result.issue.isEmpty {
+                else if result.notes.isEmpty && result.hits.isEmpty && !result.busy && result.issue.isEmpty {
                     Empty(title:Words.find.noResults,text:"")
                 }
             }

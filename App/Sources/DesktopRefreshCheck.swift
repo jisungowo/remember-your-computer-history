@@ -324,8 +324,11 @@ private func searchStays(_ place: URL) async throws -> [String] {
     store.visit(.raw)
     store.day = HistoryDay.offset(Day.at("10:20"))
     try await at.pass()
+    store.query = "no such text"
+    try await at.pass(0.04)
     store.query = "needle"
     try await at.pass()
+    at.expect(store.results.hits.count == 100 && store.results.hasMore, "search: editing again discards the superseded request")
     store.search.more += 1
     try await at.pass()
     let found = store.results
