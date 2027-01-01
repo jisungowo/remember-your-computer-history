@@ -124,6 +124,9 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
             switch change {
             case .records(let span): self.store.forget(span)
             case .statistics: self.store.refreshStatistics()
+            case .statisticsRemoved(let span):
+                _ = self.store.stats.forget { $0.overlaps(span) }
+                self.store.refreshStatistics()
             }
         }.store(in:&bag)
         // Update the current interval while the window is open. Avoid refreshing

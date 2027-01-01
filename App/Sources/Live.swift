@@ -33,6 +33,7 @@ final class Live: ObservableObject {
         /// Records of this time are gone, and must not be shown any longer.
         case records(Erase.Span)
         case statistics
+        case statisticsRemoved(Range<Date>)
     }
     let desktopDataChanged = PassthroughSubject<Changed,Never>()
     /// Everything of this app, and in it the records.

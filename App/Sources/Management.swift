@@ -650,7 +650,10 @@ extension Live {
         let written = await Task.detached { Result { try plan.carryOut(store, live) } }.value
         if case .failure(let error) = written, error is StatisticsStore.Stale { return .failed(Self.moved) }
         // Also where only a part of it could be written.
-        desktopDataChanged.send(.statistics)
+        if action == .delete || change.vanish > 0 {
+            let affected = Limits.date(change.span.lowerBound)..<Limits.date(change.span.upperBound)
+            desktopDataChanged.send(.statisticsRemoved(affected))
+        } else { desktopDataChanged.send(.statistics) }
         guard (try? written.get()) != nil else { return .failed("Not all of it could be written. mac_history_statistics shows what is there now.") }
         return json([action == .delete ? "deletedQuarters" : "remadeQuarters": change.goes, "goneQuarters": change.vanish, "broughtBack": change.returns, "unchanged": change.stays,
                      "from": SummaryInput.stamp(Limits.date(change.span.lowerBound)), "to": SummaryInput.stamp(Limits.date(change.span.upperBound))])

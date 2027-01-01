@@ -345,6 +345,10 @@ func checkKept(in root: URL) async throws {
     try aged.app.keep(days: 30)
     try files.createDirectory(at: aged.statistics.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data("in the way".utf8).write(to: aged.statistics)
+    let unreadable = aged.figures("10:00", "12:00")
+    try require(unreadable.present == 0 && unreadable.gaps.count == 1 &&
+                unreadable.gaps[0].why == .unreadable && unreadable.gaps[0].span == unreadable.span)
+    try require((try? StatisticsStore(folder: aged.statistics).quarters(unreadable.span)) == nil)
     aged.app.expire(now: late)
     try require(rows(aged) > 0)
     try files.removeItem(at: aged.statistics)

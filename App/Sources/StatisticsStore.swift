@@ -40,22 +40,29 @@ struct StatisticsStore: Sendable {
     struct Entry {
         let file: URL, day: Range<Int64>
     }
-    var inventory: [Entry] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    func inventory() throws -> [Entry] {
+        // Until the first write there is no folder. In any other failure
+        // we cannot know which quarters contain a deletion marker.
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: folder.path) }
+        catch {
+            var info = stat()
+            if lstat(folder.path, &info) != 0 && errno == ENOENT { return [] }
+            throw Unreadable(file: folder)
+        }
         return names.filter { $0.hasSuffix(".jsonl") }.sorted().compactMap { name in
             let file = folder.appendingPathComponent(name)
             guard let start = Self.start(of: file) else { return nil }
             return Entry(file: file, day: start..<start + Self.day)
         }
     }
-    var files: [URL] { inventory.map(\.file) }
-    var beginning: Int64? { inventory.first?.day.lowerBound }
+    var files: [URL] { (try? inventory().map(\.file)) ?? [] }
 
     /// Read deletion markers, damaged lines and valid quarters from the
     /// same bytes. An unplaceable line might cover the entire UTC day.
     func contents(_ span: Range<Int64>, in entries: [Entry]? = nil) throws -> (quarters: [Quarter], strange: [Range<Int64>]) {
         var quarters = [Quarter](), strange = [Range<Int64>]()
-        for entry in entries ?? inventory where entry.day.overlaps(span) {
+        for entry in try entries ?? inventory() where entry.day.overlaps(span) {
             let day = try read(entry.file)
             quarters += day.quarters.filter { $0.span.overlaps(span) }
             if !day.strange.isEmpty { strange.append(entry.day) }
@@ -327,11 +334,12 @@ extension Statistics {
     }
 
     static func plan(_ action: Action, _ live: URL, _ store: StatisticsStore, _ asked: Range<Int64>, now: Int64) throws -> Plan {
-        let rule = rule(store.folder), first = min(beginning(live) ?? .max, store.beginning ?? .max, asked.upperBound - 1)
+        let inventory = try store.inventory()
+        let rule = rule(store.folder), first = min(beginning(live) ?? .max, inventory.first?.day.lowerBound ?? .max, asked.upperBound - 1)
         let from = StatisticsStore.start(max(asked.lowerBound, first)), end = StatisticsStore.start(now - 1) + StatisticsStore.quarter
         let span = from ..< max(from, StatisticsStore.start(min(asked.upperBound, now) - 1) + StatisticsStore.quarter)
         var out = Plan(change: Change(action: action, span: span, minutes: rule.minutes))
-        (out.seen, out.strange) = try store.contents(span)
+        (out.seen, out.strange) = try store.contents(span, in: inventory)
         for day in out.strange {
             // Nobody knows what such a line is about but the day.
             if action != .rule, span.lowerBound <= max(day.lowerBound, first), span.upperBound >= min(day.upperBound, end) { out.cleared.append(day) } else { out.change.strange += 1 }

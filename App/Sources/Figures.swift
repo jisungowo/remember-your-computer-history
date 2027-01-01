@@ -104,7 +104,10 @@ extension Statistics {
     /// not a new disk query for each column. The other readers drop them.
     static func report(_ live: URL, _ folder: URL, _ span: Range<Int64>, now: Date) -> (figures: Figures, shown: [Timeline.Shown]) {
         let rule = rule(folder), now = Limits.micros(now), store = StatisticsStore(folder: folder)
-        let inventory = store.inventory
+        guard let inventory = try? store.inventory() else {
+            let unknown = Timeline(gaps: [.init(span: span, why: .unreadable)])
+            return (Figures(unknown, span, rule: rule), [])
+        }
         // Nothing was recorded before the first session, however far back that is.
         let begin = min(max(span.lowerBound, StatisticsStore.start(min(beginning(live) ?? .max / 2, inventory.first?.day.lowerBound ?? .max))), span.upperBound)
         var parts = [(span: Range<Int64>, line: Timeline)](), others = [Figures.Other](), bare = [Range<Int64>]()
