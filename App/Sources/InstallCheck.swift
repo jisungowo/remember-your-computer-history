@@ -243,7 +243,7 @@ private func updates(_ folder: URL) throws -> [String] {
             }
         }
         // Somebody else's, which only mention the program, or run it for another purpose.
-        let program = InstallPlace.program(place.app).path, others = [("/bin/sh", ["-c", "sleep 60; :", "x", program, "--background"]), (program, ["--query", "find"])].map { path, arguments in
+        let program = InstallPlace.program(place.app).path, others = [("/bin/sh", ["-c", "sleep 60; :", "x", program, "--background"]), (program, ["--query", "--in", place.home.path, "find"])].map { path, arguments in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
             process.arguments = arguments

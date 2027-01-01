@@ -520,9 +520,8 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     at.expect(at.lowest >= height - 1, "statistics: coming back does not take them away meanwhile (at least \(at.lowest) of \(height))")
     at.expect(column == 360 && selected() == column && store.focus == "app/example.A", "statistics: the focused app still accounts for two three-minute stretches (\(selected() ?? -1) s)")
 
-    let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-    NSApp.accessibilitySetValue(true, forAttribute: spoken)
-    defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
+    fixtureAccessibility(true)
+    defer { fixtureAccessibility(false) }
     let control = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 60), styleMask: [.titled], backing: .buffered, defer: false)
     control.isReleasedWhenClosed = false
     control.contentView = NSHostingView(rootView: AwayControl(store: store))
@@ -605,6 +604,14 @@ private func walk(_ view: NSView, until visit: (NSObject, (String) -> Any?) -> B
     return false
 }
 
+/// AppKit's typed accessibility API has no setter for this test-host
+/// attribute. It affects only our own hidden application.
+/// Helper
+@MainActor
+func fixtureAccessibility(_ enabled: Bool) {
+    NSApp.accessibilitySetValue(enabled, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+}
+
 /// Helper
 @MainActor
 func words(_ view: NSView) -> String {
@@ -645,9 +652,8 @@ private func denseDay(_ place: URL) async throws -> [String] {
     defer { at.close() }
     let store = at.store
     store.day = -2
-    let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-    NSApp.accessibilitySetValue(true, forAttribute: spoken)
-    defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
+    fixtureAccessibility(true)
+    defer { fixtureAccessibility(false) }
     guard let view = at.window.contentView else { throw PrivateFile.invalid }
     try await at.until { store.shown.count == 48 && words(view).contains(Words.summaries.showMore) }
     guard store.shown.count == 48 else { throw PrivateFile.invalid }
@@ -910,9 +916,8 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     try await at.pass(0.4)
     // A failed enumeration must hide the old text. Restoring the very same
     // directory and marks must still allow it to be opened on the next read.
-    let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-    NSApp.accessibilitySetValue(true, forAttribute: spoken)
-    defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
+    fixtureAccessibility(true)
+    defer { fixtureAccessibility(false) }
     guard let view = at.window.contentView else { throw PrivateFile.invalid }
     let matches = store.results
     store.query = "核对周报"
@@ -1072,9 +1077,8 @@ private func quiet(_ place: URL) async throws -> [String] {
     at.expect(!live.warns && live.updateMessage.isEmpty && bar == (false, true), "status: all is well, and the bar is green")
     // A change to the detail should not notify the entire settings view.
     do {
-        let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        NSApp.accessibilitySetValue(true, forAttribute: spoken)
-        defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
+        fixtureAccessibility(true)
+        defer { fixtureAccessibility(false) }
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 285, height: 230), styleMask: [.titled], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         let view = NSHostingView(rootView: RecordingDetails(store: at.store, live: live, details: .constant(true)))

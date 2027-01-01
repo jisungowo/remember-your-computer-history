@@ -54,9 +54,9 @@ func checkSetup(in parent: URL) async throws {
             return words(view).contains(text)
         }
     }
-    let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"), was = UILanguage.current
-    NSApp.accessibilitySetValue(true, forAttribute: spoken)
-    defer { NSApp.accessibilitySetValue(false, forAttribute: spoken); UILanguage.current = was }
+    let was = UILanguage.current
+    fixtureAccessibility(true)
+    defer { fixtureAccessibility(false); UILanguage.current = was }
 
     func scroller(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first }
     /// Nothing is below the edge.
@@ -135,6 +135,7 @@ func checkSetup(in parent: URL) async throws {
 
         // The settings of a usual setup are seen at once.
         let second = window(), regular = Shell(second, live: live, summaries: summaries)
+        var inquiries: [(PrefTab, AssistantProbes)] = []
         for tab in [PrefTab.pages, .recording, .ai] {
             regular.store.prefTab = tab
             let sheet = window(700)
@@ -194,13 +195,18 @@ func checkSetup(in parent: URL) async throws {
                 try await see(Words.prefs.language, in:view)
             }
             let there = words(view)
-            expect(!probes.usedMain && probes.asked == (tab == .recording ? 1 : 0), "only recording checks background startup, once: \(tab.label)")
+            inquiries.append((tab, probes))
             // A small screen has less room, and scrolls.
             let small = (NSScreen.main?.visibleFrame.height ?? 800) < 700
             expect(small || fits(sheet), "the settings fit in \(language): \(tab.label)")
             if tab == .recording {
                 expect([L("清除最近的记录", "Clear recent records"), L("只记录指定应用", "Only Listed Apps")].allSatisfy(there.contains), "what the menu no longer has is in the settings")
             }
+        }
+
+        // Check again after switching tabs so a late duplicate is counted.
+        for (tab, probes) in inquiries {
+            expect(!probes.usedMain && probes.asked == (tab == .recording ? 1 : 0), "only recording checks background startup, once: \(tab.label)")
         }
 
         // The menu.
