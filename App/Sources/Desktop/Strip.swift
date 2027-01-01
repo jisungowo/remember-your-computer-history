@@ -143,48 +143,6 @@ struct RangeActions: View {
 }
 
 /// 夏令时跳过的时刻在本地日历里可能不存在。使用空区间代表这一格。
-extension HistoryDay {
-    /// The quarter-hour edges are the same across redraws and pages.
-    /// Compute wall-clock edges with the calendar, including missing or
-    /// repeated hours, instead of stepping forward by 900 seconds.
-    struct Grid {
-        let edges: [Date]
-        let slots: [(span: Range<Date>, label: String)]
-
-        init(date: Date) {
-            let dates = (0...96).map { HistoryDay.start(0, $0 * 900, relativeTo:date) }
-            edges = dates
-            slots = zip(dates, dates.dropFirst()).map { begin, end in
-                let span = begin..<max(begin, end)
-                return (span, HistoryDay.span(span.lowerBound, span.upperBound))
-            }
-        }
-
-        func range(from lo: Int, to hi: Int) -> Range<Date> {
-            func edge(_ s: Int) -> Date {
-                if s.isMultiple(of: 900), edges.indices.contains(s / 900) { return edges[s / 900] }
-                return HistoryDay.start(0, s, relativeTo:edges[0])
-            }
-            let start = edge(lo)
-            return start..<max(start, edge(hi))
-        }
-    }
-
-    @MainActor private static var current: (date: Date, grid: Grid)?
-    @MainActor static func grid(_ d: Int, relativeTo today: Date = base) -> Grid {
-        let start = date(d, relativeTo:today)
-        if let current, current.date == start { return current.grid }
-        let grid = Grid(date:start)
-        current = (start, grid)
-        return grid
-    }
-
-    static func statRange(_ d: Int, _ lo: Int, _ hi: Int, relativeTo today: Date = base) -> Range<Date> {
-        let begin = start(d, lo, relativeTo:today)
-        return begin..<max(begin,start(d, hi, relativeTo:today))
-    }
-}
-
 /// 同一张图的高度、悬浮读数和点击区域都来自同一份数据。
 private enum StripMeasure {
     case duration, clipboard, records
