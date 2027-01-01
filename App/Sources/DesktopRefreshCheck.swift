@@ -783,21 +783,27 @@ private func quiet(_ place: URL) async throws -> [String] {
         let view = NSHostingView(rootView: RecordingDetails(store: at.store, live: live, details: .constant(true)))
         panel.contentView = view
         defer { panel.contentView = nil; panel.close() }
+        func desired() -> String {
+            let events = live.counts.events, clips = live.counts.clips
+            return L("本次记录 \(events) 条 · 剪贴板 \(clips) 条", "This session · \(events) events · \(clips) clipboard entries")
+        }
+        var expected = desired()
         func matches() -> Bool {
             view.layoutSubtreeIfNeeded()
-            let events = live.counts.events, clips = live.counts.clips
-            return words(view).contains(L("本次记录 \(events) 条 · 剪贴板 \(clips) 条", "This session · \(events) events · \(clips) clipboard entries"))
+            return words(view).contains(expected)
         }
         try await at.until(matches)
         at.expect(matches(), "status: the detail shows both counters")
         var broad = 0
         let notice = live.objectWillChange.sink { broad += 1 }
         live.counts.events += 1
+        expected = desired()
         let eventsOnly = broad == 0
         try await at.until(matches)
         at.expect(eventsOnly && matches(), "status: the detail alone observes the event counter")
         broad = 0
         live.counts.clips += 1
+        expected = desired()
         let clipsOnly = broad == 0
         try await at.until(matches)
         notice.cancel()

@@ -57,7 +57,7 @@ func checkAgents(in parent: URL) throws {
     func command(_ more: [String]) -> Int32 { said = []; return Agents.command(["connect", "codex"] + more, first) { said.append($0) } }
     try require(command([]) == 3 && !first.connected(.codex) && text(.codex) == nil && said.joined().contains(".codex/config.toml") && said.joined().contains("--agreed "), "the command tells which files it changes, and changes none")
     try require(said.joined().contains(".agents/skills/mac-history") && !said.joined().contains("AGENTS") && !said.joined().contains("sentence"), "the Codex preview offers just the server and the skill")
-    let code = Agents.code(first.consequence([.codex]))
+    let code = Agents.code(first.connection(.codex).notice)
     try require(command(["--agreed", "x"]) == 3 && command(["--agreed"]) == 3 && !first.connected(.codex) && Agents.command(["connect", "claude-code", "--agreed", code], first, print: { _ in }) == 3, "another word than the one that came with it does not count")
     try require(command(["--agreed", code]) == 0 && first.connected(.codex) && !said.joined().contains("reminder"), "the command connects Codex without offering a hint")
     let next = agents("two", after: "one")
@@ -142,6 +142,20 @@ func checkAgents(in parent: URL) throws {
                     "a fallback never removes the changed registration for \(agent.rawValue)")
         try old.write(to: file)
     }
+    // In one batch a previous command can change the next destination.
+    let isolated = parent.appendingPathComponent("Relocation")
+    let pi = isolated.appendingPathComponent(".pi/agent")
+    try files.createDirectory(at: pi, withIntermediateDirectories: true)
+    let override = pi.appendingPathComponent("AGENTS.override.md")
+    let batch = Agents(home: isolated, executable: program, skill: skill("two"), shared: isolated, program: { $0 == .claude ? "claude" : nil }, run: { _, _ in
+        try? Data("Example".utf8).write(to: override)
+        return false
+    })
+    let plans = [Agent.claude, .pi].map(batch.connection)
+    let result = batch.connect(reviewed: plans)
+    try require(batch.connected(.claude) && !batch.connected(.pi) && !result.left.isEmpty &&
+                String(contentsOf: override, encoding: .utf8) == "Example", "a command cannot redirect the next assistant to other instructions")
+
     // Its own program does not take it away.
     try Data(mine.utf8).write(to: codex)
     _ = agents("two", only: []).connect(.codex)

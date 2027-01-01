@@ -348,21 +348,37 @@ struct Agents: Sendable {
         static func += (a: inout Self, b: Self) { a.said += b.said; a.left += b.left }
     }
 
+    /// What the user was told about one destination. An absent instructions
+    /// file is a real choice (no reminder), not permission to pick another.
+    struct Connection: Equatable, Sendable {
+        let agent: Agent, detection: Detection, file: URL?
+        let hint: String, notice: String
+    }
+    func connection(_ agent: Agent) -> Connection {
+        let file = settings(agent), hint = hintFile(agent), found = detection(agent, state(agent))
+        let steps = [file.map { "registers the server in " + short($0) }, folder(agent).map { "puts a skill into " + short($0) },
+                     hint.isEmpty ? nil : "adds one sentence at the end of " + hint]
+        let notice = "\(agent.receiptName) (\(found.rawValue)): " + steps.compactMap { $0 }.joined(separator: ", ")
+        return Connection(agent: agent, detection: found, file: file, hint: hint, notice: notice)
+    }
 
-
-    /// What connecting these does, for whoever has to agree.
-    func consequence(_ agents: [Agent]) -> String {
-        agents.map { agent in
-            let steps = [settings(agent).map { "registers the server in " + short($0) }, folder(agent).map { "puts a skill into " + short($0) },
-                         instructions(agent).map { "adds one sentence at the end of " + short($0) }]
-            return "\(agent.receiptName) (\(detection(agent, state(agent)).rawValue)): " + steps.compactMap { $0 }.joined(separator: ", ")
-        }.joined(separator: "; ")
+    func connect(reviewed plans: [Connection]) -> Report {
+        var report = Report()
+        for plan in plans {
+            // A previous assistant's command may have taken a while.
+            guard plan == connection(plan.agent) else {
+                report.left.append("\(plan.agent.receiptName): The assistant or its settings paths changed. Review again before connecting.")
+                continue
+            }
+            report += connect(plan.agent, reviewed: plan)
+        }
+        return report
     }
 
     func connect(_ agents: [Agent]) -> Report { agents.reduce(into: Report()) { $0 += connect($1) } }
     func disconnect(_ agents: [Agent]) -> Report { agents.reduce(into: Report()) { $0 += disconnect($1) } }
 
-    func connect(_ agent: Agent) -> Report {
+    func connect(_ agent: Agent, reviewed: Connection? = nil) -> Report {
         var out = Report()
         keep { $0.chosen = true }
         if let folder = folder(agent) {
@@ -378,7 +394,7 @@ struct Agents: Sendable {
         case .ours: break
         case .nothing:
             if let program = program(agent) { _ = run(program, ["mcp", "add"] + agent.scope + [Self.entry, "--", executable, "--mcp"]) }
-            if server(of: agent) == .nothing { register(agent) }
+            if server(of: agent) == .nothing { register(agent, file: reviewed?.file ?? file) }
             if server(of: agent) == .ours {
                 let now = registered(agent)
                 keep { $0.added[agent.rawValue] = now }
@@ -387,7 +403,7 @@ struct Agents: Sendable {
         } }
         // Nobody is sent where they cannot look anything up.
         guard connected(agent), !agent.place.instructions.isEmpty else { return out }
-        if hint(of: agent) == .nothing, kept.declined.contains(agent.rawValue) { out.said.append(englishReceipts ? "\(agent.receiptName): You declined the reminder. None was added." : "\(agent.name)：你说过不加那句提示，没有加。") } else { out += addHint(agent) }
+        if hint(of: agent) == .nothing, kept.declined.contains(agent.rawValue) { out.said.append(englishReceipts ? "\(agent.receiptName): You declined the reminder. None was added." : "\(agent.name)：你说过不加那句提示，没有加。") } else { out += addHint(agent, to: reviewed?.hint) }
         if agent == .opencode, instructions(agent) == nil { out.said.append(englishReceipts ? "\(agent.receiptName): OpenCode uses ~/\(Self.borrowed) instead of its own instructions. No reminder was added." : "\(agent.name)：它没有自己的全局说明，读的是 ~/\(Self.borrowed)。那句提示没有往里加。") }
         return out
     }
@@ -440,7 +456,7 @@ struct Agents: Sendable {
             else if added == nil { out.left.append(englishReceipts ? "\(agent.receiptName): Kept the existing \(Self.entry) registration in \(short(file)). Mac History did not add it." : "\(agent.name)：同名的 MCP 登记 \(Self.entry) 不是这个应用加的，保留了，在 \(short(file))。") }
             else if added != registered(agent) { out.left.append(englishReceipts ? "\(agent.receiptName): Kept the edited \(Self.entry) registration in \(short(file))." : "\(agent.name)：MCP 登记 \(Self.entry) 在应用加上以后被改过，保留了，在 \(short(file))。") } else {
                 if let program = program(agent) { _ = run(program, ["mcp", "remove"] + agent.scope + [Self.entry]) }
-                if let added { register(agent, removing: added) }
+                if let added { register(agent, file: file, removing: added) }
                 if server(of: agent) == .nothing { keep { $0.added[agent.rawValue] = nil } } else { out.left.append(englishReceipts ? "\(agent.receiptName): Couldn’t remove the \(Self.entry) registration in \(short(file))." : "\(agent.name)：MCP 登记 \(Self.entry) 没有去掉，在 \(short(file))。") }
             }
         }
@@ -474,9 +490,9 @@ struct Agents: Sendable {
     /// Without a program of its own that does it, or where that did not work.
     /// Read again after a command. It may have changed the entry even
     /// when it failed. Only the entry we remember can be removed.
-    private func register(_ agent: Agent, removing expected: String? = nil) {
+    private func register(_ agent: Agent, file: URL, removing expected: String? = nil) {
         let on = expected == nil
-        guard let file = settings(agent), let old = try? OthersFiles.read(file) ?? "" else { return }
+        guard file == settings(agent), let old = try? OthersFiles.read(file) ?? "" else { return }
         if agent.place.toml {
             // Only where the whole is understood.
             guard let now = AgentTable(old), now.present != on else { return }
@@ -577,7 +593,8 @@ struct Agents: Sendable {
         case nil: break
         case "connect":
             guard !chosen.isEmpty else { break }
-            let what = agents.consequence(chosen), code = code(what)
+            let plans = chosen.map(agents.connection)
+            let what = plans.map(\.notice).joined(separator: "; "), code = code(what)
             if agreed != code {
                 print("This would change: \(what).\nWhat they find goes into their conversation, and to the company behind the model if it runs in the cloud.")
                 guard isatty(0) != 0 && isatty(1) != 0 else {
@@ -587,7 +604,7 @@ struct Agents: Sendable {
                 Swift.print("Connect? [y/N] ", terminator: "")
                 guard ["y", "yes"].contains((readLine() ?? "").trimmingCharacters(in: .whitespaces).lowercased()) else { print("Nothing was changed."); return 1 }
             }
-            out += agents.connect(chosen)
+            out += agents.connect(reviewed: plans)
         case "disconnect": out += agents.disconnect(chosen)
         case "refresh": out.left += agents.refresh()
         default:

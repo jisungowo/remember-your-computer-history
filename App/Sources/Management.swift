@@ -403,11 +403,13 @@ extension Live {
         let joins = (sent["connectAgents"] as? [String] ?? []).compactMap(Agent.init(rawValue:)), leaves = (sent["disconnectAgents"] as? [String] ?? []).compactMap(Agent.init(rawValue:))
         let connects = !joins.isEmpty || !leaves.isEmpty
         let agents = connects ? agents()?.forAgent : nil
+        let plans = agents.map { joins.map($0.connection) } ?? []
         if connects {
-            guard let agents else { return .failed("Nothing was changed. Only the installed app can connect an AI.") }
+            guard agents != nil else { return .failed("Nothing was changed. Only the installed app can connect an AI.") }
             guard Set(joins).isDisjoint(with: leaves) else { return .failed("Nothing was changed. The same AI is named both to be connected and disconnected.") }
-            let found = agents.found
-            if let absent = joins.first(where: { !found.contains($0) }) { return .failed("Nothing was changed. \(absent.receiptName) was not found on this Mac.") }
+            if let absent = plans.first(where: { $0.detection == .notFound }) {
+                return .failed("Nothing was changed. \(absent.agent.receiptName) was not found on this Mac.")
+            }
         }
         if let code = sent["summaryLanguage"] as? String, !SummaryPrompt.known(code) { return .failed("Nothing was changed. summaryLanguage is a code of a language, such as zh-Hans or en, or null.") }
         if ["summaries", "summaryWriter", "summaryBackup", "summaryModel", "summaryBackupModel", "summaryLanguage"].contains(where: { sent[$0] != nil }), summaries == nil { return .failed("Nothing was changed. Summaries are not available.") }
@@ -442,7 +444,7 @@ extension Live {
         let lost = gone.isEmpty ? nil : "The key of \(gone.map(\.name).joined(separator: " and ")) is deleted from the keychain, since nobody uses it then. To go back the user has to enter it again."
         // Sending less needs no question. What it costs is told with the answer then.
         if writes || helps, let lost { told.append(lost) }
-        let consequence = joins.isEmpty ? "" : agents?.consequence(joins) ?? ""
+        let consequence = plans.map(\.notice).joined(separator: "; ")
         if !joins.isEmpty {
             told.append("From then on these may look up what is recorded. What they find goes into their conversation, and to the company behind the model if it runs in the cloud. " + consequence + ".")
         }
@@ -525,11 +527,7 @@ extension Live {
             var report = Agents.Report()
             if let agents {
                 report += agents.disconnect(leaves)
-                if !joins.isEmpty, agents.consequence(joins) != consequence {
-                    report.left.append("The available assistants or their settings paths changed. No new connections were made. Ask again before connecting.")
-                } else {
-                    report += agents.connect(joins)
-                }
+                report += agents.connect(reviewed: plans)
                 Task { @MainActor in self?.changedOutside() }
             }
             let answer = receipt.whole
