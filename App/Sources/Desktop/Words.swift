@@ -283,7 +283,6 @@ enum Words {
         static var `noRecordsInThisPeriod`: String { isEnglish ? "No records in this period" : "这段时间没有记录" }
         static var `noMatchingRecords`: String { isEnglish ? "No matching records" : "没有符合条件的记录" }
         static func `nTotal`(n: String) -> String { isEnglish ? "\(n) total" : "共 \(n) 条" }
-        static func `nLoaded`(n: String) -> String { isEnglish ? "\(n) loaded" : "已载入 \(n) 条" }
         static var `expanded`: String { isEnglish ? "Expanded" : "已展开" }
         static var `collapsed`: String { isEnglish ? "Collapsed" : "已收起" }
         static var `loading`: String { isEnglish ? "Loading…" : "正在读取…" }

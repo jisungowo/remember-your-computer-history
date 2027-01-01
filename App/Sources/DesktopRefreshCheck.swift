@@ -75,6 +75,14 @@ private final class Reading {
             lowest = min(lowest, height)
         }
     }
+    /// Wait for a specific result. Callers still assert the expected value.
+    func until(_ ready: () -> Bool) async throws {
+        for _ in 0..<100 {
+            if ready() { return }
+            try await pass(0.02)
+        }
+    }
+
     /// The colours of the bar at the bottom, as they are drawn.
     func bar() async throws -> (orange: Bool, green: Bool) {
         try await pass(0.5)
@@ -229,6 +237,22 @@ private func chosenCopyIsShown(_ place: URL) async throws -> [String] {
     func groups(_ scope: RecordScope) -> [RecordGroup] { store.source.clipGroups(scope, store.records) }
     let pair = (store.source.batch(RecordScope(store, true), 0)?.hits ?? []).filter { $0.previewText == "A" }
     guard pair.map(\.possibleRestore) == [true, false] else { at.expect(false, "clipboard: the synthetic copies are there"); return at.problems }
+    let original = RecordScope(store, true)
+    let initial = RecordsState.clipPage + 7
+    func counts(_ n: Int) -> Bool {
+        groups(original).count == n && store.recordBins().values.reduce(0, +) == n
+    }
+    at.expect(counts(initial), "clipboard: the strip counts visible copies across pages")
+    store.records.includeTemporary = true
+    store.records.combine = false
+    try await at.until { counts(initial + 1) }
+    at.expect(counts(initial + 1) && groups(original).contains { $0.hit.possibleRestore }, "clipboard: separate copies include the restored row on the strip and in the list")
+    store.records.combine = true
+    try await at.until { counts(initial) }
+    at.expect(counts(initial) && groups(original).contains { $0.id == pair[1].id && $0.rows.count == 2 }, "clipboard: combining again chooses the actual copy")
+    store.records.includeTemporary = false
+    try await at.until { counts(initial) }
+    at.expect(counts(initial) && groups(original).allSatisfy { $0.rows.count == 1 }, "clipboard: turning off automatic items removes them from the groups")
     for hit in pair {
         let calendar = Calendar.current, quarter = (calendar.component(.hour, from: hit.date) * 60 + calendar.component(.minute, from: hit.date)) / 15
         store.inspect(.clips, day: day, range: quarter..<quarter + 1, target: hit.id)

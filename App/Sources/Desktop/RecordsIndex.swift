@@ -72,11 +72,101 @@ struct DesktopRows {
     }
 }
 
+/// Compute strip counts along with the lists. Use actual calendar days so
+/// that the same cached period can still be displayed across midnight.
+struct RecordBins {
+    private var quarters = [Int: Int]()
+    private var days = [Date: Int]()
+
+    mutating func add(_ date: Date, count: Int = 1) {
+        quarters[HistoryDay.seconds(date) / 900, default: 0] += count
+        days[HistoryDay.calendar.startOfDay(for: date), default: 0] += count
+    }
+
+    func counts(daily: Bool) -> [Int: Int] {
+        daily ? quarters : Dictionary(days.map { (HistoryDay.offset($0.key), $0.value) }, uniquingKeysWith: +)
+    }
+}
+
 /// Use the same session recovery, privacy checks, redaction, reference
 /// identities and time order as an ordinary record query.
-enum ClipIndex {
-    static func read(_ scope: RecordScope) throws -> RecordBatch {
-        try read(DesktopQuery.get(), scope.interval, target: scope.target)
+struct ClipIndex {
+    struct Options: Equatable {
+        let scope: RecordScope
+        let automatic, unavailable, combine: Bool
+        init(_ scope: RecordScope, _ state: RecordsState) {
+            self.scope = scope
+            automatic = state.includeTemporary
+            unavailable = state.includeUnavailable
+            combine = state.combine
+        }
+    }
+    private struct Key: Hashable {
+        let day: Date, kind: String, truncated: Bool, digest: String
+        init?(_ hit: Hit) {
+            guard hit.reusable, !hit.digest.isEmpty else { return nil }
+            day = HistoryDay.calendar.startOfDay(for: hit.date)
+            kind = hit.kind
+            truncated = hit.truncated
+            digest = hit.digest
+        }
+    }
+
+    let options: Options
+    let groups: [RecordGroup]
+    let bins: RecordBins
+
+    init(_ page: RecordBatch, options: Options) throws {
+        self.options = options
+        let target = options.scope.target
+        var groups = [RecordGroup](), indexes = [Key: Int]()
+        for hit in Self.settled(page.hits) {
+            try Task.checkCancellation()
+            if hit.id != target {
+                if !options.automatic && hit.automatic { continue }
+                if !options.unavailable && !hit.reusable { continue }
+            }
+            if options.combine, let key = Key(hit) {
+                if let i = indexes[key] {
+                    groups[i].rows.append(hit)
+                    let current = groups[i].hit
+                    if hit.id == target || current.id != target && current.possibleRestore && !hit.possibleRestore {
+                        groups[i].hit = hit
+                    }
+                    continue
+                }
+                indexes[key] = groups.count
+            }
+            groups.append(RecordGroup(hit: hit, rows: [hit]))
+        }
+        var bins = RecordBins()
+        for group in groups {
+            try Task.checkCancellation()
+            bins.add(group.hit.date)
+        }
+        self.groups = groups
+        self.bins = bins
+    }
+
+    /// A value put back by a tool belongs below the temporary value.
+    static func settled(_ hits: [Hit]) -> [Hit] {
+        var hits = hits, i = 0
+        while i + 1 < hits.count {
+            if hits[i].possibleRestore { hits.swapAt(i, i + 1); i += 2 } else { i += 1 }
+        }
+        return hits
+    }
+
+    static func load(_ options: Options, existing: RecordBatch?) async throws -> (RecordBatch, ClipIndex) {
+        try await DesktopQuery.read { query in
+            let scope = options.scope
+            var page = try existing ?? read(query, scope.interval, target: scope.target)
+            if let target = scope.target, !page.hits.contains(where: { $0.id == target }) {
+                let linked = try RecordDetail.read(query, target).hit
+                if linked.isClipboard { page.hits.append(linked); page.hits.sort { $0.date > $1.date } }
+            }
+            return (page, try ClipIndex(page, options: options))
+        }
     }
 
     static func read(_ query: Query, _ interval: Range<Date>, target: String? = nil) throws -> RecordBatch {
@@ -106,7 +196,7 @@ struct ActivityIndex {
     var activities = [ActivityGroup]()
     var available = Set<String>()
     var issues = false
-    var earlier: Date?
+    var bins = RecordBins()
     var total = 0
 
     /// Group the whole time window in one pass. Selection affects both the
@@ -136,6 +226,7 @@ struct ActivityIndex {
 
         for (key, hits) in groups {
             try Task.checkCancellation()
+            index.bins.add(key.span.lowerBound, count: hits.count)
             let title = hits.prefix(4).lazy.compactMap { snapshot.item($0)?.title }.first { !$0.isEmpty } ?? ""
             index.activities.append(ActivityGroup(interval: key.span, app: key.app, session: key.session,
                                                   rows: snapshot.subset(hits), title: title, kinds: kinds))
@@ -148,12 +239,10 @@ struct ActivityIndex {
         return index
     }
 
-    static func load(_ scope: RecordScope, before: Date?, snapshot: DesktopRows? = nil) async throws -> ActivityIndex {
+    static func load(_ scope: RecordScope, snapshot: DesktopRows?) async throws -> (DesktopRows, ActivityIndex) {
         try await DesktopQuery.read { query in
-            let start = scope.interval.lowerBound
-            let interval = start..<max(start, min(before ?? scope.interval.upperBound, scope.interval.upperBound))
-            let rows = try snapshot ?? DesktopRows(query, interval: interval, includeSystem: true, session: scope.session)
-            return try group(rows, interval: interval, apps: scope.apps, kinds: scope.kinds)
+            let rows = try snapshot ?? DesktopRows(query, interval: scope.interval, includeSystem: true, session: scope.session)
+            return (rows, try group(rows, interval: scope.interval, apps: scope.apps, kinds: scope.kinds))
         }
     }
 }

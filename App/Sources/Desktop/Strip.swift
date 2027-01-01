@@ -69,7 +69,7 @@ struct TimeHead: View {
                 StackChart(store:store, source:source, period:period)
             } else if store.days.count <= 60 && !(store.page == .raw && store.target != nil) {
                 if store.page == .clips || store.page == .raw {
-                    RecordStrip(store:store,source:store.source)
+                    RecordStrip(store:store)
                 } else {
                     ActivityStrip(store:store,source:source,period:period,request:request)
                 }
@@ -180,26 +180,13 @@ extension DesktopStore {
     func recordBins() -> [Int:Int] {
         let clips = page == .clips, daily = scale == .day
         let key = RecordScope(self,clips)
-        var counts = [Int:Int]()
-        if clips {
-            for item in source.clipGroups(key,records) {
-                counts[daily ? item.hit.sec/900 : item.hit.day, default:0] += 1
-            }
-        } else if let overview = source.activity[key] {
-            for item in overview.activities {
-                let date = item.interval.lowerBound
-                let slot = daily ? HistoryDay.seconds(date)/900 : item.day
-                if let earlier = overview.earlier, (daily ? date : HistoryDay.date(slot)) < earlier { continue }
-                counts[slot,default:0] += item.count
-            }
-        }
-        return counts
+        let bins = clips ? source.clipIndex(key, records)?.bins : source.activity[key]?.bins
+        return bins?.counts(daily: daily) ?? [:]
     }
 }
 
 private struct RecordStrip:View {
     let store: DesktopStore
-    @ObservedObject var source:RecordSource
     var body:some View {
         let daily = store.scale == .day, days = store.days
         let counts = store.recordBins()

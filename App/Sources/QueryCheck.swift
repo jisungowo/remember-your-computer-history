@@ -859,7 +859,7 @@ private func desktopRows(_ store: Store) throws -> [String] {
     let items = try ClipIndex.read(query, interval).hits
     guard items.count == 4, items[0].hidden, items[0].previewText == nil, !items[0].reusable,
           items[1].possibleRestore, items[2].temporary, !items[3].automatic else { return ["clipboard markers or restoration changed"] }
-    let settled = RecordSource.settled(items)
+    let settled = ClipIndex.settled(items)
     guard settled.map(\.ref) == [items[0], items[2], items[1], items[3]].map(\.ref) else { return ["what was put back stands above what is newer"] }
     return []
 }

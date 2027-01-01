@@ -30,10 +30,12 @@ struct Hit: Identifiable {
     var file: Bool { kind == "clipboard.files" }
     var reusable: Bool { isClipboard && !hidden && (fields["clipboard"] ?? 0) > 0 }
     var copyLabel: String { truncated ? Words.events.copySavedPart : file ? Words.events.copyPath : Words.events.copy }
-    var groupKey: String {
-        // 原文摘要不含来源，不用它合并不同类型或受限项。
-        guard reusable, !digest.isEmpty else { return ref }
-        return "\(day)/\(kind)/\(truncated)/\(digest)"
+    /// Previews travel with the redacted hit. Never share a snippet with
+    /// another row solely because their clipboard digests are the same.
+    var listPreview: String? {
+        guard !hidden, previewKey != nil else { return nil }
+        guard let previewText else { return Words.events.openToRetryPreview }
+        return RecordDetail.redacted(previewText) ? Words.events.partiallyHidden : previewText
     }
 
     init?(_ row:[String:Any]) {
@@ -251,69 +253,44 @@ struct RecordDetail {
     }
 }
 
-@MainActor final class RecordSource: ObservableObject {
-    @Published private(set) var activity = [RecordScope:ActivityIndex]()
+@Observable @MainActor final class RecordSource {
+    private(set) var activity = [RecordScope:ActivityIndex]()
     private var snapshot: (interval: Range<Date>, version: Int, rows: DesktopRows, apps: Set<String>)?
-    private var version = -1
+    @ObservationIgnored private var version = -1
     /// What was read since the version last went up. The rest is still shown.
-    private var current = Set<RecordScope>()
+    @ObservationIgnored private var current = Set<RecordScope>()
     /// Opened groups whose rows were taken away, to be read with the list.
-    private var reopen = Set<RecordScope>()
+    @ObservationIgnored private var reopen = Set<RecordScope>()
     /// Goes up with every new list of groups.
-    @Published private(set) var edition = 0
-    private var generation = UUID()
+    private(set) var edition = 0
+    @ObservationIgnored private var generation = UUID()
     func availableApps(_ scope: RecordScope) -> Set<String> {
         guard let snapshot, snapshot.interval == scope.interval else { return scope.apps }
         return snapshot.apps.union(scope.apps)
     }
-    @Published private(set) var pages = [RecordScope:[RecordBatch]]()
-    @Published private(set) var loading: RecordScope?
-    @Published private(set) var message = ""
-    @Published private(set) var previews = [String:String]()
-    private var order = [RecordScope]()
-    private var stamp = UUID()
-    private struct ClipOptions:Equatable {
-        let key:RecordScope, automatic:Bool, unavailable:Bool, combine:Bool
-    }
-    private var grouped:(options:ClipOptions,items:[RecordGroup])?
-    private var detailCache = [String:RecordDetail]()
-    private var copyTask: Task<Void,Never>?
+    private(set) var pages = [RecordScope:[RecordBatch]]()
+    private(set) var loading: RecordScope?
+    private(set) var message = ""
+    @ObservationIgnored private var order = [RecordScope]()
+    @ObservationIgnored private var stamp = UUID()
+    private var grouped: ClipIndex?
+    @ObservationIgnored private var detailCache = [String:RecordDetail]()
+    @ObservationIgnored private var copyTask: Task<Void,Never>?
     /// What is shown of each that is open.
-    var activeFields = [String:String]()
+    @ObservationIgnored var activeFields = [String:String]()
 
     func batch(_ scope: RecordScope, _ page: Int) -> RecordBatch? {
         guard let list = pages[scope], list.indices.contains(page) else { return nil }
         return list[page]
     }
-    func clipGroups(_ scope:RecordScope, _ state:RecordsState) -> [RecordGroup] {
-        guard let page = batch(scope,0) else { return [] }
-        let options = ClipOptions(key:scope,automatic:state.includeTemporary,unavailable:state.includeUnavailable,combine:state.combine)
-        if let grouped, grouped.options == options { return grouped.items }
-        var result = [RecordGroup](), indexes = [String:Int]()
-        for hit in Self.settled(page.hits) {
-            if hit.id != scope.target {
-                if !state.includeTemporary && hit.automatic { continue }
-                if !state.includeUnavailable && !hit.reusable { continue }
-            }
-            if state.combine, let i = indexes[hit.groupKey] {
-                result[i].rows.append(hit)
-                if hit.id == scope.target || result[i].hit.id != scope.target && result[i].hit.possibleRestore && !hit.possibleRestore { result[i].hit = hit }
-            } else {
-                indexes[hit.groupKey] = result.count
-                result.append(RecordGroup(hit:hit,rows:[hit]))
-            }
-        }
-        grouped = (options,result)
-        return result
+    func clipIndex(_ scope: RecordScope, _ state: RecordsState) -> ClipIndex? {
+        grouped?.options == ClipIndex.Options(scope, state) ? grouped : nil
     }
-    /// 工具用完剪贴板再放回去的旧内容，不排在它之前那条的上面。
-    static func settled(_ hits:[Hit]) -> [Hit] {
-        var hits = hits, i = 0
-        while i + 1 < hits.count {
-            if hits[i].possibleRestore { hits.swapAt(i,i+1); i += 2 } else { i += 1 }
-        }
-        return hits
+
+    func clipGroups(_ scope: RecordScope, _ state: RecordsState) -> [RecordGroup] {
+        clipIndex(scope, state)?.groups ?? []
     }
+
     func groups(_ scope:RecordScope, _ state:RecordsState) -> [RecordGroup] {
         if scope.clips {
             let all = clipGroups(scope,state)
@@ -327,10 +304,11 @@ struct RecordDetail {
     }
     func children(_ group:ActivityGroup,_ scope:RecordScope,_ state:RecordsState) -> (groups:[RecordGroup],more:Bool) {
         let key = group.scope(scope), count = state.counts[group.id] ?? RecordsState.rawStep
-        let all = childHits(key)
-        var rows = rawGroups(Array(all.prefix(count)),scope:key,state:state)
+        let all = pages[key] ?? []
+        let hits = Array(all.lazy.flatMap(\.hits).prefix(count))
+        var rows = rawGroups(hits,scope:key,state:state)
         for i in rows.indices where rows[i].heading == group.title { rows[i].heading = nil }
-        return (rows, all.count > count || (pages[key]?.last?.omitted ?? 0) > 0)
+        return (rows, all.reduce(0) { $0 + $1.hits.count } > count || (all.last?.omitted ?? 0) > 0)
     }
     private func rawGroups(_ hits:[Hit], scope:RecordScope, state:RecordsState) -> [RecordGroup] {
         // 只合并同一窗口短时间内连续的快照或滚动。筛选单一操作、核对某条命中时保留逐条阅读。
@@ -398,16 +376,18 @@ struct RecordDetail {
         loading = nil
         message = ""
         generation = UUID()
-        pages = [:]; activity = [:]; snapshot = nil; order = []; previews = [:]; detailCache = [:]; grouped = nil
+        pages = [:]; activity = [:]; snapshot = nil; order = []; detailCache = [:]; grouped = nil
         current = []; reopen = []
     }
     /// True if something was shown of that time.
     func forget(_ gone: (Range<Date>) -> Bool) -> Bool {
         // What is being read may still hold it.
-        stamp = UUID(); loading = nil
+        stamp = UUID(); loading = nil; generation = UUID()
         copyTask?.cancel()
         detailCache = [:]
-        guard ([snapshot?.interval].compactMap { $0 } + (order + Array(pages.keys)).map(\.interval)).contains(where: gone) else { return false }
+        // A linked row may lie just outside the selected interval.
+        guard snapshot.map({ gone($0.interval) }) == true ||
+                (order + Array(pages.keys)).contains(where: { $0.target != nil || gone($0.interval) }) else { return false }
         let opened = Set(pages.keys.filter { $0.session != nil }).union(reopen)
         invalidate()
         reopen = opened
@@ -418,7 +398,6 @@ struct RecordDetail {
         let again = !current.contains(scope) && (pages[scope] != nil || activity[scope] != nil)
         if again { store.keepPlace() }
         change()
-        grouped = nil
         current.insert(scope)
         if again, scope.clips { follow(scope, in: store) }
         store.settle()
@@ -438,6 +417,7 @@ struct RecordDetail {
         if version != self.version {
             self.version = version
             detailCache = [:]; current = []; order = []
+            if grouped?.options.scope != scope { grouped = nil }
             activity = activity.filter { $0.key == scope }
             pages = pages.filter { $0.key == scope || (!scope.clips && $0.key.session != nil) }
         }
@@ -445,7 +425,7 @@ struct RecordDetail {
         if order.count > 10 {
             let expired = order.removeFirst()
             activity[expired] = nil; pages[expired] = nil
-            if grouped?.options.key == expired { grouped = nil }
+            if grouped?.options.scope == expired { grouped = nil }
         }
         // Holding an old record page also holds its file maps. Keep those
         // only for the current raw-record request and its expanded children.
@@ -463,16 +443,16 @@ struct RecordDetail {
         activate(scope, version)
         do {
             if scope.clips {
-                if !current.contains(scope) {
-                    var page = try await DesktopQuery.read { try ClipIndex.read($0, scope.interval, target: scope.target) }
+                let options = ClipIndex.Options(scope, state)
+                if !current.contains(scope) || grouped?.options != options {
+                    let cached = current.contains(scope) ? batch(scope, 0) : nil
+                    let (page, index) = try await ClipIndex.load(options, existing: cached)
                     try Task.checkCancellation()
-                    if let target = scope.target, !page.hits.contains(where:{ $0.id == target }) {
-                        let linked = try await detail(target).hit
-                        if linked.isClipboard { page.hits.append(linked); page.hits.sort { $0.date > $1.date } }
+                    guard ticket == stamp, options == ClipIndex.Options(scope, store.records) else { return }
+                    show(scope, in:store) {
+                        if cached == nil { pages[scope] = [page] }
+                        grouped = index
                     }
-                    guard ticket == stamp else { return }
-                    show(scope, in:store) { pages[scope] = [page] }
-                    loadPreviews(groups(scope,store.records).map(\.hit),clips:true)
                     store.revealRecordIfReady()
                     if state.pageIndex != store.records.pageIndex { return }
                 }
@@ -487,8 +467,6 @@ struct RecordDetail {
                     store.records.pageIndex = n / RecordsState.clipPage
                     return
                 }
-                loading = nil
-                loadPreviews(groups(scope,state).map(\.hit),clips:true)
             } else if scope.target == nil {
                 try await loadPeriods(scope,store:store,ticket:ticket)
             } else {
@@ -501,8 +479,6 @@ struct RecordDetail {
                     }
                     show(scope, in:store) { pages[scope] = list }
                 }
-                loading = nil
-                if let result = batch(scope,state.pageIndex) { loadPreviews(result.hits,clips:false) }
             }
         } catch {
             if !Task.isCancelled && ticket == stamp { message = error.localizedDescription; store.records.pendingQuarter = nil }
@@ -510,16 +486,8 @@ struct RecordDetail {
     }
     private func loadPeriods(_ scope:RecordScope,store:DesktopStore,ticket:UUID) async throws {
         if !current.contains(scope) {
-            if snapshot?.interval != scope.interval || snapshot?.version != version {
-                try Task.checkCancellation()
-                let (rows, apps) = try await DesktopQuery.read { query in
-                    let all = try DesktopRows(query, interval: scope.interval, includeSystem: true)
-                    return (all, Set(all.rows.lazy.map { $0.app ?? "unknown" }))
-                }
-                guard stamp == ticket, !Task.isCancelled else { return }
-                snapshot = (scope.interval, version, rows, apps)
-            }
-            let next = try await ActivityIndex.load(scope, before: nil, snapshot: snapshot?.rows)
+            let reuse = snapshot?.interval == scope.interval && snapshot?.version == version
+            let (rows, next) = try await ActivityIndex.load(scope, snapshot: reuse ? snapshot?.rows : nil)
             guard stamp == ticket, !Task.isCancelled else { return }
             // The groups that are open come with it.
             let counts = store.records.counts, before = Dictionary((activity[scope]?.activities ?? []).map { ($0.id, $0.count) }) { $1 }
@@ -535,12 +503,12 @@ struct RecordDetail {
             }
             guard stamp == ticket, !Task.isCancelled else { return }
             show(scope, in:store) {
+                if !reuse { snapshot = (scope.interval, version, rows, next.available) }
                 activity[scope] = next
                 pages = pages.filter { $0.key.session == nil }
                 for (open, page) in zip(opened, children) {
                     pages[open.key] = [page]
                     if open.count > RecordsState.rawStep { store.records.counts[open.group.id] = open.count }
-                    loadPreviews(page.hits, clips: false)
                 }
                 reopen = []
                 edition += 1
@@ -548,14 +516,11 @@ struct RecordDetail {
         }
         store.revealRecordIfReady()
     }
-    private func childHits(_ key: RecordScope) -> [Hit] {
-        (pages[key] ?? []).flatMap(\.hits)
-    }
     func loadChildren(_ group: ActivityGroup, scope: RecordScope, count: Int) async throws {
         let key = group.scope(scope), began = edition
         let read = generation
         try Task.checkCancellation()
-        while childHits(key).count < count {
+        while (pages[key] ?? []).reduce(0, { $0 + $1.hits.count }) < count {
             let previous = pages[key]?.last
             if let previous, previous.omitted == 0 { break }
             let value = try await DesktopQuery.read { _ in
@@ -566,23 +531,6 @@ struct RecordDetail {
             guard generation == read, order.last == scope, edition == began else { throw CancellationError() }
             pages[key, default: []].append(value)
         }
-        loadPreviews(Array(childHits(key).prefix(count)), clips: false)
-    }
-    private func loadPreviews(_ hits: [Hit], clips: Bool) {
-        if previews.count > 520 { previews.removeAll() }
-        var fresh = [String: String]()
-        for hit in hits {
-            guard !Task.isCancelled else { return }
-            if !hit.reusable && (clips || hit.isClipboard || hit.previewKey == nil) { continue }
-            let key = hit.groupKey
-            guard previews[key] == nil, fresh[key] == nil else { continue }
-            if let text = hit.previewText {
-                fresh[key] = RecordDetail.redacted(text) ? Words.events.partiallyHidden : text
-            } else {
-                fresh[key] = Words.events.openToRetryPreview
-            }
-        }
-        if !fresh.isEmpty { previews.merge(fresh) { _, new in new } }
     }
     func copyField(_ hit:Hit, _ field:String, store:DesktopStore) {
         copyTask?.cancel()
@@ -617,14 +565,12 @@ extension DesktopStore {
         let span = HistoryDay.statRange(day,q * 900,(q+1)*900)
         let id: String?
         if key.clips {
-            guard source.batch(key,0) != nil else { return }
-            let groups = source.clipGroups(key,records)
+            guard let groups = source.clipIndex(key, records)?.groups else { return }
             let first = groups.firstIndex { span.contains($0.hit.date) }
             if let first { records.pageIndex = first / RecordsState.clipPage }
             id = first.map { groups[$0].id }
         } else {
             guard let index = source.activity[key] else { return }
-            if let earlier = index.earlier, earlier > span.lowerBound { return }
             id = index.activities.first { $0.interval.overlaps(span) }?.id
         }
         records.pendingQuarter = nil

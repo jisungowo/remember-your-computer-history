@@ -32,7 +32,7 @@ struct ClipCopy: View {
 // 固定在时间轴下。原生 macOS Menu 选一项就关闭，复选框弹层可以连续勾选。
 struct RecordFilters:View {
     let store: DesktopStore
-    @ObservedObject var source:RecordSource
+    let source: RecordSource
     @State private var showKinds = false
     @State private var showApps = false
     private func appTitle(_ id:String) -> String {
@@ -112,7 +112,7 @@ private struct RecordRequest:Equatable {
 
 private struct RecordList: View {
     let store: DesktopStore
-    @ObservedObject var source:RecordSource
+    let source: RecordSource
     let clips:Bool
     @State private var trial = 0
     @State private var options = false
@@ -125,8 +125,9 @@ private struct RecordList: View {
             unavailable:store.records.includeUnavailable,combine:store.records.combine)
     }
     var body:some View {
-        let key = scope, periods = source.activity[key]
-        let page = source.batch(key,index)
+        let key = scope
+        let periods = !clips && key.target == nil ? source.activity[key] : nil
+        let page = !clips && key.target != nil ? source.batch(key, index) : nil
         VStack(alignment:.leading,spacing:9) {
             if clips, source.batch(key,0) != nil {
                 clipList(key)
@@ -184,7 +185,8 @@ private struct RecordList: View {
         }.controlSize(.small).font(.callout).padding(.horizontal,3)
     }
     @ViewBuilder private func clipList(_ key:RecordScope) -> some View {
-        let all = source.clipGroups(key,store.records)
+        let result = source.clipIndex(key, store.records)
+        let all = result?.groups ?? []
         let end = (index+1) * RecordsState.clipPage
         let rows = Array(all.dropFirst(index * RecordsState.clipPage).prefix(RecordsState.clipPage))
         HStack(spacing:8) {
@@ -201,7 +203,9 @@ private struct RecordList: View {
             }.buttonStyle(.borderless).popover(isPresented:$options,arrowEdge:.bottom) { clipOptions }
         }.font(.callout).padding(.horizontal,Look.inset)
         if source.batch(key,0)?.issues == true { warning }
-        if all.isEmpty {
+        if result == nil {
+            if source.message.isEmpty { ProgressView().controlSize(.small).frame(maxWidth:.infinity) }
+        } else if all.isEmpty {
             VStack(spacing:9) {
                 let filtered = source.batch(key,0)?.hits.isEmpty == false
                 Text(filtered ? Words.history.noItemsMatchTheViewOptions : Words.history.noClipboardItemsInThisPeriod).foregroundStyle(.secondary)
@@ -235,14 +239,14 @@ private struct RecordList: View {
         ForEach(days.keys.sorted(by:>),id:\.self) { day in
             let list = days[day] ?? []
             FlatSection(title:store.days.count > 1 ? HistoryDay.full(day) : "") {
-                RecordRows(store:store,source:source,rows:list,clips:clips)
+                RecordRows(store:store,rows:list,clips:clips)
             }
         }
     }
     @ViewBuilder private func rawList(_ key:RecordScope,_ overview:ActivityIndex) -> some View {
         let list = overview.activities
         if overview.issues { warning }
-        if list.isEmpty && overview.earlier == nil {
+        if list.isEmpty {
             Empty(title:!key.filtered ? Words.history.noRecordsInThisPeriod :
                   Words.history.noMatchingRecords,text:"")
         } else {
@@ -261,7 +265,7 @@ private struct RecordList: View {
                                     Spacer()
                                     if group.id == list.first?.id {
                                         let n = overview.total.formatted()
-                                        Text(overview.earlier == nil ? Words.history.nTotal(n: "\(n)") : Words.history.nLoaded(n: "\(n)")).font(Look.meta)
+                                        Text(Words.history.nTotal(n: "\(n)")).font(Look.meta)
                                     }
                                 }.monospacedDigit().foregroundStyle(.secondary)
                                     .padding(.horizontal,Look.inset).padding(.top,i == 0 ? 2 : 11).padding(.bottom,3)
@@ -272,9 +276,6 @@ private struct RecordList: View {
                         }.destination(group.id,store)
                     }
                 }
-            }
-            if overview.earlier != nil && source.loading == key {
-                ProgressView().controlSize(.small).frame(maxWidth:.infinity)
             }
         }
     }
@@ -293,7 +294,7 @@ private func windowTitle(_ source:String, app:String) -> String {
 
 private struct ActivityRow:View {
     let store: DesktopStore
-    @ObservedObject var source:RecordSource
+    let source: RecordSource
     let group:ActivityGroup, scope:RecordScope
     @State private var error = ""
     @State private var attempt = 0
@@ -334,7 +335,7 @@ private struct ActivityRow:View {
         let rows = source.children(group,scope,store.records)
         let count = store.records.counts[group.id] ?? RecordsState.rawStep
         Box {
-            RecordRows(store:store,source:source,rows:rows.groups,clips:false)
+            RecordRows(store:store,rows:rows.groups,clips:false)
             if !error.isEmpty {
                 HStack {
                     Text(error).foregroundStyle(.secondary)
@@ -357,7 +358,6 @@ private struct ActivityRow:View {
 
 private struct RecordRows:View {
     let store: DesktopStore
-    @ObservedObject var source:RecordSource
     let rows:[RecordGroup], clips:Bool
     var body:some View {
         ForEach(Array(rows.enumerated()),id:\.element.id) { i, group in
@@ -373,7 +373,7 @@ private struct RecordRows:View {
                     Spacer(minLength:0)
                 }.font(.callout).padding(.horizontal,Look.inset).frame(height:29).background(Color.primary.opacity(0.025))
             }
-            let preview = group.rows.lazy.compactMap { source.previews[$0.groupKey] }.first ?? ""
+            let preview = clips ? group.hit.listPreview ?? "" : group.rows.lazy.compactMap(\.listPreview).first ?? ""
             RecordRow(store:store,group:group,preview:preview,clips:clips).equatable().destination(group.id,store)
         }
     }
