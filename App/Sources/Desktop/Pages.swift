@@ -113,18 +113,7 @@ struct MainView: View {
                     }.padding(.horizontal,Look.edge).padding(.vertical,Look.inset).frame(maxWidth:Look.width).frame(maxWidth: .infinity)
                     }.coordinateSpace(.named("page"))
                 }
-                .onChange(of:key) { _, _ in scroll.scrollTo("top", anchor:.top) }
-                .onChange(of:store.scrollTick) { _, tick in
-                    let id = store.scrollID
-                    let date = id.hasPrefix("day") && store.page == .summary
-                    // 跨多天的懒加载列表，先让目标分组参与布局，再按实际高度对齐。
-                    for delay in date ? [0.025,0.11] : [0.055] {
-                        DispatchQueue.main.asyncAfter(deadline:.now() + delay) {
-                            guard tick == store.scrollTick else { return }
-                            scroll.scrollTo(id, anchor: date || id == "top" || id.hasPrefix("para") ? .top : (store.target == id || store.records.selection == id || !store.query.isEmpty ? UnitPoint(x:0.5, y:0.25) : nil))
-                        }
-                    }
-                }
+                .modifier(PageNavigation(store:store, scroll:scroll, page:key))
             }.background(Color(nsColor: .textBackgroundColor))
             Divider()
             RecordingBar(store:store)

@@ -395,13 +395,25 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
     store.records.apps = []
     try await at.pass()
 
+    // Switching filters may have put the list at the top. Begin this
+    // assertion at an actual row outside the time that will be erased.
+    at.y = 600
+    try await at.pass(0.24)
+    let edge = at.y
+    let lower = edge + (store.pageMarker?.enclosingScrollView?.contentSize.height ?? 0)
+    let visible = store.rowFrames.filter { $0.value.minY < lower && $0.value.maxY > edge }
+    let retained = visible.filter { $0.value.minY >= edge }.min { $0.value.minY < $1.value.minY }?.key
+        ?? visible.max { $0.value.minY < $1.value.minY }?.key
+    let before = at.depth(retained)
+    at.expect(at.y > 100 && before != nil, "records: a row is in view before the deletion")
     let gone = Day.at("10:20") ..< Day.at("10:40")
     let result = at.live.erase(gone)
     func rows() -> [Date] { store.source.pages.values.flatMap { $0 }.flatMap(\.hits).map(\.date) }
     at.expect((result?.rows ?? 0) >= 60 && result?.left.isEmpty == true && rows().isEmpty && list.isEmpty, "records: what is deleted is not shown any longer, not even for a moment")
     try await at.pass()
     at.expect(list.filter { $0.interval.overlaps(gone) }.map(\.count) == Array(repeating: 5, count: 6) && !rows().isEmpty && !rows().contains(where: gone.contains), "records: the others are read again, with the groups that were open")
-    at.expect(at.y > 100, "records: not from the top (\(at.y))")
+    at.expect(at.y > 100 && abs((at.depth(retained) ?? -999) - (before ?? 0)) < 1,
+              "records: the retained row stays put after the deletion (\(at.y), \(at.depth(retained) ?? -999) of \(before ?? -1))")
     return at.problems
 }
 
@@ -639,6 +651,26 @@ private func denseDay(_ place: URL) async throws -> [String] {
     try await at.pass(0.24)
     at.expect(reached() && abs(at.y - y) < 1 && abs((at.depth(last.id) ?? -999) - (depth ?? 0)) < 1,
               "summaries: returning restores the exact row and reading position (\(at.y) of \(y))")
+
+    store.openNote(last)
+    try await at.until { store.reading.document != nil }
+    let new = "---\ntitle: New\ndescription: It arrived while you were reading.\n---\nText"
+    let addition = SummaryFile.name(.short, HistoryDay.start(-2, 20 * 3600))
+    try PrivateFile.create(Data(new.utf8), at:folder.appendingPathComponent(addition))
+    store.reload(.notes)
+    try await at.until { store.notes.count == 49 && !store.loading }
+    store.back()
+    try await at.until { reached() && abs((at.depth(last.id) ?? -999) - (depth ?? 0)) < 1 }
+    try await at.pass(0.24)
+    at.expect(store.notes.count == 49 && reached() && at.y > y && abs((at.depth(last.id) ?? -999) - (depth ?? 0)) < 1,
+              "summaries: a new note while reading preserves the row instead of the old distance from the top")
+    store.locateTime(32)
+    store.locateTime(72)
+    let latest = store.shown.first { $0.start == HistoryDay.start(-2, 18 * 3600) }
+    func latestVisible() -> Bool { (0..<400).contains(at.depth(latest?.id) ?? -1) }
+    try await at.until(latestVisible)
+    try await at.pass(0.16)
+    at.expect(latestVisible() && store.anchor == latest?.id, "summaries: the latest of two rapid requests wins")
     return at.problems
 }
 

@@ -142,6 +142,9 @@ struct Hit: Identifiable {
     /// The requested range survives a remount. Only the view holds the text.
     var clipWindow: Range<Int>?
     @ObservationIgnored var visible: Range<Int>?
+    /// Reserve the previous height during a new, verified read. Storing
+    /// geometry must never require retaining a copy of the record.
+    @ObservationIgnored var inspectorHeight: CGFloat?
 }
 
 struct RecordsState {

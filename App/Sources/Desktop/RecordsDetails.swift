@@ -42,6 +42,10 @@ struct RecordInspector: View {
             }
             if !hidden { source }
         }.padding(Look.inset)
+        .frame(minHeight:busy ? position.inspectorHeight : nil, alignment:.topLeading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if !busy && error.isEmpty && height > 0 { position.inspectorHeight = height }
+        }
         .task(id:pageKey) { await load() }
         .onDisappear { position.visible = nil }
     }

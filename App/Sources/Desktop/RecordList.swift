@@ -160,7 +160,8 @@ private struct RecordList: View {
             guard !Task.isCancelled, request == req, arrived != req else { return }
             arrived = req
             store.revealRecordIfReady()
-            if let id = store.recordSelection, store.scrollID == id, clips || key.target != nil {
+            if let id = store.recordSelection, store.scrollID == id,
+               clips || key.target != nil || store.records.landing?.ref == id {
                 store.scrollTo(id)
             }
         }

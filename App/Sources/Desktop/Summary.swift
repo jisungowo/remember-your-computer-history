@@ -278,8 +278,6 @@ struct SummaryRow:View,Equatable {
     let n:Note
     let topicKey:String?
     private let expanded:Bool, targeted:Bool, dated:Bool, english:Bool
-    /// 要滚到这一行时才有。
-    private let landing:Int?
     @State private var truncated = false
     private var rowID:String { topicKey ?? n.id }
     private var key:String { "intro/" + rowID }
@@ -290,11 +288,10 @@ struct SummaryRow:View,Equatable {
         targeted = store.target == id
         dated = topicKey != nil && store.scale != .day
         english = isEnglish
-        landing = store.scrollID == id ? store.scrollTick : nil
     }
     nonisolated static func == (a:Self,b:Self) -> Bool {
         a.n == b.n && a.topicKey == b.topicKey && a.expanded == b.expanded && a.targeted == b.targeted &&
-            a.dated == b.dated && a.english == b.english && a.landing == b.landing
+            a.dated == b.dated && a.english == b.english
     }
     private var clockWidth:CGFloat { n.long ? 0 : dated ? 73 : 52 }
 

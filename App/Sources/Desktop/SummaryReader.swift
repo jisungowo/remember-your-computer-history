@@ -96,7 +96,7 @@ final class SummaryReader {
             pendingY = nil
             guard store.query.isEmpty else { return }
             if let y = offset {
-                store.restoreScrollPosition(y)
+                store.scrollTo("top", position: ReadingPosition(y: y))
             } else if !store.readerSection.isEmpty {
                 store.scrollTo(store.readerSection)
             }

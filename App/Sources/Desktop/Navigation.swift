@@ -10,13 +10,20 @@ struct Location {
     var focus: String?, query: String, target: String?, term: String, records: RecordsState
     var toggles: Set<Int>, parts: Set<String>, reader: Note?, section:String, search:SearchState, anchor:String?
     var byTopic:Bool, openedTopics:Set<String>
-    var readingY: CGFloat?
+    var position: ReadingPosition?
     /// One record is always looked up within its quarter of an hour.
     var recordTime: Range<Date>? {
         guard target != nil, page == .raw || page == .clips else { return nil }
         return range.map { HistoryDay.statRange(day,$0.lowerBound*900,$0.upperBound*900) }
     }
     var label: String { !query.isEmpty ? Words.mainUI.searchResults : reader != nil ? Words.mainUI.summary : page.label }
+}
+
+/// A visible summary can move when more rows arrive or the window changes
+/// width. Keep its distance from the edge, with a fallback for a missing row.
+struct ReadingPosition {
+    let y: CGFloat
+    var row: (id: String, offset: CGFloat)?
 }
 
 /// The rows in view, the best one to hold on to first, and how far each is
@@ -50,7 +57,11 @@ enum Dialog: Int, Identifiable {
 extension DesktopStore {
     func snapshot(query: String? = nil) -> Location {
         let landing = reader == nil ? records.selection ?? anchor ?? target : (readerSection.isEmpty ? "top" : readerSection)
-        let marker = reader == nil ? pageMarker : readerMarker
+        let position = scroller.map { scroll in
+            let y = scroll.contentView.bounds.minY
+            let track = y > 1 && page == .summary && reader == nil && (query ?? self.query).isEmpty
+            return ReadingPosition(y: y, row: track ? visibleRows(in: scroll).first : nil)
+        }
         // Save the parent while the loaded index is still available. A visit
         // to a different range can evict both the index and its child pages.
         var saved = records
@@ -60,7 +71,7 @@ extension DesktopStore {
         return Location(page: page, scale: scale, custom: custom, day: day, range: range, exact: exact, focus: focus,
                  query: query ?? self.query, target: page == .summary && reader == nil ? nil : target, term: term, records: saved, toggles: readerToggles,
                  parts: openParts, reader:reader, section:readerSection, search:search, anchor: !self.query.isEmpty && query == nil ? search.selection : landing,
-                 byTopic:byTopic,openedTopics:openedTopics,readingY: marker?.enclosingScrollView?.contentView.bounds.origin.y)
+                 byTopic:byTopic,openedTopics:openedTopics,position:position)
     }
     func restore(_ old: Location) {
         restoring = true
@@ -70,38 +81,31 @@ extension DesktopStore {
         target = old.target; term = old.term; records = old.records
         readerToggles = old.toggles; openParts = old.parts; reader = old.reader; readerSection = old.section; search = old.search; anchor = old.anchor
         restoring = false
-        scrollTo(old.anchor ?? "top")
-        if let y = old.readingY, old.query.isEmpty { restoreScrollPosition(y) }
-    }
-    func restoreScrollPosition(_ y:CGFloat) {
+        let position = old.query.isEmpty ? old.position : nil
         if reader != nil && reading.document == nil {
-            reading.pendingY = y
-            return
-        }
-        let tick = scrollTick
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.17) { [weak self] in
-            guard let self, tick == self.scrollTick,
-                  let scroller = (self.reader == nil ? self.pageMarker : self.readerMarker)?.enclosingScrollView else { return }
-            let clip = scroller.contentView
-            var frame = clip.bounds
-            frame.origin.y = y
-            clip.scroll(to:clip.constrainBoundsRect(frame).origin)
-            scroller.reflectScrolledClipView(clip)
+            reading.pendingY = position?.y
+            scrollTo("top")
+        } else {
+            scrollTo(position?.row?.id ?? old.anchor ?? "top", position: position)
         }
     }
-    private var scroller: NSScrollView? { (reader == nil ? pageMarker : readerMarker)?.enclosingScrollView }
+    fileprivate var scroller: NSScrollView? { (reader == nil ? pageMarker : readerMarker)?.enclosingScrollView }
     /// Call it before a list is replaced by a newer one, and `settle` after.
     /// The rows in view stay where they are, whatever was added above them.
     /// At the very top the newest rows are what one wants to see.
     func keepPlace() {
         guard place?.tick != scrollTick, let scroller, let height = scroller.documentView?.frame.height else { return }
-        let y = scroller.contentView.bounds.minY, end = scroller.contentView.bounds.maxY
+        let y = scroller.contentView.bounds.minY
         guard y > 1 else { place = nil; return }
+        place = Place(rows:visibleRows(in: scroller), y:y, height:height, tick:scrollTick)
+    }
+    private func visibleRows(in scroller: NSScrollView) -> [(id: String, offset: CGFloat)] {
+        let y = scroller.contentView.bounds.minY, end = scroller.contentView.bounds.maxY
         let seen = rowFrames.filter { $0.value.maxY > y && $0.value.minY < end }
         // A row that begins above the edge can be a group that grows inside.
         let whole = seen.filter { $0.value.minY >= y }.sorted { $0.value.minY < $1.value.minY }
         let cut = seen.filter { $0.value.minY < y }.sorted { $0.value.minY > $1.value.minY }
-        place = Place(rows:(whole + cut).map { ($0.key, $0.value.minY - y) }, y:y, height:height, tick:scrollTick)
+        return (whole + cut).map { ($0.key, $0.value.minY - y) }
     }
     func settle(again: Bool = true) {
         guard let place else { return }
@@ -116,11 +120,7 @@ extension DesktopStore {
             // Rows far away are not laid out yet. What the list grew by comes close.
             let y = row.map { frames[$0.id]!.minY - $0.offset } ??
                 place.y + (scroller.documentView?.frame.height ?? place.height) - place.height
-            let clip = scroller.contentView
-            var frame = clip.bounds
-            frame.origin.y = y
-            clip.scroll(to:clip.constrainBoundsRect(frame).origin)
-            scroller.reflectScrolledClipView(clip)
+            scroller.move(to: y)
             if row == nil && again {
                 self.place = place
                 self.settle(again:false)
@@ -135,10 +135,11 @@ extension DesktopStore {
             restore(old)
         }
     }
-    func scrollTo(_ id: String) {
+    func scrollTo(_ id: String, position: ReadingPosition? = nil) {
         if page == .raw, query.isEmpty, !records.openGroups.isEmpty, rowFrames[id] == nil,
            let parent = recordParent(of: id) { records.landing = parent }
         scrollID = id
+        scrollPosition = position
         scrollTick += 1
     }
     func goTo(_ part:Passage) {
@@ -151,6 +152,7 @@ extension DesktopStore {
     }
     func changedTime() {
         guard !restoring else { return }
+        scrollID = ""
         if page == .clips || page == .raw {
             // 日期和内容筛选互相独立，换一天时保留已选条件。
             records.resetRaw()
@@ -173,7 +175,7 @@ extension DesktopStore {
                 item.reader = noteIndex[id]
                 if item.reader == nil {
                     item.section = ""; item.toggles = []; item.target = nil
-                    item.anchor = nil; item.readingY = nil; item.term = ""
+                    item.anchor = nil; item.position = nil; item.term = ""
                 }
             }
             return item
@@ -359,37 +361,96 @@ extension HistoryDay {
     static func clockOrSeconds(_ s: Int) -> String { s % 60 == 0 ? clock(s) : clocks(s) }
 }
 
-/// 只有当前定位行挂一个标记。长列表切换、展开和工具栏收起有时会跨两次布局。
-/// 在布局后确认命中行确实可见，避免仅选中了数据却仍停在列表开头。
-private struct RowMark: NSViewRepresentable {
-    let id: String, tick: Int
-    let store: DesktopStore
-    final class Marker: NSView {
-        var last = -1
-        override func hitTest(_ point:NSPoint) -> NSView? { nil }
+private extension NSScrollView {
+    func move(to y: CGFloat) {
+        let clip = contentView
+        var frame = clip.bounds
+        frame.origin.y = y
+        clip.scroll(to:clip.constrainBoundsRect(frame).origin)
+        reflectScrolledClipView(clip)
     }
-    func makeNSView(context: Context) -> Marker { Marker() }
-    func updateNSView(_ view:Marker,context:Context) {
-        guard view.last != tick else { return }
-        view.last = tick
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.14) { [weak view] in
-            guard let view, store.scrollTick == tick, store.scrollID == id,
-                  let scroller = view.enclosingScrollView, let doc = scroller.documentView else { return }
-            let row = view.convert(view.bounds,to:doc)
-            let bounds = scroller.contentView.bounds
-            let dateHeader = id.hasPrefix("day") && store.page == .summary
-            if dateHeader && store.target != id { return }
-            if dateHeader || !bounds.contains(NSPoint(x:row.midX, y:row.minY+4)) || !bounds.contains(NSPoint(x:row.midX, y:row.maxY-4)) {
-                let inset = dateHeader ? 8 : min(86,bounds.height*0.2)
-                let y = doc.isFlipped ? row.minY - inset : row.maxY + inset - bounds.height
-                let clip = scroller.contentView
-                clip.scroll(to:clip.constrainBoundsRect(NSRect(x:0,y:y,width:bounds.width,height:bounds.height)).origin)
-                scroller.reflectScrolledClipView(clip)
-            }
+}
 
+/// Only the scroll view follows a new request. The destination rows report
+/// their positions, without all subscribing to the selected identifier.
+struct PageNavigation: ViewModifier {
+    let store: DesktopStore
+    let scroll: ScrollViewProxy
+    let page: String
+    @State private var previous = 0
+    private struct Request: Equatable {
+        let page: String
+        let tick: Int
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { event in
+                guard let view = event.object as? NSScrollView, view === store.scroller else { return }
+                store.scrollID = ""
+                store.reading.pendingY = nil
+                store.place = nil
+            }
+            .task(id: Request(page:page, tick:store.scrollTick)) {
+                guard !Task.isCancelled else { return }
+                // A new page without an explicit target starts at the top.
+                // Never ask the proxy to go there as well as restoring a row.
+                let tick = store.scrollTick
+                let explicit = !store.scrollID.isEmpty && previous != tick
+                previous = tick
+                if explicit {
+                    await move(to: store.scrollID, tick:tick, position: store.scrollPosition)
+                } else {
+                    scroll.scrollTo("top", anchor:.top)
+                }
+            }
+    }
+
+    private func move(to id: String, tick: Int, position: ReadingPosition?) async {
+        let date = id.hasPrefix("day") && store.page == .summary
+        let top = date || id == "top" || id.hasPrefix("para")
+        let selected = store.target == id || store.records.selection == id || !store.query.isEmpty
+        let anchor: UnitPoint? = top ? .top : (selected ? UnitPoint(x:0.5, y:0.25) : nil)
+        // A lazy container may first need the enclosing day, then the
+        // destination itself. Stop as soon as the real frame is available.
+        let day = store.page == .summary && store.scale != .day && store.reader == nil &&
+            store.query.isEmpty && !store.byTopic ? store.noteIndex.row(id)?.day : nil
+        if store.page == .raw && selected && position == nil {
+            scroll.scrollTo(id, anchor:anchor)
+        }
+        for pass in 0..<3 {
+            await Task.yield()
+            guard !Task.isCancelled, tick == store.scrollTick, id == store.scrollID else { return }
+            store.scroller?.window?.contentView?.layoutSubtreeIfNeeded()
+            if let view = store.scroller {
+                let bounds = view.contentView.bounds
+                if let position, position.row == nil {
+                    view.move(to:position.y)
+                    return
+                }
+                if id == "top" { view.move(to:0); return }
+                if let frame = store.rowFrame(id, in:view) {
+                    if let saved = position?.row {
+                        view.move(to:frame.minY - saved.offset)
+                    } else if top || selected || frame.minY < bounds.minY || frame.maxY > bounds.maxY {
+                        let room = max(0, bounds.height - frame.height)
+                        let inset = date ? 8 : top ? 0 : selected ? room * 0.25 : min(86, bounds.height * 0.2)
+                        view.move(to:frame.minY - inset)
+                    }
+                    return
+                }
+            }
+            if pass == 0, let day {
+                scroll.scrollTo("day\(max(day, store.days.first ?? day))", anchor:.top)
+            } else if pass < 2 {
+                scroll.scrollTo(id, anchor:anchor)
+            } else if let position {
+                store.scroller?.move(to:position.y)
+            }
         }
     }
 }
+
 /// Where a row is, asked of the view itself. What SwiftUI reports about it
 /// stays away for a row that goes and comes back to the same place.
 private struct RowSpot: NSViewRepresentable {
@@ -406,6 +467,13 @@ private struct RowSpot: NSViewRepresentable {
     func updateNSView(_ view:Spot, context:Context) { view.id = id }
 }
 extension DesktopStore {
+    fileprivate func rowFrame(_ id: String, in scroller: NSScrollView) -> CGRect? {
+        guard let doc = scroller.documentView else { return nil }
+        for case let spot as RowSpot.Spot in rowSpots.allObjects where spot.id == id && spot.enclosingScrollView === scroller {
+            return spot.convert(spot.bounds, to:doc)
+        }
+        return nil
+    }
     /// The rows that are laid out, in the coordinates of the page.
     var rowFrames: [String:CGRect] {
         rowSpots.allObjects.reduce(into:[:]) { out, view in
@@ -416,12 +484,7 @@ extension DesktopStore {
 }
 extension View {
     @MainActor func destination(_ id:String,_ store:DesktopStore) -> some View {
-        background {
-            if store.scrollID == id {
-                RowMark(id:id,tick:store.scrollTick,store:store).allowsHitTesting(false)
-            }
-        }
-        .background { RowSpot(id:id,store:store).allowsHitTesting(false).accessibilityHidden(true) }
-        .id(id)
+        background { RowSpot(id:id,store:store).allowsHitTesting(false).accessibilityHidden(true) }
+            .id(id)
     }
 }

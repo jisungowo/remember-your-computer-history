@@ -127,7 +127,8 @@ final class DesktopStore {
     var dialog: Dialog?
     @ObservationIgnored var beforeSearch = [Location]()
     @ObservationIgnored var restoring = false
-    var scrollID = "top"
+    @ObservationIgnored var scrollID = "top"
+    @ObservationIgnored var scrollPosition: ReadingPosition?
     @ObservationIgnored weak var readerMarker:NSView?
     @ObservationIgnored weak var pageMarker:NSView?
     @ObservationIgnored var savedPages = [Page: PageVisit]()
