@@ -424,6 +424,7 @@ public final class CaptureSession {
         guard collecting, !observing else { return }
         let started = revision
         syncPins()
+        guard started == revision, collecting else { return }
         let time = Moment(time)
         defer { if started == revision && collecting { refreshInactiveMice() } }
         try observeSystem(at: time)
@@ -1461,13 +1462,15 @@ public final class CaptureSession {
             // Going through all running applications takes a while. The system says when one comes or goes.
             if appsWatch == nil {
                 appsWatch = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
-                    DispatchQueue.main.async { self?.pinsDue = nil }
+                    DispatchQueue.main.async { [weak self] in self?.pinsDue = nil }
                 }
             }
             if pins != nil, let pinsDue, ContinuousClock.now < pinsDue { return }
             pinsDue = .now + .seconds(10)
         }
+        let started = revision
         if pins == nil { pins = makePins(inline: false) }
+        guard let owner = pins else { return }
         if configuration.recordKeyboardText { KeyLayout.shared.start() }
         var apps: [AppInfo] = []
         for process in AppInfo.running(in: configuration) where process.processIdentifier > 0 && !process.isTerminated {
@@ -1476,22 +1479,29 @@ public final class CaptureSession {
         }
         let attached = AppInfo.attached(in: configuration)
         apps += (attached.dock + attached.surfaces).filter { !apps.contains($0) }
-        pins?.sync(apps, keys: configuration.observesKeys && status.permissions.inputMonitoring == true)
+        guard revision == started, pins === owner else { return }
+        owner.sync(apps, keys: configuration.observesKeys && status.permissions.inputMonitoring == true)
+        guard revision == started, pins === owner else { return }
         // The results below a search field are announced like candidates.
         let lists = attached.methods + attached.surfaces.filter { $0.bundle == "com.apple.Spotlight" || $0.drawsForOthers }
         candidates.removeAll { watch in !lists.contains(watch.app) }
         for method in lists where !candidates.contains(where: { $0.app == method }) && candidateAttempts[method.pid, default: 0] < 5 {
+            guard revision == started, pins === owner else { return }
             // An input method that just started may not accept the first request.
             candidateAttempts[method.pid, default: 0] += 1
-            if let watch = CandidateWatch(method, changed: { [weak self] list in
-                guard let self, self.collecting else { return }
+            let watch = CandidateWatch(method) { [weak self, weak owner] list in
+                guard let self, let owner, self.collecting, self.revision == started, self.pins === owner else { return }
                 if method.surface {
-                    self.pins?.selected(list, app: method)
+                    owner.selected(list, app: method)
                     return
                 }
-                guard !self.blocked, let front = AppInfo.frontmost(in: self.configuration) else { return }
-                self.pins?.candidate(list, of: method, into: front)
-            }) {
+                guard !self.blocked, let front = AppInfo.frontmost(in: self.configuration),
+                      self.revision == started, self.pins === owner else { return }
+                owner.candidate(list, of: method, into: front)
+            }
+            // Adding the notification can itself process a pause or stop.
+            guard revision == started, pins === owner else { return }
+            if let watch {
                 candidates.append(watch)
                 candidateAttempts[method.pid] = 0
             } else if light { pinsDue = .now + .seconds(1) }

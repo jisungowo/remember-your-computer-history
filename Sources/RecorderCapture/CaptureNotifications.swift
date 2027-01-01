@@ -248,12 +248,18 @@ final class CaptureNotifications {
         let newFocus = name == kAXFocusedWindowChangedNotification || name == kAXFocusedUIElementChangedNotification
         // Only a revalidated control within the same window can keep its
         // scope. A focused-window change always invalidates the old one.
-        if newFocus && !(name == kAXFocusedUIElementChangedNotification && sameFocus?(element) == true) {
+        // The focus check can itself run AX and deliver a new scope. An
+        // older notification must not touch a successor's timers or editor.
+        let started = attempt
+        let unchanged = name == kAXFocusedUIElementChangedNotification && sameFocus?(element) == true
+        guard started == attempt else { return }
+        if newFocus && !unchanged {
             afterClick = nil
             selectedList = nil
             focusRevision &+= 1
             // Cancel before batching. Even a brief focus excursion ends an edit.
             contentChanged?(nil, name)
+            guard started == attempt else { return }
         }
         if name == kAXMenuOpenedNotification {
             menuOpened?(element)
@@ -263,6 +269,7 @@ final class CaptureNotifications {
         if Self.listNames.contains(name) { announced?(element, .list) }
         else if name == kAXSelectedTextChangedNotification { announced?(element, .text) }
         else if name == kAXFocusedWindowChangedNotification { announced?(element, .window) }
+        guard started == attempt else { return }
         if name == kAXSelectedTextChangedNotification || Self.listNames.contains(name) {
             pendingSelection = name
             // Bound postponement during a continuous drag. Read the live

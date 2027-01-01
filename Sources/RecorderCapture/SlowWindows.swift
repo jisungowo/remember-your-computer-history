@@ -147,7 +147,9 @@ final class WindowReading: @unchecked Sendable {
 final class SlowWindows {
     private var windows: [AXUIElement] = []
     private(set) var current: (window: AXUIElement, reading: WindowReading, until: ContinuousClock.Instant)?
-    private var job: (window: AXUIElement, stop: Stop)?
+    // Keep delivery on the main actor. Only the cancellation flag and
+    // the window being read need to cross to the worker.
+    private var job: (window: AXUIElement, stop: Stop, done: @MainActor (WindowReading) -> Void)?
     private var again = false
     private let queue = DispatchQueue(label: "recorder.window", qos: .utility)
 
@@ -189,23 +191,26 @@ final class SlowWindows {
             cancel()
         }
         let stop = Stop()
-        job = (window, stop)
+        job = (window, stop, done)
         again = false
         nonisolated(unsafe) let target = window
         queue.async { [weak self] in
             // What an action leads to is drawn first.
             if gently { usleep(150_000) }
             let reading = WindowReading(window: target, app: app, gently: gently) { stop.isSet }
-            DispatchQueue.main.async {
-                guard let self, !stop.isSet, self.job?.stop === stop else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !stop.isSet, let job = self.job, job.stop === stop else { return }
                 self.job = nil
                 self.current = (target, reading, .now + .seconds(2))
                 // An application that answers quickly again is read directly.
                 if reading.complete, gently ? reading.work < .milliseconds(40) : reading.duration < .milliseconds(400) { self.windows.removeAll { $0 == target } }
                 let repeats = self.again
-                done(reading)
+                job.done(reading)
+                // Delivery can cancel collection, move to a new window or
+                // finish another job. Never clear or reschedule over it.
+                guard self.current?.reading === reading else { return }
                 self.current = nil
-                if repeats { self.collect(target, app: app, gently: gently, done: done) }
+                if repeats && self.job == nil { self.collect(target, app: app, gently: gently, done: job.done) }
             }
         }
     }
