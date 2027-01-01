@@ -629,8 +629,10 @@ func press(_ view: NSView, _ label: String) -> Bool {
     let action = #selector(NSAccessibilityButton.accessibilityPerformPress)
     return walk(view) { item, ask in
         guard ask("accessibilityLabel") as? String == label,
-              let role = ask("accessibilityRole") as? String, role == "AXButton" || role == "AXLink",
+              let role = ask("accessibilityRole") as? String, role == "AXButton" || role == "AXLink" || role == "AXCheckBox",
               item.responds(to: action) else { return false }
+        if item.responds(to: Selector("isAccessibilityEnabled")),
+           item.value(forKey: "accessibilityEnabled") as? Bool == false { return false }
         _ = item.perform(action)
         return true
     }

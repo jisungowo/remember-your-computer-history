@@ -187,8 +187,9 @@ private struct AssistantAccess: View {
             else {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(found, id: \.agent) { item in row(item) }
-                }.padding(Look.inset)
+                }.padding(Look.inset).disabled(busy)
             }
+            // Editing a connection locks the other edits, never this read-only list.
             if !first {
                 OtherAssistants(items: catalog.filter { !$0.found }.map(\.agent), columns: columns)
             }
@@ -202,6 +203,7 @@ private struct AssistantAccess: View {
                 Button(L("不用", "Skip")) { change { store in store.keep { $0.declined.insert(agent.rawValue) }; return Agents.Report() } }
                 Button(L("好", "OK")) { change { $0.addHint(agent, to: file) } }
             }.controlSize(.small).font(Look.meta).foregroundStyle(.secondary).padding(.horizontal, Look.inset)
+                .disabled(busy)
         }
         let issues = left + catalog.compactMap(\.doubt).filter { !left.contains($0) }
         if !issues.isEmpty {
@@ -241,8 +243,8 @@ private struct AssistantAccess: View {
             if !first { header }
             grid
             messages
-            if seen != nil { actions }
-        }.disabled(busy)
+            if seen != nil { actions.disabled(busy) }
+        }
         .onAppear { visible = true; if let last = live.assistants { show(last) }; look() }
         .onDisappear { visible = false; looking?.cancel() }
         // The window already reports app activation through outside.

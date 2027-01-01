@@ -6,6 +6,10 @@ import SwiftUI
 private final class AssistantProbes: @unchecked Sendable {
     private let lock = NSLock()
     private var onMain = false, probes = 0, inquiries = 0
+    private var hold: DispatchSemaphore?
+    func holdNextListing(until gate: DispatchSemaphore) {
+        lock.withLock { hold = gate }
+    }
     func askKeeper() -> Resident.Keeper {
         lock.withLock {
             inquiries += 1
@@ -15,10 +19,14 @@ private final class AssistantProbes: @unchecked Sendable {
     }
     var asked: Int { lock.withLock { inquiries } }
     func record(_ bundle: String? = nil) {
-        lock.withLock {
-            if bundle == "com.anthropic.claudefordesktop" { probes += 1 }
+        let gate = lock.withLock { () -> DispatchSemaphore? in
             onMain = onMain || Thread.isMainThread
+            guard bundle == "com.anthropic.claudefordesktop" else { return nil }
+            probes += 1
+            defer { hold = nil }
+            return hold
         }
+        if let gate, !Thread.isMainThread { _ = gate.wait(timeout: .now() + 10) }
     }
     var listings: Int { lock.withLock { probes } }
     var usedMain: Bool { lock.withLock { onMain } }
@@ -186,6 +194,29 @@ func checkSetup(in parent: URL) async throws {
                 let pressed = press(view, button)
                 let closed = try await showsOthers(false)
                 expect(pressed && closed, "the other assistants open and close on successive presses in \(language)")
+
+                // Pause the readback of an edit. Its controls must stay locked,
+                // but reading the names of other assistants is independent.
+                let revision = live.outside, previous = probes.listings
+                let gate = DispatchSemaphore(value: 0)
+                do {
+                    defer { gate.signal() }
+                    probes.holdNextListing(until: gate)
+                    guard press(view, Agent.codex.name) else {
+                        expect(false, "can edit the assistant in the test home")
+                        continue
+                    }
+                    try await wait { probes.listings > previous }
+                    view.layoutSubtreeIfNeeded()
+                    let locked = !press(view, Agent.codex.name)
+                    let opened = press(view, button)
+                    let displayed = try await showsOthers(true)
+                    expect(locked && opened && displayed && live.outside == revision && probes.onlyBackground,
+                           "can inspect other assistants during an edit in \(language) (locked \(locked), opened \(opened), visible \(displayed))")
+                }
+                try await wait { live.outside != revision }
+                let retained = try await showsOthers(true)
+                expect(retained && probes.listings == previous + 1, "edit completion preserves the open list in \(language)")
                 continue
             }
             if tab == .recording {
