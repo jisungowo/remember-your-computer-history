@@ -361,6 +361,10 @@ struct ReaderView:View {
                     .background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
             }
             AppList(apps:note.apps)
+            if store.reading.unavailable {
+                Empty(title: store.failure.isEmpty ? L("无法读取摘要", "Summary unavailable") : store.failure,
+                      text: Words.summaries.pressRToTryAgain)
+            }
             ForEach(document?.sections ?? []) { paragraph in
                 if paragraph.id == document?.firstCompact { Divider() }
                 section(paragraph)

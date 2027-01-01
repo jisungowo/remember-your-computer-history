@@ -417,7 +417,7 @@ func words(_ view: NSView) -> String {
 private func summariesStay(_ place: URL) async throws -> [String] {
     let folder = place.appendingPathComponent("Mac History/Data.noindex/Memory/resources")
     func write(_ time: String, _ title: String) throws {
-        let text = "---\ntitle: \(title)\ndescription: 你核对了周报，补上了缺的数字，又把两处说法改成一致。\napplications: [com.apple.finder]\n---\n核对周报。"
+        let text = "---\ntitle: \(title)\ndescription: 你核对了周报，补上了缺的数字，又把两处说法改成一致。\napplications: [com.apple.finder]\n---\n## \(time)\n\(title) 的正文。"
         try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, Day.at(time))))
     }
     let at = try Reading(place) { _ in
@@ -464,16 +464,44 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     at.expect(store.notes.count == 17 && row != nil && abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 && at.y > 600, "summaries: a new one moves none that is in view (\(at.y))")
     // One that is written anew while it is read.
     guard let note = store.notes.first(where: { $0.title == "核对周报 3" }) else { at.expect(false, "summaries: the one to read is there"); return at.problems }
-    // Navigation can overtake the file read. Only the last selected
-    // summary can supply either paragraphs or menu items.
-    if let other = store.notes.first, other != note {
-        store.openNote(other)
-        store.back()
+    // Let an old read return after a different document has been shown.
+    guard let other = store.notes.first, other != note else { throw PrivateFile.invalid }
+    let reader = SummaryReader()
+    var pending: CheckedContinuation<ReaderDocument?, Never>?
+    await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+        reader.show(other, in: store) { _ in
+            await withCheckedContinuation { waiting in
+                pending = waiting
+                started.resume()
+            }
+        }
     }
+    let late = reader.task
+    reader.show(note, in: store)
+    await reader.task?.value
+    pending?.resume(returning: ReaderDocument(other))
+    await late?.value
+    let section = reader.document?.sections.first
+    at.expect(section?.title == "08:45" && section?.text == ["核对周报 3 的正文。"],
+              "summaries: a late return cannot replace the later text or outline")
     store.openNote(note)
     try await at.pass(0.4)
-    at.expect(store.reading.document?.sections.flatMap(\.text) == Passage.read(note.body).flatMap(\.text),
-              "summaries: rapid navigation shows only the last selected text")
+    // A failed enumeration must hide the old text. Restoring the very same
+    // directory and marks must still allow it to be opened on the next read.
+    let aside = place.appendingPathComponent("Aside")
+    try FileManager.default.moveItem(at: folder, to: aside)
+    try PrivateFile.create(Data("unavailable".utf8), at: folder)
+    store.reload(.notes)
+    for _ in 0..<100 where store.loading { try await at.pass(0.025) }
+    at.expect(!store.failure.isEmpty && store.reading.unavailable && store.reading.document == nil,
+              "summaries: an unreadable folder invalidates the text and outline")
+    try FileManager.default.removeItem(at: folder)
+    try FileManager.default.moveItem(at: aside, to: folder)
+    store.reload(.notes)
+    for _ in 0..<100 where store.loading { try await at.pass(0.025) }
+    await store.reading.task?.value
+    at.expect(store.reading.document?.sections.first?.title == "08:45" && !store.reading.unavailable,
+              "summaries: retry with an unchanged file recovers the reader")
     try PrivateFile.replace(note.url, with: Data("---\ntitle: 改过的周报\ndescription: 你又核对了一次。\napplications: [com.apple.finder]\n---\n新的正文。".utf8))
     try await at.comeBack()
     at.expect(store.reader?.title == "改过的周报" && store.reading.document?.sections.first?.text == ["新的正文。"],

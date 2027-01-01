@@ -46,8 +46,9 @@ struct ReaderDocument: Sendable {
     let sections: [Passage]
     let firstCompact: Int?
 
-    init(_ note: Note) {
-        let original = Passage.read(note.body)
+    init?(_ note: Note) {
+        guard let body = Notes.body(note) else { return nil }
+        let original = Passage.read(body)
         let folded = original.filter(\.compact)
         firstCompact = folded.first?.id
         sections = original.filter { !$0.compact } + folded
@@ -60,22 +61,35 @@ struct ReaderDocument: Sendable {
 final class SummaryReader {
     private(set) var note: Note?
     private(set) var document: ReaderDocument?
-    @ObservationIgnored private var task: Task<Void, Never>?
+    private(set) var unavailable = false
+    @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored var pendingY: CGFloat?
 
-    func show(_ next: Note?, in store: DesktopStore) {
-        guard next != note else { return }
+    func invalidate() {
+        task?.cancel()
+        task = nil
+        document = nil
+        unavailable = note != nil
+    }
+
+    func show(_ next: Note?, in store: DesktopStore,
+              load: @escaping @MainActor (Note) async throws -> ReaderDocument? = { note in
+                  try await DesktopQuery.read { _ in ReaderDocument(note) }
+              }) {
+        guard next != note || unavailable else { return }
         task?.cancel()
         task = nil
         pendingY = note?.id == next?.id ? store.readerMarker?.enclosingScrollView?.contentView.bounds.origin.y : nil
         note = next
         document = nil
+        unavailable = false
         guard let next else { return }
         task = Task { [weak self, weak store] in
-            guard let loaded = try? await DesktopQuery.read({ _ in ReaderDocument(next) }),
-                  !Task.isCancelled, let self, self.note == next, let store else { return }
-            document = loaded
+            let loaded = try? await load(next)
+            guard !Task.isCancelled, let self, self.note == next, let store else { return }
             task = nil
+            guard let loaded else { invalidate(); return }
+            document = loaded
             // Restore only after the target paragraphs exist, including
             // when a slow disk read outlasts the original navigation.
             let offset = pendingY

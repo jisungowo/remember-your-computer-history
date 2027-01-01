@@ -9,7 +9,7 @@ struct Note: Identifiable, Hashable, Sendable {
     let readable: Bool
     var url: URL { file.url }
     let id: String
-    fileprivate init(file: SummaryFile, mark: Notes.Mark?, readable: Bool) {
+    init(file: SummaryFile, mark: Notes.Mark?, readable: Bool) {
         self.file = file
         self.mark = mark
         self.readable = readable
@@ -28,7 +28,7 @@ struct Note: Identifiable, Hashable, Sendable {
     var detail: String {
         readable ? (file.head?.detail ?? "") : L("文件可能已移除或无权访问，请刷新后重试。", "File missing or inaccessible. Refresh to try again.")
     }
-    var body: String { Notes.body(self) }
+    var body: String { Notes.body(self) ?? "" }
     static func == (a: Note, b: Note) -> Bool { a.file == b.file && a.mark == b.mark && a.readable == b.readable }
     func hash(into hasher: inout Hasher) { hasher.combine(url); hasher.combine(mark) }
     func holds(_ short: Note) -> Bool {
@@ -38,7 +38,7 @@ struct Note: Identifiable, Hashable, Sendable {
 
 enum Notes {
     /// A write can replace the contents without changing the file's name.
-    fileprivate struct Mark: Hashable {
+    struct Mark: Hashable {
         let inode: ino_t
         let size: off_t
         let seconds, nanos: Int
@@ -95,11 +95,11 @@ enum Notes {
 
     /// The reader, search and local topic view ask for text only when needed.
     /// A deleted or replaced file must not surface from a cached search hit.
-    fileprivate static func body(_ note: Note) -> String {
-        guard let mark = note.mark, note.readable, mark == Mark(note.url) else { return "" }
+    static func body(_ note: Note) -> String? {
+        guard let mark = note.mark, note.readable, mark == Mark(note.url) else { return nil }
         let key = "\(note.url.path)#\(mark.inode)/\(mark.size)/\(mark.seconds)/\(mark.nanos)" as NSString
         if let text = bodies.object(forKey: key) { return text as String }
-        guard let text = note.file.text, mark == Mark(note.url) else { return "" }
+        guard let text = note.file.text, mark == Mark(note.url) else { return nil }
         let result: String
         if text.hasPrefix("---\n"), let close = text.range(of: "\n---\n") {
             result = String(text[close.upperBound...])

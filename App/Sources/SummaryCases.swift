@@ -695,13 +695,18 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     try require(listed == "Not 2026-01-05T09-00-00-zzzz-15min-memory-summary.md\n## Citations\n\n- `/x/2026-01-05T10-00-00-abcd-15min-memory-summary.md`\n- 2026-01-05T10-15-00-efgh-15min-memory-summary.md\n- 2026-01-05T10-15-00-efgh-15min-memory-summary.md\n- /L\(file)\n- notes.txt", #line)
     try require(!SummaryFile.valid("---\ntitle: A\ndescription: B\napplications: []\n---\n## Memory summary\n## Recording summary\n## Citations") && SummaryFile.valid(note), #line)
 
-    // The line of a year is put together in a moment.
+    // Exercise the actual window index and folding path with 12,000
+    // headings. Check the time boundaries as well as the result count.
     let year = (0..<12_000).map { index -> SummaryFile in
         let level = index % 24 == 0 ? SummaryLevel.long : .short, start = Date(timeIntervalSince1970: 1_767_225_600 + Double(index) * 900)
         return SummaryFile(URL(fileURLWithPath: "/x/" + SummaryFile.name(level, level.start(start))))!
     }.map { file in var file = file; file.head = .init(title: "A", detail: "B", apps: []); return file }
+    let yearNotes = year.reversed().map { Note(file: $0, mark: nil, readable: true) }
     let began = Date()
-    try require(SummaryFile.timeline(year).count == 500 && Date().timeIntervalSince(began) < 1, #line)
+    let index = NoteIndex(newestFirst: yearNotes)
+    let shown = Notes.timeline(index.overlapping(year[0].start ..< year[year.count - 1].end))
+    let elapsed = Date().timeIntervalSince(began)
+    try require(shown.count == 500 && shown.allSatisfy(\.long) && shown.last?.id == year[0].id && elapsed < 1, #line)
 }
 
 extension Live.Run {

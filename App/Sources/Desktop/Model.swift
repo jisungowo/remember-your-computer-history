@@ -185,7 +185,11 @@ final class DesktopStore {
                 refreshVisits()
                 if moves { settle() }
                 if let old = reader { reader = noteIndex[old.id] }
-            } catch { guard !Task.isCancelled else { return }; failure = L("无法读取摘要文件。请检查电脑历史的数据目录。","Couldn’t read summaries. Check your data folder.") }
+            } catch {
+                guard !Task.isCancelled else { return }
+                reading.invalidate()
+                failure = L("无法读取摘要文件。请检查电脑历史的数据目录。","Couldn’t read summaries. Check your data folder.")
+            }
             now = Date(); loading = false
             versions.notes += 1
             if due.contains(.others) { versions.records += 1; versions.statistics += 1 }
