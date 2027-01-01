@@ -62,7 +62,7 @@ struct Uninstaller {
         "\(counted(records))。删了就找不回来。从现在到应用退出之间新记下的也一起删" + (records.unread > 0 ? "；另有 \(records.unread) 处读不出来，没有算在条数里，也会去删，删不掉的会列出来" : "")
     }
     func plan(_ records: Stock, deleting: Bool = false) -> String {
-        let connected = agents.map { agents in agents.found.filter(agents.connected).map(\.name) } ?? []
+        let connected = agents?.catalog.filter { $0.state == .on }.map(\.agent.name) ?? []
         return """
         会去掉：
         - 应用 \(place.app.path) 和换下来的旧版本；

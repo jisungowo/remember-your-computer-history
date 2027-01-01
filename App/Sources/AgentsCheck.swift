@@ -196,7 +196,7 @@ private func checkOthers(_ parent: URL, _ require: (Bool, String) throws -> Void
             try require((text(".dsh/skills/mac-history/SKILL.md") == "skill") == (agent == .dsh) && everything().count == (own == nil ? 2 : was.count), "and nowhere else")
             let once = settings.flatMap(text)
             _ = agents.connect(agent)
-            try require(settings.flatMap(text) == once && agents.withoutHint.isEmpty, "twice changes nothing")
+            try require(settings.flatMap(text) == once && Agents.Seen(agents).silent.isEmpty, "twice changes nothing")
             try require(agents.disconnect(agent).left.isEmpty && agents.state(agent) == .off && everything() == was && (own == nil || (settings.flatMap(text) == own && text(instructions) == "Mine.\n")), "and taken away to the byte")
         }
     }
@@ -234,7 +234,7 @@ private func checkOthers(_ parent: URL, _ require: (Bool, String) throws -> Void
     agents = fresh()
     try put(".claude/CLAUDE.md", "Mine.\n")
     let borrowed = agents.connect(.opencode)
-    try require(!files.fileExists(atPath: file(".config/opencode/AGENTS.md").path) && text(".claude/CLAUDE.md") == "Mine.\n" && borrowed.said.contains { $0.contains("CLAUDE.md") } && agents.withoutHint.isEmpty,
+    try require(!files.fileExists(atPath: file(".config/opencode/AGENTS.md").path) && text(".claude/CLAUDE.md") == "Mine.\n" && borrowed.said.contains { $0.contains("CLAUDE.md") } && Agents.Seen(agents).silent.isEmpty,
                 "no file is made that would hide the instructions of the user from it")
     // Pi reads the first of three.
     for (name, first) in [("CLAUDE.md", ".pi/agent/CLAUDE.md"), ("AGENTS.override.md", ".pi/agent/AGENTS.override.md")] {
@@ -420,7 +420,7 @@ private func checkHints(_ home: URL, _ require: (Bool, String) throws -> Void) t
     let made = agents.connect(.claude)
     try require(text(claude) == sentence + "\n" && made.said.count == 1 && made.said[0].contains("~/.claude/CLAUDE.md") && made.left.isEmpty, "the sentence is added, and where is said")
     _ = agents.connect(.claude)
-    try require(text(claude) == sentence + "\n" && agents.withoutHint.isEmpty, "never twice")
+    try require(text(claude) == sentence + "\n" && Agents.Seen(agents).silent.isEmpty, "never twice")
     try require(agents.disconnect(.claude).left.isEmpty && !files.fileExists(atPath: claude.path), "a file that was made for it goes with it")
     // One that was there, empty or not, stays.
     for own in ["", "Answer in Chinese.\n", "\r\nNo end of line\r\n- a\r\n"] {
@@ -439,14 +439,14 @@ private func checkHints(_ home: URL, _ require: (Bool, String) throws -> Void) t
     let mine = "Use mac_history_search when I ask.\n"
     try put(claude, mine)
     _ = agents.connect(.claude)
-    try require(text(claude) == mine && agents.withoutHint.isEmpty, "nothing is added where the user speaks of it already")
+    try require(text(claude) == mine && Agents.Seen(agents).silent.isEmpty, "nothing is added where the user speaks of it already")
     let left = agents.disconnect(.claude).left
     try require(text(claude) == mine && left.count == 1 && left[0].contains("CLAUDE.md"), "their own words stay, and that is said")
     // Codex gets both access paths and no sentence, even on reconnect or update.
     let skill = home.appendingPathComponent(".agents/skills/mac-history/SKILL.md")
     let config = home.appendingPathComponent(".codex/config.toml")
     try require(agents.connect(.codex).left.isEmpty && text(skill) == "skill" && text(config)?.contains("[mcp_servers.mac-history]") == true &&
-                text(codex) == nil && text(first) == nil && agents.hintFile(.codex).isEmpty && agents.withoutHint.isEmpty, "no Codex instructions are created or proposed")
+                text(codex) == nil && text(first) == nil && agents.hintFile(.codex).isEmpty && Agents.Seen(agents).silent.isEmpty, "no Codex instructions are created or proposed")
     try put(codex, "usual\n")
     try put(first, "special\n")
     agents.keep { $0.declined.insert("codex") }
@@ -461,7 +461,7 @@ private func checkHints(_ home: URL, _ require: (Bool, String) throws -> Void) t
     _ = agents.connect(.claude)
     try put(claude, "mine\n")
     agents.refresh()
-    try require(text(claude) == "mine\n" && agents.withoutHint == [.claude], "an update leaves the instructions alone, and says what is missing")
+    try require(text(claude) == "mine\n" && Agents.Seen(agents).silent.map(\.agent) == [.claude], "an update leaves the instructions alone, and says what is missing")
     chmod(claude.deletingLastPathComponent().path, 0o500)
     let failed = agents.connect(.claude).left
     chmod(claude.deletingLastPathComponent().path, 0o700)

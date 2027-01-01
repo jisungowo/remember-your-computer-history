@@ -228,6 +228,9 @@ struct Agents: Sendable {
     /// The sentence in the instructions of the user.
     private func hint(of agent: Agent) -> Found {
         guard let file = instructions(agent) else { return .nothing }
+        return hint(in: file)
+    }
+    private func hint(in file: URL) -> Found {
         do {
             guard let text = try OthersFiles.read(file) else { return .nothing }
             if OthersFiles.lines(text).contains(where: { Self.sentences.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) { return .ours }
@@ -240,7 +243,7 @@ struct Agents: Sendable {
 
     /// A local registration may outlive the program. It must still be possible
     /// to inspect and remove it. None of these checks runs a program or signs in.
-    enum Detection: String {
+    enum Detection: String, Sendable {
         case program, configuration, host, notFound
 
         var label: String {
@@ -252,8 +255,8 @@ struct Agents: Sendable {
             }
         }
     }
-    enum State { case on, off, unclear }
-    struct Listing {
+    enum State: Sendable { case on, off, unclear }
+    struct Listing: Sendable {
         let agent: Agent
         let detection: Detection
         let state: State
@@ -274,12 +277,19 @@ struct Agents: Sendable {
     }
     var found: [Agent] { catalog.filter(\.found).map(\.agent) }
     /// All that the window shows of them. Looks at many files.
-    struct Seen {
+    struct Seen: Sendable {
         let catalog: [Listing], chosen: Bool, silent: [(agent: Agent, file: String)]
         init(_ agents: Agents) {
+            let saved = agents.kept
             catalog = agents.catalog
-            chosen = agents.kept.chosen
-            silent = agents.withoutHint.map { ($0, agents.hintFile($0)) }
+            chosen = saved.chosen
+            // Reminders belong to exactly the connections in this listing.
+            // Any later change still checks the files again before writing.
+            silent = catalog.compactMap { row in
+                guard row.state == .on, !saved.declined.contains(row.agent.rawValue),
+                      let file = agents.instructions(row.agent), agents.hint(in: file) == .nothing else { return nil }
+                return (row.agent, agents.short(file))
+            }
         }
     }
 
@@ -323,8 +333,6 @@ struct Agents: Sendable {
     /// What is there and not understood, for the user.
     var doubts: [String] { Agent.allCases.filter { server(of: $0) == .unclear }.map(unclear) }
 
-    /// Connected, and without the sentence. Nobody adds it on their own.
-    var withoutHint: [Agent] { Agent.allCases.filter { connected($0) && hint(of: $0) == .nothing && instructions($0) != nil && !kept.declined.contains($0.rawValue) } }
     func hintFile(_ agent: Agent) -> String { instructions(agent).map(short) ?? "" }
 
     // MARK: Changing it
@@ -573,13 +581,13 @@ struct Agents: Sendable {
             print("Usage: --agents [connect|disconnect name ...|refresh]")
             return 2
         }
-        let catalog = agents.catalog
+        let seen = Seen(agents), catalog = seen.catalog
         for one in catalog where one.found {
             let state = [.on: "connected", .off: "not connected", .unclear: "unknown"][one.state] ?? ""
             print([one.agent.rawValue, one.agent.receiptName, state, one.detection.rawValue].joined(separator: "\t"))
         }
         for line in out.said + out.left + catalog.compactMap(\.doubt).filter({ !out.left.contains($0) }) { print(line) }
-        for agent in agents.withoutHint { print("\(agent.receiptName): \(agents.hintFile(agent)) does not have the reminder yet. To add it, run --agents connect \(agent.rawValue) again.") }
+        for (agent, file) in seen.silent { print("\(agent.receiptName): \(file) does not have the reminder yet. To add it, run --agents connect \(agent.rawValue) again.") }
         return out.left.isEmpty ? 0 : 1
     }
 }

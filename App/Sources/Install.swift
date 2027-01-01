@@ -417,7 +417,7 @@ struct Installer {
         let report = agents.connect(chosen)
         for line in report.said + report.left { say(line) }
         agents.keep { $0.chosen = true }
-        let active = agents.found.filter(agents.connected)
+        let active = agents.catalog.filter { $0.state == .on }.map(\.agent)
         say("可查记录的 AI：" + names(active) + "。" + (active.isEmpty ? "" : "Claude 桌面 App、Cursor 和 Antigravity 需要退出再打开，其他助手新开对话即可。"))
     }
 
@@ -434,15 +434,14 @@ struct Installer {
     static func update(_ agents: Agents, wanted: [Agent]?, asks: Bool, say: (String) -> Void, answer: (String) -> String?) {
         for line in agents.refresh() { say(line) }
         if let wanted { return connect(wanted, to: agents, say: say) }
-        let catalog = agents.catalog, yes = ["y", "yes", "是", "好"]
+        let seen = Agents.Seen(agents), catalog = seen.catalog, yes = ["y", "yes", "是", "好"]
         for line in catalog.compactMap(\.doubt) { say(line) }
         for one in catalog where one.detection == .host {
             say("仅找到 VS Code，未确认是否装有 \(one.agent.name)，不默认接上。可以在窗口里手动勾选。")
         }
         let suggested = catalog.filter(\.suggested)
         say("来查记录的 AI 没有变：" + names(catalog.filter { $0.state == .on }.map(\.agent)))
-        for agent in agents.withoutHint {
-            let place = agents.hintFile(agent)
+        for (agent, place) in seen.silent {
             guard asks else {
                 say("\(agent.name) 的全局说明 \(place) 里还没有那句提示，没有动它。先问用户，要加的话运行：\n  \"\(agents.executable)\" --agents connect \(agent.rawValue)")
                 continue
