@@ -46,6 +46,9 @@ final class CaptureNotifications {
     private var deactivation: NSObjectProtocol?
     private var observer: AXObserver?
     private var app: AppInfo?
+    // Registration can pump the run loop. Stopping or starting again for
+    // the same application retires the earlier attempt, even before a port exists.
+    private var attempt: UInt64 = 0
     private var missing: [String] = []
     private var attempts = 0
     private var registration: ((String, AXError) -> Void)?
@@ -156,7 +159,9 @@ final class CaptureNotifications {
                  menuOpened: @escaping (AXUIElement) -> Void) {
         if self.app != app { stopAX() }
         guard observer == nil else { return }
-        guard app.isCurrent(ownWindow: ownWindow) else { return }
+        attempt &+= 1
+        let started = attempt
+        guard app.isCurrent(ownWindow: ownWindow), attempt == started else { return }
         // A starting application can reject registration. Keep the bounded
         // poll usable and retry registration on the next fresh observation.
         self.app = app
@@ -172,7 +177,7 @@ final class CaptureNotifications {
             }
         }, &created)
         registration?("AXObserverCreate", result)
-        guard result == .success, let created else { return }
+        guard result == .success, let created, attempt == started else { return }
         self.observer = created
         self.sameFocus = sameFocus
         self.menuOpened = menuOpened
@@ -201,7 +206,7 @@ final class CaptureNotifications {
 
     func retryMissing(app: AppInfo, ownWindow: NSWindow?) {
         guard !missing.isEmpty, attempts > 0, let observer, self.app == app,
-              app.isCurrent(ownWindow: ownWindow) else { return }
+              app.isCurrent(ownWindow: ownWindow), self.observer === observer else { return }
         let application = AXUIElementCreateApplication(app.pid)
         let context = Unmanaged.passUnretained(self).toOpaque()
         let names = missing
@@ -209,6 +214,7 @@ final class CaptureNotifications {
         attempts -= 1
         for name in names {
             let status = registrationFailure?(name) ?? AXObserverAddNotification(observer, application, name as CFString, context)
+            guard self.observer === observer else { return }
             registration?(name, status)
             guard self.observer === observer else { return }
             // A running but busy host can fail just one request. Preserve
@@ -314,6 +320,7 @@ final class CaptureNotifications {
     }
 
     func stopAX() {
+        attempt &+= 1
         selectedList = nil
         afterClick = nil
         cancelRetry()

@@ -193,6 +193,23 @@ private func retryLimits(_ window: NSWindow, _ config: CaptureConfiguration, _ a
     try session.captureOwnAX(window: window)
     try check("a renewed observation scope can subscribe again after exhaustion",
               results[value]?.last == 0 && results["AXObserverCreate"] == [0, 0] && session.status.reason == nil)
+
+    // A run-loop call can end this scope and subscribe again for the
+    // very same application. The first registration must not win on return.
+    session.pause()
+    session.resume()
+    var first = [String](), renewed = [String]()
+    try session.watchOwnAXChanges(window: window, registration: { [weak session] name, _ in
+        first.append(name)
+        guard name == "AXObserverCreate", let session else { return }
+        session.pause()
+        session.resume()
+        try? session.watchOwnAXChanges(window: window, registration: { key, status in
+            if status == .success { renewed.append(key) }
+        })
+    })
+    try check("a superseded registration cannot replace its renewed scope",
+              first == ["AXObserverCreate"] && renewed.contains(value) && renewed.contains(focus))
 }
 
 /// Spec: capture.md 不记什么, 排除
