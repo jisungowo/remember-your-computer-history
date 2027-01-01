@@ -263,6 +263,25 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     await noted.go(notes)
     try require(noted.script.inputs.count == before + 1 && noted.sent.last == "05T10:15" && !noted.script.inputs.last!.contains("EARLIER NOTE"), #line)
 
+    // The short note is the sole source of an in-flight overview.
+    // Deleting it must revoke even a successful model reply.
+    let (source, parent) = try await new("Removed child", on:"05T06:00")
+    try source.click(["05T10:01"])
+    source.now = at("05T10:20")
+    await source.go(parent)
+    try require(source.sent == ["05T10:00"], #line)
+    var removed: Summaries.Deleted?
+    source.script.during = {
+        source.script.during = nil
+        removed = parent.delete(.short, at("05T10:00"))
+    }
+    source.now = at("05T12:02")
+    await source.go(parent)
+    try require(removed == .init() && source.sent == ["05T10:00", "05T06:00 long"] &&
+                SummaryFile.list(parent.resources).isEmpty, #line)
+    await source.go(parent)
+    try require(source.sent.count == 2 && SummaryFile.list(parent.resources).isEmpty, #line)
+
     // They went off, and that could not be kept. After a restart nothing of the time between is written.
     let (kept, on) = try await new("Kept")
     chmod(kept.memory.path, 0o500)
