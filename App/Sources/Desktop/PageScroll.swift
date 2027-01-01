@@ -169,7 +169,7 @@ struct PageNavigation: ViewModifier {
         // After a long jump, LazyVStack can replace its height estimates
         // even if the requested view existed. Check the destination after
         // layout has had a turn, stopping when two positions agree.
-        let lazyRows = date || day != nil
+        let lazyRows = date || day != nil || store.page == .clips && store.query.isEmpty && !top
         let count = lazyRows ? 6 : 3
         var previousY: CGFloat?
         for pass in 0..<count {

@@ -243,7 +243,8 @@ private struct RecordList: View {
         ForEach(days.keys.sorted(by:>),id:\.self) { day in
             let list = days[day] ?? []
             FlatSection(title:store.days.count > 1 ? HistoryDay.full(day) : "") {
-                RecordRows(store:store,rows:list,clips:clips)
+                if clips { ClipboardRows(store:store,rows:list) }
+                else { RecordRows(store:store,rows:list) }
             }
         }
     }
@@ -351,7 +352,7 @@ private struct ActivityRow:View {
         let rows = source.children(group,scope,store.records)
         let count = store.records.counts[group.id] ?? RecordsState.rawStep
         Box {
-            RecordRows(store:store,rows:rows.groups,clips:false)
+            RecordRows(store:store,rows:rows.groups)
             if !error.isEmpty {
                 HStack {
                     Text(error).foregroundStyle(.secondary)
@@ -372,12 +373,30 @@ private struct ActivityRow:View {
     }
 }
 
+// A copy and its divider have a single identity, including when the
+// copy is opened. Do not build the rest of the page before it is read.
+private struct ClipboardRows: View {
+    let store: DesktopStore
+    let rows: [RecordGroup]
+    var body: some View {
+        LazyVStack(alignment:.leading, spacing:0) {
+            ForEach(rows) { group in
+                VStack(alignment:.leading, spacing:0) {
+                    if group.id != rows.first?.id { Line(left:Look.inset + 25) }
+                    RecordRow(store:store,group:group,preview:group.hit.listPreview ?? "",clips:true)
+                        .equatable().destination(group.id,store)
+                }
+            }
+        }
+    }
+}
+
 private struct RecordRows:View {
     let store: DesktopStore
-    let rows:[RecordGroup], clips:Bool
+    let rows:[RecordGroup]
     var body:some View {
         ForEach(Array(rows.enumerated()),id:\.element.id) { i, group in
-            if i > 0 { Line(left:group.heading != nil ? 0 : Look.inset + (clips ? 25 : 0)) }
+            if i > 0 { Line(left:group.heading != nil ? 0 : Look.inset) }
             if let title = group.heading {
                 HStack(spacing:7) {
                     Icon(app:group.hit.app,size:15)
@@ -389,8 +408,8 @@ private struct RecordRows:View {
                     Spacer(minLength:0)
                 }.font(.callout).padding(.horizontal,Look.inset).frame(height:29).background(Color.primary.opacity(0.025))
             }
-            let preview = clips ? group.hit.listPreview ?? "" : group.rows.lazy.compactMap(\.listPreview).first ?? ""
-            RecordRow(store:store,group:group,preview:preview,clips:clips).equatable().destination(group.id,store)
+            let preview = group.rows.lazy.compactMap(\.listPreview).first ?? ""
+            RecordRow(store:store,group:group,preview:preview,clips:false).equatable().destination(group.id,store)
         }
     }
 }
@@ -450,7 +469,7 @@ private struct RecordRow: View, Equatable {
 
     /// 点开时文字留在原处，往下长开。打开后点文字是选字，点箭头才收起。
     private var clip: some View {
-        let toggle = { store.selectRecord(hit.id,toggle:true) }
+        let toggle = { store.toggleCopy(hit.id) }
         return Hover { over in
             HStack(alignment:.top,spacing:4) {
                 if open { clipLine } else {

@@ -39,6 +39,14 @@ func checkRefresh(in parent: URL, _ subset: RefreshSubset = .all) async throws {
     if !problems.isEmpty { throw PrivateFile.invalid }
 }
 
+private extension Reading {
+    func canSee(_ id: String) -> Bool {
+        guard let view = store.scroller, let frame = store.rowFrames[id] else { return false }
+        let bounds = view.contentView.bounds
+        return frame.minY >= bounds.minY && frame.maxY <= bounds.maxY
+    }
+}
+
 /// Spec: interface.md 能有什么
 /// Spec: storage.md 删除
 @MainActor
@@ -55,19 +63,34 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     func groups() -> [RecordGroup] { store.source.clipGroups(RecordScope(store, true), store.records) }
     try await at.ready { groups().count == 38 }
     guard groups().count == 38, let open = groups().first(where: { ($0.hit.fields["clipboard"] ?? 0) > 1200 }) else { at.expect(false, "clipboard: the synthetic list is there"); return at.problems }
-    store.selectRecord(open.id, toggle: true)
+    store.selectRecord(open.id)
+    store.scrollTo(open.id)
+    try await at.until { at.canSee(open.id) }
+    try await at.pass(0.1)
+    let first = at.depth(open.id)
+    store.toggleCopy(open.id)
     try await at.pass(0.6)
-    at.y = 500
+    at.expect(first != nil && abs((at.depth(open.id) ?? 9999) - (first ?? 0)) < 1,
+              "clipboard: the beginning stays in place after loading a long copy (\(first ?? -1), \(at.depth(open.id) ?? -1))")
+    // Scroll to another copy before opening it. The first stays open,
+    // and nothing moves from under the pointer.
+    let order = groups().map(\.id)
+    let lower = order[min(order.count - 1, (order.firstIndex(of: open.id) ?? 0) + 2)]
+    store.selectRecord(lower)
+    store.scrollTo(lower)
+    try await at.until { at.canSee(lower) }
     try await at.pass(0.3)
-    // Another one is opened below. The first stays open, and nothing moves from under the pointer.
-    let order = groups().map(\.id), lower = order[min(order.count - 1, (order.firstIndex(of: open.id) ?? 0) + 2)], stood = at.depth(lower)
-    store.selectRecord(lower, toggle: true)
+    let stood = at.depth(lower)
+    store.toggleCopy(lower)
     try await at.pass(0.5)
-    at.expect(stood != nil && abs((at.depth(lower) ?? 9999) - (stood ?? 0)) < 1 && store.recordOpen(open.id) && store.recordOpen(lower), "clipboard: two are open at once, and the one that was opened stays where it was (\(stood ?? -1), \(at.depth(lower) ?? -1))")
-    store.selectRecord(lower, toggle: true)
+    at.expect(at.canSee(lower) && stood != nil && abs((at.depth(lower) ?? 9999) - (stood ?? 0)) < 1 && store.recordOpen(open.id) && store.recordOpen(lower), "clipboard: two are open at once, and the one that was opened stays where it was (\(stood ?? -1), \(at.depth(lower) ?? -1))")
+    store.toggleCopy(lower)
     try await at.pass(0.3)
-    at.expect(store.recordOpen(open.id) && !store.recordOpen(lower), "clipboard: each is closed by itself")
+    at.expect(store.recordOpen(open.id) && !store.recordOpen(lower) && at.canSee(lower) &&
+              abs((at.depth(lower) ?? 9999) - (stood ?? 0)) < 1, "clipboard: only the clicked copy closes and stays in place")
     guard let position = store.records.opened[open.id] else { throw PrivateFile.invalid }
+    at.y = 500
+    try await at.until { position.visible == 0..<1200 }
     at.expect(position.visible == 0..<1200, "clipboard: the first part is visible")
     position.clipWindow = 0..<4800
     func opened() -> Bool { store.records.opened[open.id] === position && position.visible == 0..<4800 }
@@ -142,6 +165,18 @@ private func chosenCopyIsShown(_ place: URL) async throws -> [String] {
         groups(original).count == n && store.recordBins().values.reduce(0, +) == n
     }
     at.expect(counts(initial), "clipboard: the strip counts visible copies across pages")
+    let page = store.source.groups(original, store.records)
+    guard page.count == RecordsState.clipPage else {
+        at.expect(false, "clipboard: the first page is full")
+        return at.problems
+    }
+    for item in [page[page.count - 1], page[0], page[page.count / 2]] {
+        store.selectRecord(item.id)
+        store.scrollTo(item.id)
+        try await at.until { at.canSee(item.id) }
+        try await at.pass(0.1)
+        at.expect(at.canSee(item.id), "clipboard: a selected row stays in view after a long jump")
+    }
     store.records.includeTemporary = true
     store.records.combine = false
     try await at.until { counts(initial + 1) }

@@ -646,6 +646,13 @@ extension DesktopStore {
         records.selection = ref
         if toggle { records.opened[ref] = recordOpen(ref) ? nil : RecordPosition() }
     }
+    /// Keep the clicked copy under the pointer when the lazy list
+    /// revises its estimate. Keyboard navigation has its own destination.
+    func toggleCopy(_ id: String) {
+        let saved = readingPosition(track: true, preferring: id)
+        selectRecord(id, toggle:true)
+        if saved?.row?.id == id { scrollTo(id, position:saved) }
+    }
     /// From the end of a long text back to where it begins.
     func closeRecord(_ ref:String) {
         records.selection = ref
