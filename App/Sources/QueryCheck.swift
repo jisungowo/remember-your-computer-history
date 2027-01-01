@@ -985,7 +985,8 @@ private func desktopNotes(_ store: Store) throws -> [String] {
     let cards = try SuggestionFeed.collect(index, now: query.now())
     guard notes.count == 2, let note = notes.first(where: { !$0.long }), note.body == "Body",
           Notes.timeline(notes).map(\.id) == [long.lastPathComponent],
-          cards.items.count == 1, cards.items.first?.origin.id == note.id else { return ["a folded legacy suggestion was lost"] }
+          cards.items.count == 1, let idea = cards.items.first,
+          idea.origin.id == note.id, idea.hasSources(in: index) else { return ["a folded suggestion was lost"] }
     guard index.row(note.id) == note, index.row("topic/a/" + note.id) == note,
           index.row(note.id + "/") == nil, index.row("other" + note.id) == nil,
           index.row("topic/missing") == nil, NoteIndex()[note.id] == nil else { return ["wrong note for row"] }
@@ -1002,11 +1003,35 @@ private func desktopNotes(_ store: Store) throws -> [String] {
     }
     try PrivateFile.replace(short, with: Data(first.replacingOccurrences(of: "Body", with: "Next").utf8))
     guard note.body.isEmpty, let replaced = try Notes.changes(in: folder, from: index),
-          replaced[note.id]?.body == "Next" else { return ["stale body after rewrite"] }
+          replaced[note.id]?.body == "Next", !idea.hasSources(in: replaced) else { return ["stale body or source after rewrite"] }
     try FileManager.default.removeItem(at: short)
     guard let current = try Notes.changes(in: folder, from: replaced),
-          current.all.count == 1, current[note.id] == nil, try SuggestionFeed.collect(current, now: query.now()).items.isEmpty else {
+          current.all.count == 1, current[note.id] == nil, !idea.hasSources(in: current),
+          try SuggestionFeed.collect(current, now: query.now()).items.isEmpty else {
         return ["stale card after deletion"]
+    }
+
+    // A signed window crossing midnight may omit one of the quarters in
+    // its time range. A clipped day must not pull it in by accident.
+    let midnight = start.addingTimeInterval(86_400)
+    let entries = try [-1800, -900, 0, 900, 1800].map { offset -> SummaryFile in
+        let stamp = midnight.addingTimeInterval(Double(offset))
+        let url = folder.appendingPathComponent(SummaryFile.name(.short, stamp))
+        try PrivateFile.create(Data(first.utf8), at:url)
+        guard let file = SummaryFile(url) else { throw PrivateFile.invalid }
+        return file
+    }
+    let whole = folder.appendingPathComponent(SummaryFile.name(.long, entries[0].start))
+    let signed = SummaryFile.signed(first, by:"Example", until:entries[3].end, from:[entries[0],entries[2],entries[3]])
+    try PrivateFile.create(Data(signed.utf8), at:whole)
+    guard let cross = try Notes.changes(in:folder, from:current), let overview = cross[whole.lastPathComponent] else {
+        return ["missing overview"]
+    }
+    for (lower, upper, expected) in [(-3600, 3600, [3, 2, 0]), (-900, 300, [2]), (-900, 0, []), (1800, 3600, [])] {
+        let span = midnight.addingTimeInterval(Double(lower)) ..< midnight.addingTimeInterval(Double(upper))
+        let children = cross.children(of:overview, in:span)
+        guard children == cross.overlapping(span).filter(overview.holds),
+              children.map(\.id) == expected.map({ entries[$0].id }) else { return ["wrong children at \(lower) to \(upper)"] }
     }
     return []
 }

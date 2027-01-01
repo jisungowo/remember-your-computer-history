@@ -5,6 +5,9 @@ struct Idea:Identifiable, Sendable {
     var id: String { origin.id }
     let suggestion: Suggestion
     let sources: [Note]
+    func hasSources(in index: NoteIndex) -> Bool {
+        index[id] == origin && sources.allSatisfy { index[$0.id] == $0 }
+    }
     var request:String {
         let name = suggestion.name
         let title = isSkill
@@ -202,7 +205,7 @@ struct IdeasBlock: View {
         .sheet(item:$draft.proposal, onDismiss:{
             if let source = sourceToRead {
                 sourceToRead = nil
-                store.openNote(source)
+                if store.failure.isEmpty, store.noteIndex[source.id] == source { store.openNote(source) }
             }
         }) { item in
             SuggestionSheet(store:store, idea:item) { note in
@@ -488,6 +491,12 @@ private struct SuggestionSheet: View {
             }
         }
     }
+    // A sheet may outlive the suggestion in the list. Keep any edits,
+    // but never offer a path or jump based on an outdated source.
+    private var available: Bool {
+        store.failure.isEmpty && idea.hasSources(in: store.noteIndex)
+    }
+
     private var content: some View {
         VStack(alignment:.leading,spacing:12) {
             prompt
@@ -495,10 +504,13 @@ private struct SuggestionSheet: View {
             HStack {
                 Text(L("来源摘要","Sources")).font(Look.meta.weight(.semibold))
                 Spacer()
-                Button(showPaths ? L("隐藏路径","Hide Paths") : L("显示路径","Show Paths")) { showPaths.toggle() }
-                    .font(Look.meta).buttonStyle(.link)
+                if available {
+                    Button(showPaths ? L("隐藏路径","Hide Paths") : L("显示路径","Show Paths")) { showPaths.toggle() }
+                        .font(Look.meta).buttonStyle(.link)
+                }
             }
-            ForEach(idea.sources) { note in
+            if !available { Text(L("无法读取摘要", "Summary unavailable")).foregroundStyle(.secondary) }
+            ForEach(available ? idea.sources : []) { note in
                 VStack(alignment:.leading,spacing:3) {
                     Button { read(note) } label: {
                         Text(verbatim:note.title).multilineTextAlignment(.leading).lineLimit(2)
@@ -523,6 +535,7 @@ private struct SuggestionSheet: View {
                 Spacer()
                 Button(L("关闭","Close")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button {
+                    guard available else { return }
                     store.copy(idea.copyText(message)) { copied = UUID() }
                 } label: {
                     ZStack {
@@ -531,7 +544,7 @@ private struct SuggestionSheet: View {
                     }
                 }
                 .keyboardShortcut(.return,modifiers:.command).buttonStyle(.borderedProminent)
-                .disabled(message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                .disabled(!available || message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 .task(id:copied) {
                     guard copied != nil else { return }
                     do { try await Task.sleep(for:.seconds(1.6)); copied = nil } catch {}

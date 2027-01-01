@@ -34,9 +34,7 @@ struct SuggestionFeed {
     var status: Status = .ready
 
     mutating func keepSources(in index: NoteIndex) {
-        items.removeAll { item in
-            index[item.id] != item.origin || item.sources.contains { index[$0.id] != $0 }
-        }
+        items.removeAll { !$0.hasSources(in: index) }
     }
 
     /// Use the same global evidence and legacy deduplication as the AI tools.
