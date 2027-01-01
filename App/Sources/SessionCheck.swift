@@ -124,14 +124,14 @@ private func checkDailyScope(parent: URL) throws {
     let wide = try first.configuration()
     try require(first.everyApp && wide.everyApplication && wide.observes("com.example.unlisted") &&
                 !wide.observes("com.apple.Passwords") && !wide.observes("com.apple.SecurityAgent") && !wide.observes(""))
-    try require(first.records("com.example.unlisted") && !first.records("com.apple.Passwords"))
-    // Signing in to the system, and what it asks permission with. Whatever is chosen, they stay out.
-    let surfaces = ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent"]
+    // The installed recorder and the system sign-in surfaces stay out,
+    // even if explicitly selected and then reloaded from disk.
+    let surfaces = ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent", Signing.bundle]
     for surface in surfaces {
         for every in [true, false] {
             let home = parent.appendingPathComponent("Surface \(surface) \(every)"), live = Live(parent: home)
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            func out() throws -> Bool { try !live.records(surface) && !live.configuration().observes(surface) }
+            func out() throws -> Bool { try !live.configuration().observes(surface) }
             live.selectDaily()
             live.everyApp = every
             try require(try out())
@@ -141,13 +141,15 @@ private func checkDailyScope(parent: URL) throws {
             // Also where a file of settings says so.
             let again = Live(parent: home)
             again.selectDaily()
-            try require(try again.selectedApps.contains(surface) && !again.records(surface) && !again.configuration().observes(surface) && again.configuration().observes("com.example.unlisted") == every)
+            let reloaded = try again.configuration()
+            try require(again.selectedApps.contains(surface) && !reloaded.observes(surface) &&
+                        reloaded.observes("com.example.unlisted") == every)
         }
     }
     first.setRecorded("com.example.unlisted", false)
-    try require(!first.records("com.example.unlisted") && !first.active)
+    try require(try !first.configuration().observes("com.example.unlisted") && !first.active)
     first.setRecorded("com.example.unlisted", true)
-    try require(first.records("com.example.unlisted"))
+    try require(try first.configuration().observes("com.example.unlisted"))
     first.everyApp = false
     try require(try !first.configuration().observes("com.example.unlisted"))
     try require(first.daily && first.computer && first.clipboardEnabled)
@@ -186,7 +188,8 @@ private func checkDailyScope(parent: URL) throws {
     let next = Live(parent: parent)
     next.selectDaily()
     try require(next.selectedApps == ["com.apple.TextEdit"] && next.computer && !next.clipboardEnabled)
-    try require(!next.everyApp && next.records("com.apple.TextEdit") && !next.records("com.apple.Safari"))
+    let recovered = try next.configuration()
+    try require(!next.everyApp && recovered.observes("com.apple.TextEdit") && !recovered.observes("com.apple.Safari"))
     try checkResident(parent)
     let lock = try PrivateFile.lock(first.root)
     defer { close(lock) }

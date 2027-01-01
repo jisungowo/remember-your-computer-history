@@ -81,15 +81,17 @@ extension DailyStatus {
                     "a copy names the application in front, a marked one too, or says that it is not known")
         try require(column("text").last == "orange" && !["while paused", "\"after\"", "\"before\""].contains(where: raw.contains),
                     "nothing is recorded while paused, and nothing that was there before")
-        // What is left out of the rest is not left out here, not even the sign-in surfaces of the system.
-        let surfaces = ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent"], place = folder.appendingPathComponent("Surfaces"), there = DailyStatus(place)
+        // These foreground apps are excluded from computer activity,
+        // but the separately enabled clipboard still records a copy.
+        let surfaces = ["com.apple.loginwindow", "com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent", Signing.bundle]
+        let place = folder.appendingPathComponent("Surfaces"), there = DailyStatus(place)
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
         there.begin()
         there.observe(board, foreground: front, at: clock)
         for surface in surfaces { push("copied in " + surface); there.observe(board, foreground: surface, at: clock) }
         let copies = try Data(contentsOf: place.appendingPathComponent("clipboard.jsonl")).split(separator: 10).map { try JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] ?? [:] }
         try require(copies.map { $0["foreground"] as? String } == surfaces && copies.map { $0["text"] as? String } == surfaces.map { "copied in " + $0 },
-                    "a copy while the system asks to sign in is recorded like any other")
+                    "a copy in the recorder or a system sign-in surface is recorded like any other")
         // Another option changed: a new session, with a copy in between.
         for (known, expected) in [(true, ["in between"]), (false, [])] {
             let place = folder.appendingPathComponent("Next \(known)"), first = DailyStatus(folder), next = DailyStatus(place)

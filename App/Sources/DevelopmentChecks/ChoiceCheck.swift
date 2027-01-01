@@ -36,10 +36,15 @@ func choices(_ root: URL) throws -> [String] {
     first.start()
     if first.phase != .recording { problems.append("a session without the two groups does not start") }
     first.setRecorded("com.example.A", false)
-    if first.phase != .recording || first.routes["system"] != "recording" || first.records("com.example.A") { problems.append("an empty list ends the session") }
+    if first.phase != .recording || first.routes["system"] != "recording" ||
+        !first.selectedApps.isEmpty || !first.excludedApps.contains("com.example.A") {
+        problems.append("the last exclusion is missing or an empty list ends the session")
+    }
     first.finish()
     let reopened = try open("List")
-    if !reopened.selectedApps.isEmpty || reopened.records("com.example.A") { problems.append("the exclusion is not kept") }
+    if reopened.everyApp || !reopened.selectedApps.isEmpty || !reopened.excludedApps.contains("com.example.A") {
+        problems.append("the exclusion is not kept")
+    }
     let run = reopened.latestRun()
     let beat = DailyUpdate.Heartbeat(pid: 99, state: "running", updatedAt: ISO8601DateFormatter().string(from: Date()), needsAccessibility: false, reasons: [])
     if run.map({ (try? DailyUpdate(previous: $0, heartbeat: beat, now: Date())) == nil }) ?? true { problems.append("an update cannot go on from an empty list") }

@@ -285,11 +285,6 @@ final class Live: ObservableObject {
                          everyApp: everyApp, excludedApps: excludedApps, keepDays: keepDays)
     }
 
-    func records(_ bundle: String) -> Bool {
-        !excludedApps.contains(bundle) && !DailyScope.system.contains(bundle) &&
-            bundle != Bundle.main.bundleIdentifier && (everyApp || selectedApps.contains(bundle))
-    }
-
     /// Options apply at once. The running session ends and the next one
     /// opens with the new scope, keeping a pause and its time limit.
     func change(_ edit: () -> Void) {
@@ -354,7 +349,7 @@ final class Live: ObservableObject {
                                         recordKeyboard:computer, recordKeyboardText:computer,
                                         websitePolicy:sites.policy(), everyApplication:computer && everyApp,
                                         excludedBundleIdentifiers:excludedApps.union(DailyScope.system)
-                                            .union([Bundle.main.bundleIdentifier ?? ""]),
+                                            .union([Bundle.main.bundleIdentifier ?? Signing.bundle]),
                                         compactTrees:true, privateTitlesInBrowsersOnly:true,
                                         labelsPasswordFields:true, skipsUnreadableParts:true, settlesBursts:true,
                                         marksShown:true, readsLightly:true)

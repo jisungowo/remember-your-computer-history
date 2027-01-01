@@ -558,7 +558,15 @@ private func window(_ parent: URL) async throws -> [String] {
     live.edit { ($0.everyApp, $0.apps) = (false, ["example.A", "example.B"]) }
     live.setRecorded("example.A", false)
     live.edit { $0.everyApp = true }
-    if live.records("example.A") || !live.records("example.B") || !live.records("example.C") { problems.append("one that was named is recorded again by itself") }
+    // Load the saved scope in a second fixture. Build the configuration
+    // with computer activity enabled, without starting a second session.
+    let saved = Live(parent: parent)
+    saved.selectDaily()
+    saved.computer = true
+    let config = try saved.configuration()
+    if config.observes("example.A") || !config.observes("example.B") || !config.observes("example.C") {
+        problems.append("one that was named is recorded again by itself")
+    }
     let more = try (ask(live, "update_settings", ["otherApps": "skip"])["tellTheUser"] as? [String])?.joined() ?? "", wide = try ask(live, "update_settings", ["recordApps": ["example.A"]])["error"] as? String ?? ""
     if !more.contains("only these applications are recorded: example.B") || !wide.contains("example.A") { problems.append("what is recorded then is not told: \(more)") }
     // A list that the next start could not read is not taken.
