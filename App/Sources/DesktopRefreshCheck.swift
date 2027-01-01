@@ -512,17 +512,18 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     _ = try await at.ask("update_settings", ["awayAfterMinutes": 10])
     try await at.pass()
     let span = ["from": "2026-01-05T10:00:00Z", "to": "2026-01-05T10:30:00Z"]
-    // Observe the real change, including the instant between the delete
-    // and the replacement read. The window is already subscribed.
-    var removed = false
-    let notice = at.live.desktopDataChanged.sink { change in
-        if case .statisticsRemoved(let affected) = change {
-            removed = affected.contains(Day.at("10:15")) && store.stats.period == nil
-        }
+    // Observe the boundary before the window requests its next read.
+    // Subscribers to the same notification have no guaranteed order.
+    @MainActor final class Boundary { var removed = false }
+    let boundary = Boundary()
+    let shownBeforeDelete = store.stats.period != nil
+    withObservationTracking {
+        _ = store.versions.statistics
+    } onChange: {
+        MainActor.assumeIsolated { boundary.removed = store.stats.period == nil }
     }
     let deleted = try await at.ask("delete_statistics", span)
-    notice.cancel()
-    at.expect(removed, "statistics: deletion removes the affected period before the next read")
+    at.expect(shownBeforeDelete && boundary.removed, "statistics: deletion removes the affected period before the next read")
     try await at.pass()
     let third = store.stats.shown(store)
     at.expect(deleted.contains("deletedQuarters") && (third?.present ?? .max) < second.present, "statistics: what an AI deletes is gone from the open window (\(third?.present ?? -1) s, \(deleted.prefix(80)))")
