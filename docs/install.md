@@ -143,4 +143,4 @@ ditto -x -k Mac-History.zip .
 - 改产品后一起递增 `App/Info.plist` 里的 `CFBundleShortVersionString` 和 `CFBundleVersion`。构建号不变大，安装器不会换。
 - 打发布包：`bash App/release.sh [输出目录]`。只发它打出来的包。你自己装着的那份用的是你这台 Mac 的签名，别人装不上，见 [0001](decisions/0001-local-signing.md)。
 - 在源码根目录运行 `./check.sh`，其中包含安装、更新和失败退回检查。它用临时目录、临时钥匙串和替身进程，不碰已经装好的应用。
-- 要用临时目录走完 `install.sh`，先导出环境变量 `CH_CHECK_HOME`，指向以 `/private/tmp/ch-` 开头的新目录，并在其中的 `Library/Keychains/login.keychain-db` 建好专用的临时钥匙串，做法见 `App/Sources/InstallCheck.swift` 里的 `Home`。
+- 要用临时目录走完 `install.sh`，先导出环境变量 `CH_CHECK_HOME`，指向以 `/private/tmp/ch-` 开头的新目录，并在其中的 `Library/Keychains/login.keychain-db` 建好专用的临时钥匙串，做法见 `App/Sources/PackageCheck.swift` 里的 `InstallationFixture`。

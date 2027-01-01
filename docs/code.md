@@ -132,7 +132,7 @@
 | 应用自检 | `App/Sources/SessionCheck.swift` 分发 `MacHistory --check-session`。安装与升级会用到的检查和通用样本 `FixtureCheck.swift` 留在应用里 |
 | 开发阶段的应用检查 | `App/Sources/DevelopmentChecks/` 包括清除和写入边界、权限、统计、窗口、刷新及首次设置 |
 | 从窗口采集到读回文件 | `Tests/RecorderE2E/` |
-| 安装 | `App/Sources/InstallCheck.swift`，`StandIn.swift` 是代替记录器的替身进程 |
+| 安装 | `App/Sources/DevelopmentChecks/InstallCheck.swift` 检查源码安装脚本和升级回退，`App/Sources/PackageCheck.swift` 随包验证安装，两者共用隔离环境。`StandIn.swift` 代替记录器进程 |
 
 本机工具链没有 XCTest，所以 Swift 的测试都写成可执行的检查目标，每项通过时打印 `PASS`。
 

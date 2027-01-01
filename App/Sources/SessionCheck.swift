@@ -66,10 +66,10 @@ func sessionCheck(_ test: String) async throws {
         #endif
     case "settings": try await checkSettings(in: parent)
     case "query": try checkQuery(in: parent)
-    case "install": try checkInstall(in: parent)
     case "package": try checkPackage(in: parent)
     case "agents": try checkAgents(in: parent)
     #if !MAC_HISTORY_DISTRIBUTION
+    case "install": try checkInstall(in: parent)
     case "bounds": try await checkBounds(in: parent)
     case "desktop":
         try await checkDesktop(in: parent)
