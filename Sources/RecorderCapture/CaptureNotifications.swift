@@ -1,45 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// An activation hint for one explicitly selected running instance.
-/// Never takes a target, a value, or a window number from the sender.
-@MainActor
-final class ActivationWatch {
-    let recipient: InactiveRecipient
-    private var observer: AXObserver?
-    private let changed: (Bool) -> Void
-
-    init?(_ recipient: InactiveRecipient, changed: @escaping (Bool) -> Void) {
-        self.recipient = recipient
-        self.changed = changed
-        var port: AXObserver?
-        guard AXObserverCreate(recipient.app.pid, { port, _, name, context in
-            guard let context else { return }
-            MainActor.assumeIsolated {
-                let owner = Unmanaged<ActivationWatch>.fromOpaque(context).takeUnretainedValue()
-                guard owner.observer === port else { return }
-                owner.changed(name as String != kAXApplicationDeactivatedNotification)
-            }
-        }, &port) == .success, let port else { return nil }
-        let application = AXUIElementCreateApplication(recipient.app.pid)
-        var subscribed = false
-        for name in [kAXApplicationActivatedNotification, kAXFocusedWindowChangedNotification,
-                     kAXFocusedUIElementChangedNotification,
-                     kAXApplicationDeactivatedNotification] {
-            if AXObserverAddNotification(port, application, name as CFString,
-                                         Unmanaged.passUnretained(self).toOpaque()) == .success,
-               name != kAXApplicationDeactivatedNotification { subscribed = true }
-        }
-        guard subscribed else { return nil }
-        observer = port
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(port), .commonModes)
-    }
-
-    deinit {
-        if let observer { CFRunLoopSourceInvalidate(AXObserverGetRunLoopSource(observer)) }
-    }
-}
-
 /// Selection changes inside an input method's own windows.
 @MainActor
 final class CandidateWatch {

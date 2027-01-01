@@ -3,6 +3,23 @@ import ApplicationServices
 import Carbon.HIToolbox
 import RecorderCapture
 
+/// Helper
+@MainActor
+func startActivation(_ session: CaptureSession, _ window: NSWindow) throws {
+    try session.watchOwnActivation(window: window)
+    try waitForActivation("the activation observer did not become ready") { session.ownActivationReady }
+}
+
+/// Helper
+@MainActor
+private func waitForActivation(_ name: String, until ready: () -> Bool) throws {
+    let limit = ContinuousClock.now + .seconds(3)
+    while !ready() {
+        guard ContinuousClock.now < limit else { throw Failed(label: name) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.003))
+    }
+}
+
 /// Deliver accessibility notifications, never input, from the hidden
 /// application. Only our AX server reports a focused recipient.
 /// Spec: capture.md 记哪些窗口, 记录项
@@ -39,7 +56,7 @@ func activationChecks(_ app: FixtureApplication) throws {
             session.ownWindowGeometry = ({ rect }, { mode == "ambiguous" ? [entry,entry] : [entry] })
             try session.start(pollingInterval: nil)
             defer { try? session.stop(); secure.removeFromSuperview(); page?.host.removeFromSuperview() }
-            try session.watchOwnActivation(window: window)
+            try startActivation(session, window)
             let mouse = mode == "early" ? try session.watchOwnMouse(window: window) : nil
             app.fixtureHit = window
             if let mouse {
@@ -99,7 +116,7 @@ func activationChecks(_ app: FixtureApplication) throws {
             try session.start(pollingInterval: nil)
             defer { try? session.stop(); secure.removeFromSuperview() }
             let mouse = try session.watchOwnMouse(window: window)
-            try session.watchOwnActivation(window: window)
+            try startActivation(session, window)
             let point = CGPoint(x: rect.midX, y: rect.minY + 4)
             let down = try mouseValue(.leftMouseDown, at: point), up = try mouseValue(.leftMouseUp, at: point)
             for event in [down, up] { event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: 40) }
@@ -130,11 +147,52 @@ func activationChecks(_ app: FixtureApplication) throws {
             let keys = sink.events.compactMap { $0.body["keyboard"]?["keyEquivalent"]?.text }
             let clicks = sink.events.filter { $0.kind == "mouse.click" }
             let shouldKeep = ["before up", "before focus", "escape"].contains(mode)
-            print("EARLY \(mode) port=\(route != nil) clicks=\(clicks.count) keys=\(keys)")
             try check("\(mode) discards unresolved commands and retains verified actions exactly once",
                       keys == (shouldKeep ? [mode == "escape" ? "escape" : "tab"] : []) &&
                       (!shouldKeep || (clicks.count == 1 && clicks[0].text?.contains("PageBravo") == true)) &&
                       !sink.events.contains { $0.kind.hasPrefix("local.editor") })
+        }
+
+        // Deliberately hold a subscription open. The main loop must be
+        // free to poll again, pause or stop before the other side answers.
+        for mode in ["repeat", "pause", "stop"] {
+            app.fixtureWindow = nil
+            app.fixtureFocus = nil
+            app.fixtureAXActive = false
+            window.title = "Public"
+            let sink = Sink()
+            let session = CaptureSession(configuration: .init(bundleIdentifiers:[bundle], recordContent:true, recordKeyboard:true),
+                                         sink:sink, source:.inProcess(bundleIdentifier:bundle) {
+                CapturePermissions(accessibilityTrusted:true, secureInput:false, inputMonitoring:true)
+            })
+            session.ownWindowGeometry = ({ rect }, { [entry] })
+            try session.start(pollingInterval:nil)
+            defer { try? session.stop() }
+            let entered = DispatchSemaphore(value:0), release = DispatchSemaphore(value:0)
+            let finished = DispatchSemaphore(value:0), duplicate = DispatchSemaphore(value:0)
+            defer { release.signal() }
+            try session.watchOwnActivation(window:window) {
+                entered.signal()
+                if !Thread.isMainThread { _ = release.wait(timeout:.now() + 5) }
+                finished.signal()
+            }
+            try waitForActivation("registration did not start") { entered.wait(timeout:.now()) == .success }
+            try check("the UI remains available during registration",
+                      !session.ownActivationReady && finished.wait(timeout:.now()) == .timedOut)
+            try session.watchOwnActivation(window:window) { duplicate.signal() }
+            if mode == "pause" { session.pause(); session.resume() }
+            if mode == "stop" { try session.stop() }
+            release.signal()
+            try waitForActivation("registration did not return") { finished.wait(timeout:.now()) == .success }
+            if mode == "repeat" { try waitForActivation("missing activation watch") { session.ownActivationReady } }
+            app.fixtureAXActive = true
+            app.fixtureWindow = window
+            app.fixtureFocus = item.text
+            notify(kAXApplicationActivatedNotification)
+            let command = try? session.ownKeyboard()
+            try check("\(mode) keeps at most one current observer and never revives a retired one",
+                      duplicate.wait(timeout:.now()) == .timedOut && session.ownActivationReady == (mode == "repeat") &&
+                      (command != nil) == (mode == "repeat") && !sink.events.contains { $0.kind.hasPrefix("keyboard.") })
         }
     }
 }

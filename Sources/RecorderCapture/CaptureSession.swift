@@ -1914,10 +1914,10 @@ public final class CaptureSession {
         }
     }
 
-    private func watchActivation(_ recipient: InactiveRecipient) {
+    private func watchActivation(_ recipient: InactiveRecipient, beforeAdding: (@Sendable () -> Void)? = nil) {
         let pid = recipient.app.pid
-        guard activationWatches[pid]?.recipient.current != true else { return }
-        activationWatches[pid] = ActivationWatch(recipient) { [weak self] activated in
+        if let watch = activationWatches[pid], !watch.failed, watch.recipient.current { return }
+        activationWatches[pid] = ActivationWatch(recipient, beforeAdding: beforeAdding) { [weak self] activated in
             guard let self, self.collecting, self.foreground == nil else { return }
             if !activated {
                 if self.handoff?.recipient.app == recipient.app { self.endHandoff(.tabDropDeactivated) }
@@ -1936,13 +1936,14 @@ public final class CaptureSession {
         }
     }
 
-    package func watchOwnActivation(window: NSWindow) throws {
+    package var ownActivationReady: Bool { activationWatches[getpid()]?.ready == true }
+
+    package func watchOwnActivation(window: NSWindow, beforeAdding: (@Sendable () -> Void)? = nil) throws {
         guard case let .inProcess(bundle, name, _) = source, foreground == nil, status.state == .running,
               selected(bundle), configuration.recordKeyboard, status.permissions.inputMonitoring == true,
               status.permissions.accessibilityTrusted else { throw CaptureError.wrongSource }
         let app = AppInfo(bundle: bundle, name: name, pid: getpid(), in: configuration)
-        watchActivation(InactiveRecipient(app: app, ownWindow: window))
-        if activationWatches[app.pid] == nil { throw CaptureError.wrongSource }
+        watchActivation(InactiveRecipient(app: app, ownWindow: window), beforeAdding: beforeAdding)
     }
 
     /// In-memory gestures for the separate, hidden test app. Unlike
@@ -2039,7 +2040,10 @@ public final class CaptureSession {
             guard configuration.recordKeyboard else { report(.keyboardDisabled); return false }
             guard status.permissions.inputMonitoring == true, status.permissions.secureInput == false else { report(.monitoringLost); return false }
             if activation {
-                guard activationWatches[app.pid]?.recipient.current == true else { report(.activationExpired); return false }
+                guard let watch = activationWatches[app.pid], watch.ready, watch.recipient.current else {
+                    report(.activationExpired)
+                    return false
+                }
                 return true
             }
             guard let route else { report(.routeMissing); return false }

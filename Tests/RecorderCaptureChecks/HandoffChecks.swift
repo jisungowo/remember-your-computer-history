@@ -259,7 +259,7 @@ func handoffChecks(_ app: FixtureApplication) throws {
             try session.start(pollingInterval: nil)
             defer { try? session.stop(); secure.removeFromSuperview() }
             let source = try session.watchOwnMouse(window: window)
-            try session.watchOwnActivation(window: window)
+            try startActivation(session, window)
             var changed = false
             let tab = try commandValue(kVK_Tab)
             session.ownAXBatch = { [weak session] names, fields in
