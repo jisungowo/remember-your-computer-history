@@ -107,7 +107,11 @@ private struct AssistantAccess: View {
         looking?.cancel()
         Task {
             left = await Task.detached(priority: .userInitiated) { [agents] in work(agents) }.value.left
+            // A second client can change a connection while this list is
+            // being read. Our own notification must not trigger another scan.
+            let revision = live.outside
             await refresh()
+            let changed = live.outside != revision
             live.changedOutside()
             if initial {
                 if seen?.chosen == true {
@@ -124,6 +128,7 @@ private struct AssistantAccess: View {
             }
             reopen = requested.keys.filter { agent in agent.restarts && catalog.contains { $0.agent == agent && $0.state == .on } }.sorted { $0.title < $1.title }
             busy = false
+            if changed && visible { look() }
             if initial && first && visible && left.isEmpty && retry.isEmpty { done?() }
         }
     }

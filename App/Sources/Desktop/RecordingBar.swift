@@ -53,7 +53,9 @@ struct RecordingBar: View {
                     Text(live.recordingTitle).font(Look.meta).monospacedDigit().lineLimit(1)
                     if warning { Image(systemName:"exclamationmark.circle").foregroundStyle(.orange) }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).popover(isPresented:$details) { info }
+            }.buttonStyle(.plain).popover(isPresented:$details) {
+                RecordingDetails(store: store, live: live, details: $details)
+            }
             if live.phase == .recording && (live.computer || live.clipboardEnabled) {
                 Menu {
                     ForEach(PauseChoice.allCases,id:\.self) { option in
@@ -90,7 +92,13 @@ struct RecordingBar: View {
             }.buttonStyle(.plain).help(Words.common.settings + "  ⌘,")
         }.font(.callout).padding(.horizontal,14).frame(height:36)
     }
-    var info: some View {
+}
+
+struct RecordingDetails: View {
+    let store: DesktopStore
+    @ObservedObject var live: Live
+    @Binding var details: Bool
+    var body: some View {
         VStack(alignment:.leading,spacing:10) {
             Text(live.recordingTitle).font(.headline)
             if live.active {

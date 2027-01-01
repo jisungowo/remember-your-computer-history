@@ -775,18 +775,33 @@ private func quiet(_ place: URL) async throws -> [String] {
     at.expect(!live.warns && live.updateMessage.isEmpty && bar == (false, true), "status: all is well, and the bar is green")
     // A change to the detail should not notify the entire settings view.
     do {
-        @MainActor final class Changes { var detail = 0 }
-        let changes = Changes()
+        let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        NSApp.accessibilitySetValue(true, forAttribute: spoken)
+        defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 285, height: 230), styleMask: [.titled], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        let view = NSHostingView(rootView: RecordingDetails(store: at.store, live: live, details: .constant(true)))
+        panel.contentView = view
+        defer { panel.contentView = nil; panel.close() }
+        func matches() -> Bool {
+            view.layoutSubtreeIfNeeded()
+            let events = live.counts.events, clips = live.counts.clips
+            return words(view).contains(L("本次记录 \(events) 条 · 剪贴板 \(clips) 条", "This session · \(events) events · \(clips) clipboard entries"))
+        }
+        try await at.until(matches)
+        at.expect(matches(), "status: the detail shows both counters")
         var broad = 0
         let notice = live.objectWillChange.sink { broad += 1 }
-        withObservationTracking {
-            _ = live.counts.events
-            _ = live.counts.clips
-        } onChange: { MainActor.assumeIsolated { changes.detail += 1 } }
         live.counts.events += 1
+        let eventsOnly = broad == 0
+        try await at.until(matches)
+        at.expect(eventsOnly && matches(), "status: the detail alone observes the event counter")
+        broad = 0
         live.counts.clips += 1
+        let clipsOnly = broad == 0
+        try await at.until(matches)
         notice.cancel()
-        at.expect(broad == 0 && changes.detail == 1, "status: only the detail observes the session counters")
+        at.expect(clipsOnly && matches(), "status: the detail alone observes the clipboard counter")
     }
     live.erase(Day.at("10:05") ..< Day.at("10:06"))
     bar = try await at.bar()

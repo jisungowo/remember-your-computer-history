@@ -14,14 +14,17 @@ struct Welcome: View {
     @State private var visitedLookup = false
     @State private var finishFailed = false
     @State private var advancing = false
+    @State private var lookup: Task<Void, Never>?
     private var writerChosen: Bool { summaries.skipped || summaries.chose != nil || summaries.unread }
 
     private func advance() {
         guard !advancing else { return }
         guard step == .permissions else { advanceToWriter(); return }
         advancing = true
-        Task {
+        lookup = Task {
             let chosen = await live.inspectAgents { $0?.kept.chosen == true }
+            guard !Task.isCancelled else { return }
+            lookup = nil
             advancing = false
             guard !live.transferring else { return }
             if !chosen { visitedLookup = true; step = .lookup }
@@ -74,6 +77,9 @@ struct Welcome: View {
         }.padding(.horizontal,24)
         .frame(minWidth:450,minHeight:300)
         .disabled(advancing || live.transferring)
+        .onDisappear {
+            if let lookup { lookup.cancel(); self.lookup = nil; advancing = false }
+        }
         .environment(\.locale,interfaceLocale)
     }
     private static let header: CGFloat = 44
