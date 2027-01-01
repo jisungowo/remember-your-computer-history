@@ -1,5 +1,5 @@
 import Foundation
-import os
+import struct os.OSAllocatedUnfairLock
 
 /// The window reads the same source as the recorder and the AI tools. Tests
 /// can bind it to their private home without starting another application.

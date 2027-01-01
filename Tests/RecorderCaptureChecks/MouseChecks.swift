@@ -56,8 +56,13 @@ func checkNothingLeaves() throws {
     try check("source scan detects screen, sound and reporting calls in inert strings",
               samples.allSatisfy { !names($0, never).isEmpty } && !names("URL" + "Session.shared", network).isEmpty && !names("Pro" + "cess()", program).isEmpty && names("CGWindowListCopyWindowInfo NSImage", never).isEmpty)
 
-    let frameworks: Set = ["AppKit", "ApplicationServices", "CFNetwork", "Carbon", "Combine", "CoreGraphics", "CryptoKit", "Darwin", "Foundation", "IOKit", "NaturalLanguage", "Security", "ServiceManagement", "SwiftUI", "UniformTypeIdentifiers",
-                           "RecorderCLI", "RecorderCapture", "RecorderStore"]
+    // Pin submodules and individual imports too. A lock for cancellation
+    // is no reason to admit the rest of the logging framework.
+    let frameworks: Set = ["AppKit", "ApplicationServices", "CFNetwork", "Carbon.HIToolbox",
+                           "Carbon.HIToolbox.IsSecureEventInputEnabled", "Combine", "CoreGraphics",
+                           "CryptoKit", "Darwin", "Foundation", "IOKit.hid", "NaturalLanguage",
+                           "Observation", "os.OSAllocatedUnfairLock", "Security", "ServiceManagement",
+                           "SwiftUI", "UniformTypeIdentifiers", "RecorderCapture", "RecorderStore"]
     // The AI that the user chose, by its address or as a program on this Mac.
     // Installing signs and starts the app, the keeper speaks with launchd.
     let ways: [String: Set<String>] = ["network": ["ModelService.swift"], "program": ["Install.swift", "Resident.swift", "Writing.swift"]]
@@ -66,7 +71,7 @@ func checkNothingLeaves() throws {
         let files = FileManager.default.enumerator(at: root.appendingPathComponent(folder), includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
         for file in files where file.pathExtension == "swift" {
             let code = try String(contentsOf: file, encoding: .utf8), name = file.lastPathComponent
-            let bad = names(code, never), used = names(code, #"(?m)^\s*(?:@\w+(?:\(\w+\))? )*import (?:(?:func|struct|class|enum|protocol|var|let|typealias) )?\w+"#).compactMap { $0.split(separator: " ").last.map(String.init) }
+            let bad = names(code, never), used = names(code, #"(?m)^\s*(?:@\w+(?:\(\w+\))? )*import (?:(?:func|struct|class|enum|protocol|var|let|typealias) )?\w+(?:\.\w+)*"#).compactMap { $0.split(separator: " ").last.map(String.init) }
             guard bad.isEmpty, frameworks.isSuperset(of: used) else { throw Failed(label: "\(name) uses \(bad.union(used).subtracting(frameworks).sorted())") }
             scanned += 1
             // The checks talk to themselves and start copies of the app.

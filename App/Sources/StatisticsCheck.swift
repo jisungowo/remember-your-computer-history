@@ -1,5 +1,5 @@
 import Foundation
-import os
+import struct os.OSAllocatedUnfairLock
 import RecorderStore
 
 /// A day that was made up: what the recorder would have written, half minute

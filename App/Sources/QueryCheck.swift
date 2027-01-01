@@ -1,5 +1,5 @@
 import Foundation
-import os
+import struct os.OSAllocatedUnfairLock
 
 /// `--check-session query`. Synthetic records in the forms of every version.
 /// Each group has a folder of its own.
