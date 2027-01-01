@@ -157,7 +157,7 @@ func checkSetup(in parent: URL) async throws {
                     probes.record(id)
                     return agents.located(id)
                 }
-                live.assistants = nil
+                live.assistantEdits.last = nil
                 live.agents = { [checked] in probes.record(); return checked }
             }
             let view = NSHostingView(rootView: PreferencesView(store: regular.store))
@@ -208,13 +208,27 @@ func checkSetup(in parent: URL) async throws {
                     }
                     try await wait { probes.listings > previous }
                     view.layoutSubtreeIfNeeded()
-                    let locked = !press(view, Agent.codex.name)
+                    let locked = checkboxEnabled(view, Agent.codex.name) == false
                     let opened = press(view, button)
                     let displayed = try await showsOthers(true)
                     expect(locked && opened && displayed && live.outside == revision && probes.onlyBackground,
                            "can inspect other assistants during an edit in \(language) (locked \(locked), opened \(opened), visible \(displayed))")
+                    if english {
+                        regular.store.prefTab = .pages
+                        try await see(Words.prefs.language, in: view)
+                        regular.store.prefTab = .ai
+                        try await see(button, in: view)
+                        expect(checkboxEnabled(view, Agent.codex.name) == false,
+                               "returning to the tab still prevents a second edit")
+                        let reopened = press(view, button)
+                        let readable = try await showsOthers(true)
+                        expect(reopened && readable, "the returning tab can still see the list")
+                    }
                 }
-                try await wait { live.outside != revision }
+                try await wait {
+                    view.layoutSubtreeIfNeeded()
+                    return live.outside != revision && checkboxEnabled(view, Agent.codex.name) == true
+                }
                 let retained = try await showsOthers(true)
                 expect(retained && probes.listings == previous + 1, "edit completion preserves the open list in \(language)")
                 continue

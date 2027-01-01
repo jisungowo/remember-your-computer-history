@@ -69,7 +69,7 @@ private struct AssistantAccess: View {
     private var silent: [(agent: Agent, file: String)] { seen?.silent ?? [] }
     @State private var looking: Task<Void, Never>?
     fileprivate typealias Seen = Agents.Seen
-    @State private var busy = false
+    private var busy: Bool { live.assistantEdits.busy }
     @State private var trouble = false
     @State private var saved = false
     @State private var visible = false
@@ -87,7 +87,7 @@ private struct AssistantAccess: View {
         let seen = await Task.detached(priority: .userInitiated) { [agents] in Seen(agents) }.value
         guard !Task.isCancelled else { return }
         show(seen)
-        live.assistants = seen
+        live.assistantEdits.last = seen
     }
     private func show(_ seen: Seen) {
         self.seen = seen
@@ -101,7 +101,7 @@ private struct AssistantAccess: View {
 
     private func change(initial: Bool = false, requested: [Agent: Bool] = [:], _ work: @escaping @Sendable (Agents) -> Agents.Report) {
         guard !busy, !live.transferring else { return }
-        busy = true
+        live.assistantEdits.busy = true
         looking?.cancel()
         Task {
             left = await Task.detached(priority: .userInitiated) { [agents] in work(agents) }.value.left
@@ -109,8 +109,7 @@ private struct AssistantAccess: View {
             // being read. Our own notification must not trigger another scan.
             let revision = live.outside
             await refresh()
-            let changed = live.outside != revision
-            live.changedOutside()
+            live.assistantEdits.readbackVersion = live.outside == revision ? revision + 1 : nil
             if initial {
                 if seen?.chosen == true {
                     saved = true
@@ -125,8 +124,8 @@ private struct AssistantAccess: View {
                 else { retry[agent] = nil }
             }
             reopen = requested.keys.filter { agent in agent.restarts && catalog.contains { $0.agent == agent && $0.state == .on } }.sorted { $0.title < $1.title }
-            busy = false
-            if changed && visible { look() }
+            live.assistantEdits.busy = false
+            live.changedOutside()
             if initial && first && visible && left.isEmpty && retry.isEmpty { done?() }
         }
     }
@@ -245,11 +244,20 @@ private struct AssistantAccess: View {
             messages
             if seen != nil { actions.disabled(busy) }
         }
-        .onAppear { visible = true; if let last = live.assistants { show(last) }; look() }
+        .onAppear {
+            visible = true
+            if let last = live.assistantEdits.last { show(last) }
+            if !busy { look() }
+        }
         .onDisappear { visible = false; looking?.cancel() }
-        // The window already reports app activation through outside.
-        // An edit refreshes its own result before sending the same signal.
-        .onReceive(live.$outside.dropFirst()) { _ in if visible && !busy { look() } }
+        // A returning tab can reuse the edit's readback. Any intervening
+        // external change, including app activation, needs a fresh listing.
+        .onReceive(live.$outside.dropFirst()) { version in
+            guard visible, !busy else { return }
+            if version == live.assistantEdits.readbackVersion, let last = live.assistantEdits.last {
+                show(last)
+            } else { look() }
+        }
     }
 }
 

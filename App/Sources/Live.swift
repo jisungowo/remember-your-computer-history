@@ -129,8 +129,14 @@ final class Live: ObservableObject {
     func inspectAgents<T: Sendable>(_ read: @escaping @Sendable (Agents?) -> T) async -> T {
         await Task.detached(priority: .userInitiated) { [agents] in read(agents()) }.value
     }
-    /// As the window last saw them.
-    var assistants: Agents.Seen?
+    /// An edit outlives the tab that started it. Keep the readback and
+    /// the lock on connection controls together for all windows of this app.
+    @MainActor @Observable final class AssistantEdits {
+        var busy = false
+        var last: Agents.Seen?
+        var readbackVersion: Int?
+    }
+    let assistantEdits = AssistantEdits()
     /// End of a pause with a time limit.
     @Published private(set) var pauseEnd: PauseEnd?
     var resumeAt: Date? { pauseEnd?.date }
