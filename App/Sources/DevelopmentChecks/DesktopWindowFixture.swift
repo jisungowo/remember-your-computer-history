@@ -79,12 +79,14 @@ final class Reading {
             lowest = min(lowest, height)
         }
     }
-    /// Wait for a specific result. Callers still assert the expected value.
-    func until(_ ready: () -> Bool) async throws {
+    /// A missed intermediate state must fail the check even if a later
+    /// action succeeds. Let the caller finish its observation and cleanup.
+    func until(_ ready: () -> Bool, file: String = #fileID, line: Int = #line) async throws {
         for _ in 0..<100 {
             if ready() { return }
             try await pass(0.02)
         }
+        if !ready() { expect(false, "refresh: timed out at \(file):\(line)") }
     }
 
     /// Wait for setup or a completed read to survive two more layouts.

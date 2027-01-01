@@ -132,7 +132,7 @@ func denseDay(_ place: URL) async throws -> [String] {
               "summaries: opening a search result does not build the day behind the reader")
     try await searchWhileReading(at, note: hit.note, overDay: false)
     store.back()
-    try await at.until { store.query == "Check 47" && matching() }
+    try await at.ready { store.query == "Check 47" && matching() }
     store.closeSearch()
     try await at.until { store.reader == nil && store.query.isEmpty && latestVisible() }
     at.expect(latestVisible(), "summaries: closing the search returns to the day")
@@ -228,15 +228,17 @@ private func longWeek(_ at: Reading, folder: URL) async throws {
     at.expect(store.day == -3, "summaries: narrowing the week uses the same calendar")
     store.updateTime()
     store.day = -2
-    for day in [-3, -4, -5, -6, -7, -8] {
-        for index in 0..<22 {
+    let days = [-3, -4, -5, -6, -7, -8], perDay = 22
+    let expected = store.notes.count + days.count * perDay
+    for day in days {
+        for index in 0..<perDay {
             let start = HistoryDay.start(day, 8 * 3600 + index * 900)
             let text = "---\ntitle: Older \(day) \(index)\ndescription: An earlier note.\napplications: [com.apple.finder]\n---\nDetails"
             try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, start)))
         }
     }
     store.reload(.notes)
-    try await at.until { store.notes.count == 181 && !store.loading }
+    try await at.ready { store.notes.count == expected && !store.loading }
     store.chooseScale(.week)
     try await at.until { at.depth("day-2") != nil }
     func located(_ d: Int) -> Bool { (-1..<40).contains(at.depth("day\(d)") ?? -999) }
