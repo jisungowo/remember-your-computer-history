@@ -49,7 +49,7 @@ struct SummaryFile: Identifiable, Equatable {
     /// where the file does not say.
     let parts: Set<Date>?
     var head: Head?
-    var id: String { url.lastPathComponent }
+    let id: String
     /// Nil if it cannot be read, or is a link to something else.
     var text: String? {
         var info = stat()
@@ -71,6 +71,7 @@ struct SummaryFile: Identifiable, Equatable {
     init?(_ url: URL, reading: Bool = false) {
         guard let (level, start) = Self.identify(url) else { return nil }
         self.url = url
+        id = url.lastPathComponent
         self.level = level
         self.start = start
         let said = level == .long ? Self.said(url) : nil
@@ -168,7 +169,7 @@ struct SummaryFile: Identifiable, Equatable {
         guard let head else { return nil }
         if head.suggestion != nil {
             let files = Self.list(url.deletingLastPathComponent())
-            return Self.suggestions(files, now: now, legacy: { $0.text.flatMap(Self.embedded) })[id]
+            return Self.suggestions(files, now: now, legacy: { Self.header($0.url).flatMap(Self.embedded) })[id]
         }
         return WorkflowBatch.suggestion(self, now: now)
     }
@@ -192,8 +193,16 @@ struct SummaryFile: Identifiable, Equatable {
         }
     }
 
+    /// Copy the front matter only. A final delimiter without a newline is
+    /// valid too. Never keep a slice backed by the entire Markdown body.
+    static func frontMatter(_ text: String) -> String {
+        guard text.hasPrefix("---\n") else { return "" }
+        if let close = text.range(of:"\n---\n") { return String(text[..<close.upperBound]) }
+        return text.hasSuffix("\n---") ? text : ""
+    }
+
     static func head(_ text: String) -> Head? {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lines = frontMatter(text).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard lines.first == "---", let close = lines.dropFirst().firstIndex(of: "---") else { return nil }
         func plain(_ raw: Substring) -> String {
             var value = raw.trimmingCharacters(in: .whitespaces)

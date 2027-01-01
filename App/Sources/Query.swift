@@ -576,6 +576,34 @@ struct Query {
 
     // MARK: Summaries
 
+    /// The body can be large. Keep only the heading, length and result of
+    /// the text search while we determine the order and resolve suggestions.
+    private struct Written {
+        let file: SummaryFile
+        let header: String
+        let length: Int
+        let matchesText: Bool
+
+        /// An overview query orders by time coverage, even for a long note
+        /// that omits some of its sources. Both lists are chronological.
+        static func overviewsFirst(_ files: [Self], oldest: Bool) -> [Self] {
+            let long = files.filter { $0.file.level == .long }
+            if long.isEmpty { return files }
+            var ungrouped = [Self](), covered = [Self]()
+            var next = 0, until = Date.distantPast
+            for item in files where item.file.level == .short {
+                while next < long.count && long[next].file.start <= item.file.start {
+                    until = max(until, long[next].file.end)
+                    next += 1
+                }
+                if item.file.end <= until { covered.append(item) }
+                else { ungrouped.append(item) }
+            }
+            // give() reads newest first by traversing the result backwards.
+            return oldest ? long + ungrouped + covered : covered + ungrouped + long
+        }
+    }
+
     /// What was written, with its head. An AI wrote it from the records.
     func written(_ ask: Ask, limit: Int, oldest: Bool, suggestionsOnly: Bool = false) throws -> [String: Any] {
         guard (1...100).contains(limit) else { throw Problem("invalid_limit") }
@@ -587,35 +615,33 @@ struct Query {
         let all = names.compactMap { SummaryFile($0) }
         let overlaps = all.filter { $0.start < span.upperBound && $0.end > span.lowerBound }
         var legacy = [String: SummaryFile.Suggestion]()
-        let readable = overlaps.compactMap { file -> (SummaryFile, String)? in
+        let readable = overlaps.compactMap { file -> Written? in
             guard let text = file.text else { issues.unreadableFiles += 1; return nil }
-            legacy[file.id] = SummaryFile.embedded(text)
-            return (file, text)
+            let header = SummaryFile.frontMatter(text)
+            if let suggestion = SummaryFile.embedded(header) { legacy[file.id] = suggestion }
+            return Written(file:file, header:header, length:text.unicodeScalars.count,
+                           matchesText:needle?.finds(text) ?? true)
         }
         // The range limits the result, never the evidence or deduplication.
-        // Only look for legacy duplicates elsewhere when this range has one.
+        // Only look for embedded duplicates elsewhere when this range has one.
         let cards = readable.isEmpty ? [:] : SummaryFile.suggestions(all, now: now()) { file in
             if legacy.isEmpty || (file.start < span.upperBound && file.end > span.lowerBound) { return legacy[file.id] }
-            return file.text.flatMap(SummaryFile.embedded)
+            return SummaryFile.header(file.url).flatMap(SummaryFile.embedded)
         }
-        let files = readable.compactMap { file, text -> (SummaryFile, String)? in
-            if suggestionsOnly && cards[file.id] == nil { return nil }
-            if let needle, !needle.finds(text) {
-                guard let card = cards[file.id], [card.name, card.explanation ?? "", card.detail, card.observation, card.type].contains(where: needle.finds) else { return nil }
-            }
-            return (file, text)
-        }.sorted { ($0.0.start, $0.0.id) < ($1.0.start, $1.0.id) }
+        let files = readable.filter { item in
+            if suggestionsOnly && cards[item.file.id] == nil { return false }
+            if item.matchesText { return true }
+            guard let needle, let card = cards[item.file.id] else { return false }
+            return [card.name, card.explanation ?? "", card.detail, card.observation, card.type].contains(where: needle.finds)
+        }.sorted { ($0.file.start, $0.file.id) < ($1.file.start, $1.file.id) }
         var out: [String: Any] = ["now": time(Limits.micros(now()), whole: true), "zone": zone.identifier]
         out["issues"] = issues.json
-        // Whoever asks about a time gets the long ones of it first, and then what none of them holds.
-        var listed = files
-        if ask.since != nil, needle == nil, !suggestionsOnly {
-            let long = files.filter { $0.0.level == .long }, short = files.filter { $0.0.level != .long }
-            let open = short.filter { one in !long.contains { $0.0.start <= one.0.start && one.0.end <= $0.0.end } }, held = short.filter { one in !open.contains { $0.0.id == one.0.id } }
-            listed = oldest ? long + open + held : held + open + long
-        }
-        return out.merging(give(listed, limit, oldest) { file, text in
-            describe(file, head: SummaryFile.head(text), suggestion: cards[file.id]).merging(["length": text.unicodeScalars.count]) { own, _ in own }
+        let byWindow = ask.since != nil && needle == nil && !suggestionsOnly
+        let listed = byWindow ? Written.overviewsFirst(files, oldest:oldest) : files
+        return out.merging(give(listed, limit, oldest) { item in
+            var result = describe(item.file, head:SummaryFile.head(item.header), suggestion:cards[item.file.id])
+            result["length"] = item.length
+            return result
         }) { own, _ in own }
     }
 

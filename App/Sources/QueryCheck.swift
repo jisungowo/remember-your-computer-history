@@ -960,6 +960,29 @@ private func overview(_ store: Store) throws -> [String] {
     // The long one, then what comes after it, then its parts.
     if asked.count != 20 || asked.first != "6h 00:00" || asked[1] != "15min 06:45" || asked[4] != "15min 06:00" || asked[5] != "15min 05:45" { problems.append("\(asked)") }
     if all.first != "15min 06:45" { problems.append("without a time: \(all)") }
+
+    // These overlap. Neither end time nor a coincident start can decide
+    // the order by itself. A long note can also omit some of its sources.
+    let later = day.addingTimeInterval(900)
+    let text = "---\ntitle: C\ndescription: D\napplications: []\nwindow_end: \(SummaryInput.stamp(later.addingTimeInterval(1800)))\nwritten_from: []\n---\nExtra"
+    let other = folder.appendingPathComponent(SummaryFile.name(.long, later))
+    try PrivateFile.create(Data(text.utf8), at:other)
+    let files = SummaryFile.list(folder)
+    let longs = files.filter { $0.level == .long }
+    for ascending in [false, true] {
+        let sorted = files.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+        let ordered = ascending ? sorted : Array(sorted.reversed())
+        func group(_ file: SummaryFile) -> Int {
+            if file.level == .long { return 0 }
+            return longs.contains { $0.start <= file.start && file.end <= $0.end } ? 2 : 1
+        }
+        let expected = (0...2).flatMap { key in ordered.filter { group($0) == key } }.map(\.id)
+        let request: Row = ["since":SummaryInput.stamp(day), "limit":100, "oldest":ascending]
+        let results = try query.answer("summaries",request)["results"] as? [Row] ?? []
+        if results.compactMap({$0["ref"] as? String}) != expected { problems.append("overlapping windows in the wrong order") }
+        let match = try query.answer("summaries",request.merging(["text":"Body"]) { first,_ in first })["results"] as? [Row] ?? []
+        if match.compactMap({$0["ref"] as? String}) != ordered.filter({ $0.url != other }).map(\.id) { problems.append("a text search was reordered") }
+    }
     return problems
 }
 

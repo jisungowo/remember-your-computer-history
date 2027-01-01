@@ -8,12 +8,11 @@ struct Note: Identifiable, Hashable, Sendable {
     fileprivate let mark: Notes.Mark?
     let readable: Bool
     var url: URL { file.url }
-    let id: String
+    var id: String { file.id }
     init(file: SummaryFile, mark: Notes.Mark?, readable: Bool) {
         self.file = file
         self.mark = mark
         self.readable = readable
-        id = file.id
     }
     var start: Date { file.start }
     var end: Date { file.end }
