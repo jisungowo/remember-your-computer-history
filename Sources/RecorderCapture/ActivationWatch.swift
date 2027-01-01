@@ -1,5 +1,5 @@
+import AppKit
 import ApplicationServices
-import Foundation
 
 /// A hint, never proof of focus. Only the main run loop can attach an
 /// observer or deliver a hint to the session. A slow application must
@@ -7,7 +7,10 @@ import Foundation
 @MainActor
 final class ActivationWatch {
     let recipient: InactiveRecipient
-    private let changed: (Bool) -> Void
+    enum Hint { case active, inactive, initialFocus }
+    private let changed: (Hint) -> Void
+    private let focus: ActivationFocus
+    private var notified = false
     private let registration: ActivationRegistration
     private var observer: AXObserver?
     private(set) var failed = false
@@ -21,9 +24,10 @@ final class ActivationWatch {
         return queue
     }()
 
-    init(_ recipient: InactiveRecipient, beforeAdding: (@Sendable () -> Void)? = nil,
-         changed: @escaping (Bool) -> Void) {
+    init(_ recipient: InactiveRecipient, focus: ActivationFocus, beforeAdding: (@Sendable () -> Void)? = nil,
+         changed: @escaping (Hint) -> Void) {
         self.recipient = recipient
+        self.focus = focus
         self.changed = changed
         registration = ActivationRegistration(pid: recipient.app.pid, beforeAdding: beforeAdding)
         registration.listener = self
@@ -34,16 +38,65 @@ final class ActivationWatch {
         guard let port, recipient.current else { failed = true; return }
         observer = port
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(port), .commonModes)
+        focus.check(self)
+    }
+
+    fileprivate func checkInitialFocus() {
+        guard !notified, ready, recipient.current else { return }
+        changed(.initialFocus)
     }
 
     fileprivate func receive(_ port: AXObserver, _ name: CFString) {
         guard observer === port else { return }
-        changed(name as String != kAXApplicationDeactivatedNotification)
+        notified = true
+        changed(name as String == kAXApplicationDeactivatedNotification ? .inactive : .active)
     }
 
     deinit {
         registration.cancel()
         if let observer { CFRunLoopSourceInvalidate(AXObserverGetRunLoopSource(observer)) }
+    }
+}
+
+/// Focus can change before the first subscription takes effect. Check
+/// only the PID macOS reports as focused, never poll each application's
+/// windows. Concurrent subscriptions share a lookup. Only the original
+/// watch can receive the hint, and any actual notification supersedes it.
+@MainActor
+final class ActivationFocus {
+    private struct Pending { weak var watch: ActivationWatch? }
+    private var pending: [pid_t: Pending] = [:]
+    private var looking = false
+
+    func check(_ watch: ActivationWatch) {
+        pending[watch.recipient.app.pid] = Pending(watch:watch)
+        guard !looking else { return }
+        looking = true
+        Task {
+            defer { looking = false }
+            while !pending.isEmpty {
+                let batch = pending
+                pending = [:]
+                guard batch.values.contains(where: { $0.watch != nil }) else { continue }
+                let pid: pid_t?
+                if batch[getpid()]?.watch?.recipient.ownWindow != nil {
+                    // The in-process fixture reports only its own activity.
+                    pid = NSApp.isAccessibilityFrontmost() ? getpid() : nil
+                } else {
+                    pid = await Task.detached(priority:.userInitiated) { Self.focusedProcess() }.value
+                }
+                if let pid { batch[pid]?.watch?.checkInitialFocus() }
+            }
+        }
+    }
+
+    private nonisolated static func focusedProcess() -> pid_t? {
+        let system = AXUIElementCreateSystemWide()
+        var value: CFTypeRef?, pid: pid_t = 0
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID(),
+              AXUIElementGetPid(value as! AXUIElement, &pid) == .success, pid > 0 else { return nil }
+        return pid
     }
 }
 

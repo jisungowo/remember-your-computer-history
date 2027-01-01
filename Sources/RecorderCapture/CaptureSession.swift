@@ -34,6 +34,7 @@ public final class CaptureSession {
     private var reviewedWindows: [(window: AXUIElement, title: String, time: Date)] = []
     private var refusedWindows: [AXUIElement] = []
     private var keyboard: KeyboardScope?
+    private let activationFocus = ActivationFocus()
     private var activationWatches: [pid_t: ActivationWatch] = [:]
     // Workspace can still name a different process when the selected
     // host actually has key focus. Never promote this to editor access.
@@ -1917,9 +1918,14 @@ public final class CaptureSession {
     private func watchActivation(_ recipient: InactiveRecipient, beforeAdding: (@Sendable () -> Void)? = nil) {
         let pid = recipient.app.pid
         if let watch = activationWatches[pid], !watch.failed, watch.recipient.current { return }
-        activationWatches[pid] = ActivationWatch(recipient, beforeAdding: beforeAdding) { [weak self] activated in
+        activationWatches[pid] = ActivationWatch(recipient, focus: activationFocus, beforeAdding: beforeAdding) { [weak self] hint in
             guard let self, self.collecting, self.foreground == nil else { return }
-            if !activated {
+            if hint == .initialFocus {
+                guard self.handoff == nil, !self.observing else { return }
+                let flags = self.permissions()
+                guard flags.accessibilityTrusted, flags.inputMonitoring == true, flags.secureInput == false else { return }
+            }
+            if hint == .inactive {
                 if self.handoff?.recipient.app == recipient.app { self.endHandoff(.tabDropDeactivated) }
                 return
             }

@@ -155,15 +155,16 @@ func activationChecks(_ app: FixtureApplication) throws {
 
         // Deliberately hold a subscription open. The main loop must be
         // free to poll again, pause or stop before the other side answers.
-        for mode in ["repeat", "pause", "stop"] {
+        for mode in ["repeat", "pause", "stop", "replacement", "focus during registration", "permission lost"] {
             app.fixtureWindow = nil
             app.fixtureFocus = nil
             app.fixtureAXActive = false
             window.title = "Public"
             let sink = Sink()
+            var allowed = true
             let session = CaptureSession(configuration: .init(bundleIdentifiers:[bundle], recordContent:true, recordKeyboard:true),
                                          sink:sink, source:.inProcess(bundleIdentifier:bundle) {
-                CapturePermissions(accessibilityTrusted:true, secureInput:false, inputMonitoring:true)
+                CapturePermissions(accessibilityTrusted:allowed, secureInput:false, inputMonitoring:true)
             })
             session.ownWindowGeometry = ({ rect }, { [entry] })
             try session.start(pollingInterval:nil)
@@ -180,19 +181,32 @@ func activationChecks(_ app: FixtureApplication) throws {
             try check("the UI remains available during registration",
                       !session.ownActivationReady && finished.wait(timeout:.now()) == .timedOut)
             try session.watchOwnActivation(window:window) { duplicate.signal() }
-            if mode == "pause" { session.pause(); session.resume() }
+            allowed = mode != "permission lost"
+            let early = mode == "focus during registration" || !allowed
+            let active = early || mode == "repeat" || mode == "replacement"
+            if mode == "pause" || mode == "replacement" { session.pause(); session.resume() }
             if mode == "stop" { try session.stop() }
-            release.signal()
-            try waitForActivation("registration did not return") { finished.wait(timeout:.now()) == .success }
-            if mode == "repeat" { try waitForActivation("missing activation watch") { session.ownActivationReady } }
+            if mode == "replacement" { try startActivation(session, window) }
+            let prior = item.text.reads
             app.fixtureAXActive = true
             app.fixtureWindow = window
             app.fixtureFocus = item.text
-            notify(kAXApplicationActivatedNotification)
+            if early { notify(kAXApplicationActivatedNotification) }
+            release.signal()
+            try waitForActivation("registration did not return") { finished.wait(timeout:.now()) == .success }
+            if active { try waitForActivation("missing activation watch") { session.ownActivationReady } }
+            if early { settle(0.08) } else { notify(kAXApplicationActivatedNotification) }
             let command = try? session.ownKeyboard()
             try check("\(mode) keeps at most one current observer and never revives a retired one",
-                      duplicate.wait(timeout:.now()) == .timedOut && session.ownActivationReady == (mode == "repeat") &&
-                      (command != nil) == (mode == "repeat") && !sink.events.contains { $0.kind.hasPrefix("keyboard.") })
+                      duplicate.wait(timeout:.now()) == .timedOut && session.ownActivationReady == active &&
+                      (command != nil) == (active && allowed) && !sink.events.contains { $0.kind.hasPrefix("keyboard.") } &&
+                      item.text.reads == prior)
+            if early && allowed {
+                try command?(.keyDown, commandValue(kVK_Return))
+                settle(0.1)
+                try check("the first verified command after a slow registration is received exactly once",
+                          sink.rows("keyboard.shortcut").map { $0.body["keyboard"]?["keyEquivalent"] } == [.string("return")])
+            }
         }
     }
 }
