@@ -148,10 +148,12 @@ final class DesktopStore {
     /// Each goes up when its source has to be read again. What is shown stays
     /// until that has been done. See `forget` for what must not stay.
     private(set) var versions = Versions()
+    // Suggestions can expire as time passes, even with identical files.
+    private(set) var suggestionVersion = 0
     struct Versions: Equatable { var notes = 0, records = 0, statistics = 0 }
     struct Parts: OptionSet {
         let rawValue: Int
-        static let notes = Parts(rawValue:1), others = Parts(rawValue:2)
+        static let notes = Parts(rawValue:1), others = Parts(rawValue:2), manual = Parts(rawValue:4)
     }
     @ObservationIgnored var place: Place?
     /// The views behind the rows, which go with them.
@@ -165,33 +167,41 @@ final class DesktopStore {
         let lower = HistoryDay.start(a,seconds(a).lowerBound)
         return lower ..< max(lower,HistoryDay.start(day,seconds(day).upperBound))
     }
-    func reload(_ parts: Parts = [.notes, .others]) {
+    func reload(_ parts: Parts = [.notes, .others, .manual]) {
         // One that is cut short is made up for by the next.
         due.formUnion(parts)
         reloadTask?.cancel()
         loading = true
         reloadTask = Task {
             do {
-                let previous = notes
-                let fetched = try await DesktopQuery.read { query -> NoteIndex? in
-                    let loaded = try Notes.load(in: query.summaries)
-                    return loaded == previous ? nil : NoteIndex(newestFirst: loaded)
+                let previous = noteIndex
+                let fetched = try await DesktopQuery.read { query in
+                    try Notes.changes(in: query.summaries, from: previous)
                 }
                 guard !Task.isCancelled else { return }
                 let moves = fetched != nil && page == .summary && query.isEmpty
                 if moves { keepPlace() }
-                if let fetched { noteIndex = fetched }
-                failure = ""
-                refreshVisits()
+                let retry = !failure.isEmpty || due.contains(.manual)
+                if let fetched {
+                    noteIndex = fetched
+                    results.keepNotes(in: fetched)
+                    composer.feed.keepSources(in: fetched)
+                }
+                if !failure.isEmpty { failure = "" }
+                if fetched != nil || (due.contains(.others) && hasSavedMatch) { refreshVisits() }
                 if moves { settle() }
-                if let old = reader { reader = noteIndex[old.id] }
+                if let old = reader, fetched != nil || reading.unavailable { reader = noteIndex[old.id] }
+                if fetched != nil || retry { versions.notes += 1 }
             } catch {
                 guard !Task.isCancelled else { return }
                 reading.invalidate()
+                results.keepNotes(in: NoteIndex())
+                composer.feed = SuggestionFeed()
+                versions.notes += 1
                 failure = L("无法读取摘要文件。请检查电脑历史的数据目录。","Couldn’t read summaries. Check your data folder.")
             }
             now = Date(); loading = false
-            versions.notes += 1
+            suggestionVersion += 1
             if due.contains(.others) { versions.records += 1; versions.statistics += 1 }
             due = []
         }

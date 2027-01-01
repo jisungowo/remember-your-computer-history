@@ -166,6 +166,12 @@ final class Matches {
     @ObservationIgnored private var done = -1
     @ObservationIgnored private var version = DesktopStore.Versions()
 
+    /// A result can outlive the view for a visit to a document. Drop a
+    /// missing or replaced preview before its next search finishes.
+    func keepNotes(in index: NoteIndex) {
+        if !notes.isEmpty { notes.removeAll { index[$0.id] != $0.note } }
+    }
+
     func forget(_ gone: (Range<Date>) -> Bool) -> Bool {
         guard let current, current.domain != .notes, current.interval.map(gone) != false else { return false }
         invalidate(keepingQuery: true)
@@ -208,6 +214,8 @@ final class Matches {
         let resume = same && !refresh && hasMore
         let goal = refresh ? hits.count + (more > done ? 1 : 0) : (resume ? hits.count : 0) + 1
         let index = store.noteIndex
+        let noteError = key.includesNotes ? store.failure : ""
+        let readNotes = key.includesNotes && (!same || self.version.notes != version.notes)
         if !same { invalidate() }
         let mine = UUID()
         ticket = mine
@@ -224,7 +232,8 @@ final class Matches {
             let existing = notes
             let (found, loaded) = try await DesktopQuery.read { query in
                 var found = existing
-                if key.includesNotes && !resume {
+                if !noteError.isEmpty { found = [] }
+                else if readNotes {
                     let list = key.interval.map(index.overlapping) ?? index.all
                     found = try Self.lookup(key, list)
                 }
@@ -236,7 +245,8 @@ final class Matches {
             if refresh { store.keepPlace() }
             notes = found
             rows = loaded
-            issue = loaded.issues ? Words.find.someRecordsCouldnTBeLoaded : ""
+            issue = [noteError, loaded.issues ? Words.find.someRecordsCouldnTBeLoaded : ""]
+                .filter { !$0.isEmpty }.joined(separator: "\n")
             // An editor hit from the next page can take over as the
             // representative of a group that is already expanded.
             if !store.search.expanded.isEmpty {

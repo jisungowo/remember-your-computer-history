@@ -598,6 +598,14 @@ private func summariesStay(_ place: URL) async throws -> [String] {
         at.expect(page.total == 1, "summaries: the same observer sees a change of selection")
         store.target = nil
     }
+    let version = store.versions.notes, feed = store.suggestionVersion
+    store.reload(.notes)
+    try await at.until { !store.loading }
+    at.expect(!store.loading && store.versions.notes == version && store.suggestionVersion > feed,
+              "summaries: the clock can refresh suggestions without restarting a search")
+    store.reload()
+    try await at.until { !store.loading }
+    at.expect(!store.loading && store.versions.notes > version, "summaries: an explicit refresh still retries a search")
     at.y = 600
     try await at.pass(0.3)
     let row = at.top, depth = at.depth(row)
@@ -630,6 +638,12 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     try await at.pass(0.4)
     // A failed enumeration must hide the old text. Restoring the very same
     // directory and marks must still allow it to be opened on the next read.
+    let matches = Matches()
+    store.query = "核对周报"
+    let key = SearchKey(store)
+    await matches.load(key, key.version(in: store), 0, store: store)
+    at.expect(!matches.notes.isEmpty, "summaries: a search before the failure has results")
+    store.closeSearch()
     let aside = place.appendingPathComponent("Aside")
     try FileManager.default.moveItem(at: folder, to: aside)
     try PrivateFile.create(Data("unavailable".utf8), at: folder)
@@ -637,6 +651,10 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     for _ in 0..<100 where store.loading { try await at.pass(0.025) }
     at.expect(!store.failure.isEmpty && store.reading.unavailable && store.reading.document == nil,
               "summaries: an unreadable folder invalidates the text and outline")
+    store.query = "核对周报"
+    await matches.load(key, key.version(in: store), 0, store: store)
+    at.expect(matches.notes.isEmpty && matches.issue == store.failure, "summaries: unavailable previews cannot return via a search")
+    store.closeSearch()
     try FileManager.default.removeItem(at: folder)
     try FileManager.default.moveItem(at: aside, to: folder)
     store.reload(.notes)

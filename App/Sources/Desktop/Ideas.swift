@@ -108,18 +108,15 @@ extension DesktopStore {
     func refreshIdeas() async {
         guard !loading, failure.isEmpty else { return }
         guard !notes.isEmpty else { composer.feed = SuggestionFeed(); return }
-        let current = versions.notes
+        let current = suggestionVersion
         composer.feed.status = .loading
         do {
             let updated = try await SuggestionFeed.load(noteIndex)
-            guard !Task.isCancelled, versions.notes == current else { return }
+            guard !Task.isCancelled, suggestionVersion == current else { return }
             composer.feed = updated
         } catch {
-            guard !Task.isCancelled, versions.notes == current else { return }
-            let index = noteIndex
-            composer.feed.items.removeAll { item in
-                index[item.id] != item.origin || item.sources.contains { index[$0.id] != $0 }
-            }
+            guard !Task.isCancelled, suggestionVersion == current else { return }
+            composer.feed.keepSources(in: noteIndex)
             composer.feed.status = .failed
         }
     }
@@ -193,7 +190,7 @@ struct IdeasBlock: View {
         }
         .padding(.horizontal,Look.compact)
         .padding(.vertical,Look.related)
-        .task(id:store.versions.notes) { await store.refreshIdeas() }
+        .task(id:store.suggestionVersion) { await store.refreshIdeas() }
         .task(id:waiting) {
             showLoading = false
             guard waiting else { return }

@@ -159,6 +159,11 @@ extension DesktopStore {
         if page != .stats { focus = nil }
         else { expandedApps = false; expandedSites = false }
     }
+    var hasSavedMatch: Bool {
+        func matched(_ old: Location) -> Bool { old.records.match != nil }
+        return history.contains(where: matched) || beforeSearch.contains(where: matched) ||
+            savedPages.values.contains { matched($0.current) || $0.history.contains(where: matched) }
+    }
     func refreshVisits() {
         // 重读后仍用原来的日期和阅读位置。只替换旧摘要引用，已移除的全文退回列表。
         func refreshed(_ old:Location) -> Location {

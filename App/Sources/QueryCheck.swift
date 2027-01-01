@@ -979,8 +979,9 @@ private func desktopNotes(_ store: Store) throws -> [String] {
     let second = "---\ntitle: Long\ndescription: Summary\napplications: []\nwindow_end: 2026-01-01T06:00:00Z\nwritten_from: [2026-01-01T00:00:00Z]\n---\nLong text"
     try PrivateFile.create(Data(first.utf8), at: short)
     try PrivateFile.create(Data(second.utf8), at: long)
-    let notes = try Notes.load()
-    let index = NoteIndex(newestFirst: notes)
+    guard let index = try Notes.changes(in: folder, from: NoteIndex()),
+          try Notes.changes(in: folder, from: index) == nil else { return ["an unchanged list was rebuilt"] }
+    let notes = index.all
     let cards = try SuggestionFeed.collect(index, now: query.now())
     guard notes.count == 2, let note = notes.first(where: { !$0.long }), note.body == "Body",
           Notes.timeline(notes).map(\.id) == [long.lastPathComponent],
@@ -1000,11 +1001,11 @@ private func desktopNotes(_ store: Store) throws -> [String] {
         }
     }
     try PrivateFile.replace(short, with: Data(first.replacingOccurrences(of: "Body", with: "Next").utf8))
-    guard note.body.isEmpty, try Notes.load().first(where: { !$0.long })?.body == "Next" else { return ["stale body after rewrite"] }
+    guard note.body.isEmpty, let replaced = try Notes.changes(in: folder, from: index),
+          replaced[note.id]?.body == "Next" else { return ["stale body after rewrite"] }
     try FileManager.default.removeItem(at: short)
-    let after = try Notes.load()
-    let current = NoteIndex(newestFirst: after)
-    guard after.count == 1, current[note.id] == nil, try SuggestionFeed.collect(current, now: query.now()).items.isEmpty else {
+    guard let current = try Notes.changes(in: folder, from: replaced),
+          current.all.count == 1, current[note.id] == nil, try SuggestionFeed.collect(current, now: query.now()).items.isEmpty else {
         return ["stale card after deletion"]
     }
     return []

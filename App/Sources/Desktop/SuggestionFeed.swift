@@ -33,6 +33,12 @@ struct SuggestionFeed {
     var items: [Idea] = []
     var status: Status = .ready
 
+    mutating func keepSources(in index: NoteIndex) {
+        items.removeAll { item in
+            index[item.id] != item.origin || item.sources.contains { index[$0.id] != $0 }
+        }
+    }
+
     /// Use the same global evidence and legacy deduplication as the AI tools.
     /// Folding a summary, or moving to a different day, never expires a card.
     static func load(_ index: NoteIndex, now: Date = Date()) async throws -> Self {

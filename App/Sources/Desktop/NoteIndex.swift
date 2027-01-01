@@ -8,7 +8,7 @@ struct NoteIndex: Sendable {
     private let latestEnd: [Date]
     private let earliestEnd: [Date]
 
-    /// Notes.load orders by descending start and filename. End dates are
+    /// Notes.changes orders by descending start and filename. End dates are
     /// *not* in that order: an overview can outlast several later notes.
     init(newestFirst notes: [Note] = []) {
         all = notes

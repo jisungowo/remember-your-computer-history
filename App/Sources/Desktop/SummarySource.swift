@@ -51,9 +51,6 @@ enum Notes {
             nanos = info.st_ctimespec.tv_nsec
         }
     }
-    private static let lock = NSLock()
-    private static var known = [URL: Note]()
-    private static var generation = 0
     private static let bodies: NSCache<NSString, NSString> = {
         let cache = NSCache<NSString, NSString>()
         cache.countLimit = 32
@@ -61,36 +58,36 @@ enum Notes {
         return cache
     }()
 
-    static func invalidate() {
-        lock.withLock {
-            generation += 1
-            known.removeAll()
-            bodies.removeAllObjects()
-        }
-    }
+    static func invalidate() { bodies.removeAllObjects() }
 
-    static func load(in folder: URL = DesktopQuery.get().summaries) throws -> [Note] {
-        let (previous, ticket) = lock.withLock { generation += 1; return (known, generation) }
+    /// The window already owns the sorted headings. Check each file against
+    /// that immutable snapshot. Never trust a directory date for edits made
+    /// in place. Returning nil also avoids sorting and replacing an equal list.
+    static func changes(in folder: URL, from previous: NoteIndex) throws -> NoteIndex? {
         let files: [URL]
         do { files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) }
-        catch CocoaError.fileReadNoSuchFile { invalidate(); return [] }
+        catch CocoaError.fileReadNoSuchFile { return previous.all.isEmpty ? nil : NoteIndex() }
 
-        var current = [URL: Note]()
+        var current = [Note](), changed = false
+        current.reserveCapacity(files.count)
         for url in files {
             try Task.checkCancellation()
             guard url.pathExtension == "md" else { continue }
-            let mark = Mark(url)
-            if let old = previous[url], mark != nil, old.mark == mark, old.readable {
-                current[url] = old
+            let mark = Mark(url), old = previous[url.lastPathComponent]
+            if let old, old.url == url, mark != nil, old.mark == mark, old.readable {
+                current.append(old)
                 continue
             }
             guard var file = SummaryFile(url) else { continue }
             let header = SummaryFile.header(url)
             file.head = header.flatMap(SummaryFile.head)
-            current[url] = Note(file: file, mark: mark, readable: header != nil)
+            let next = Note(file: file, mark: mark, readable: header != nil)
+            if old != next { changed = true }
+            current.append(next)
         }
-        lock.withLock { if ticket == generation { known = current } }
-        return current.values.sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+        guard changed || previous.all.count != current.count else { return nil }
+        current.sort { ($0.start, $0.id) > ($1.start, $1.id) }
+        return NoteIndex(newestFirst: current)
     }
 
     /// The reader, search and local topic view ask for text only when needed.
