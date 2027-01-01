@@ -80,7 +80,7 @@ func typedRunChecks(_ app: FixtureApplication) throws {
         app.fixtureFocus = fixture.text
         app.fixtureHit = fixture.button.cell
         defer { app.fixtureHit = nil }
-        @MainActor func open(_ sink: Sink, text: Bool = true, reviewed: Bool = true,
+        @MainActor func open(_ sink: Sink, text: Bool = true, reviewed: Bool = true, queued: Bool = false,
                              permissions: @escaping () -> CapturePermissions = { granted }) throws
             -> (CaptureSession, @MainActor (CGEventType, CGEvent) -> Void) {
             let session = CaptureSession(configuration: .init(bundleIdentifiers: [bundle], recordContent: true, recordActions: true,
@@ -89,7 +89,7 @@ func typedRunChecks(_ app: FixtureApplication) throws {
                                          sink: sink, source: .inProcess(bundleIdentifier: bundle, permissionProvider: permissions))
             try session.start(pollingInterval: nil)
             if reviewed { try session.captureOwnAX(window: fixture.window) }
-            return (session, try session.watchOwnPress())
+            return (session, try session.watchOwnPress(queued: queued))
         }
         let sink = Sink()
         let (session, send) = try open(sink)
@@ -136,6 +136,20 @@ func typedRunChecks(_ app: FixtureApplication) throws {
         send(.keyDown, try key(0, "end"))
         try session.stop()
         try check("stop writes the open run first", texts(sink).last == "end" && sink.last?.kind == "session.ended")
+
+        // Exercise the actual queues, including an open run, a quick
+        // command and a press without an intervening typing pause.
+        let live = Sink()
+        let (ordered, enqueue) = try open(live, queued: true)
+        enqueue(.keyDown, try key(0, "a"))
+        enqueue(.keyDown, try key(36, "\r"))
+        enqueue(.keyDown, try key(1, "s"))
+        for kind in [CGEventType.leftMouseDown, .leftMouseUp] { enqueue(kind, try mouseValue(kind)) }
+        drain(0.8)
+        try ordered.stop()
+        try check("the queued reader writes each open run before the command or press closing it",
+                  texts(live) == ["a", "s"] &&
+                  rows(live).map(\.kind) == ["keyboard.text_input", "keyboard.shortcut", "keyboard.text_input", "mouse.click"])
 
         // The daily scope keeps each repetition that changes the text.
         let daily = Sink()
