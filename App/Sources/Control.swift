@@ -7,13 +7,22 @@ enum Control {
     enum Reply: Sendable {
         case ok(Data), failed(String)
         /// Takes a while, and is worked out aside from the thread that records.
-        indirect case later(@Sendable () -> Reply)
+        /// An optional serial queue is shared with window edits. Recheck
+        /// that the client still wants the work after reaching its head.
+        indirect case later(on: DispatchQueue? = nil, @Sendable () -> Reply)
         /// Only reads external state for a reply. It cannot change anything
         /// and never waits behind a deletion, even for a pause receipt.
         indirect case inspect(@Sendable () -> Reply)
-        var whole: Reply {
+        var whole: Reply { finish { true } ?? .failed("Stopped waiting.") }
+
+        func finish(while waiting: () -> Bool) -> Reply? {
             switch self {
-            case .inspect(let work), .later(let work): return work().whole
+            case .inspect(let work): return work().finish(while: waiting)
+            case .later(let queue, let work):
+                let next: Reply?
+                if let queue { next = queue.sync { waiting() ? work() : nil } }
+                else { next = waiting() ? work() : nil }
+                return next?.finish(while: waiting)
             case .ok, .failed: return self
             }
         }
@@ -137,12 +146,9 @@ enum Control {
                     let queue = method == "get_settings" || method == "update_settings" ? settings : reports
                     reply = queue.sync { reply.whole }
                 } else if case .later = reply {
-                    let done: Reply? = long.sync {
-                        guard !Control.isGone(file) else { return nil }
-                        reply = reply.whole
-                        return reply
-                    }
-                    guard done != nil else { log.end(entry, "not finished, since nobody waited for it any more"); return }
+                    let done = long.sync { reply.finish { !Control.isGone(file) } }
+                    guard let done else { log.end(entry, "not finished, since nobody waited for it any more"); return }
+                    reply = done
                 }
                 let out: [String: Any]
                 switch reply {

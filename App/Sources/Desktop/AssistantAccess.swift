@@ -104,7 +104,7 @@ private struct AssistantAccess: View {
         live.assistantEdits.busy = true
         looking?.cancel()
         Task {
-            left = await Task.detached(priority: .userInitiated) { [agents] in work(agents) }.value.left
+            left = await live.editAssistants { [agents] in work(agents) }.left
             // A second client can change a connection while this list is
             // being read. Our own notification must not trigger another scan.
             let revision = live.outside

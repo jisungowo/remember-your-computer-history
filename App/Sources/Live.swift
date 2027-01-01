@@ -137,6 +137,14 @@ final class Live: ObservableObject {
         var readbackVersion: Int?
     }
     let assistantEdits = AssistantEdits()
+    // The window and local control requests both update the same files and
+    // receipts. Serialize just those writes, never status or list reads.
+    let assistantWrites = DispatchQueue(label: "settings.assistants", qos: .userInitiated)
+    func editAssistants(_ edit: @escaping @Sendable () -> Agents.Report) async -> Agents.Report {
+        await withCheckedContinuation { reply in
+            assistantWrites.async { reply.resume(returning: edit()) }
+        }
+    }
     /// End of a pause with a time limit.
     @Published private(set) var pauseEnd: PauseEnd?
     var resumeAt: Date? { pauseEnd?.date }

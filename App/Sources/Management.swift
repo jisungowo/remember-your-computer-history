@@ -519,7 +519,7 @@ extension Live {
         // Connection changes replace the catalog below, once the writes are done.
         guard ruled || connects else { return settings(receipt: tell) }
         let receipt = settings(includeAgents: !connects, receipt: [])
-        return .later { [weak self, done] in
+        return .later(on: connects ? assistantWrites : nil) { [weak self, done] in
             // Check the destinations again when we reach the head of the
             // queue, before spending time on the unrelated receipt.
             var report = Agents.Report()
@@ -528,34 +528,37 @@ extension Live {
                 report += agents.connect(reviewed: plans)
                 Task { @MainActor in self?.changedOutside() }
             }
-            let answer = receipt.whole
-            guard case .ok(let now) = answer, var out = Records.row(now) else { return answer }
-            var tell = tell + (out["tellTheUser"] as? [String] ?? [])
-            // Looking through all that is kept takes a moment.
-            if ruled {
-                let minutes = Statistics.rule(folder).minutes
-                if let others = try? StatisticsStore(folder: folder).quarters(.min / 4 ..< .max / 4).filter({ $0.line != nil && $0.minutes != minutes }).count, others > 0 {
-                    tell.append("\(others) quarters of an hour of statistics that are kept go by another rule. They stay so until the user has them made again with mac_history_recompute_statistics, which works where the records they were made from are all still there.")
+            // Release the writer before reading a potentially slow receipt.
+            return .inspect { [report] in
+                let answer = receipt.whole
+                guard case .ok(let now) = answer, var out = Records.row(now) else { return answer }
+                var tell = tell + (out["tellTheUser"] as? [String] ?? [])
+                // Looking through all that is kept takes a moment.
+                if ruled {
+                    let minutes = Statistics.rule(folder).minutes
+                    if let others = try? StatisticsStore(folder: folder).quarters(.min / 4 ..< .max / 4).filter({ $0.line != nil && $0.minutes != minutes }).count, others > 0 {
+                        tell.append("\(others) quarters of an hour of statistics that are kept go by another rule. They stay so until the user has them made again with mac_history_recompute_statistics, which works where the records they were made from are all still there.")
+                    }
                 }
+                if let agents {
+                    let catalog = agents.catalog
+                    Self.describe(catalog, in: &out, settings: true)
+                    tell += report.said
+                    if !report.left.isEmpty { out["notDone"] = report.left }
+                    // Each by how it is now.
+                    func state(_ agent: Agent) -> String {
+                        catalog.first { $0.agent == agent }.map { "\($0.state)" } ?? "unclear"
+                    }
+                    let all = joins.map { (name: "connectAgents " + $0.rawValue, wanted: "on", now: state($0)) } +
+                        leaves.map { (name: "disconnectAgents " + $0.rawValue, wanted: "off", now: state($0)) }
+                    let good = all.filter { $0.now == $0.wanted }, unknown = all.filter { $0.now == "unclear" }, bad = all.filter { one in one.now != one.wanted && one.now != "unclear" }
+                    if good.count < all.count {
+                        out["outcome"] = ["done": done + good.map(\.name), "failed": bad.map(\.name), "unknown": unknown.map(\.name)]
+                    }
+                }
+                if !tell.isEmpty { out["tellTheUser"] = tell }
+                return (try? JSONSerialization.data(withJSONObject: out)).map(Control.Reply.ok) ?? .failed("The answer could not be written.")
             }
-            if let agents {
-                let catalog = agents.catalog
-                Self.describe(catalog, in: &out, settings: true)
-                tell += report.said
-                if !report.left.isEmpty { out["notDone"] = report.left }
-                // Each by how it is now.
-                func state(_ agent: Agent) -> String {
-                    catalog.first { $0.agent == agent }.map { "\($0.state)" } ?? "unclear"
-                }
-                let all = joins.map { (name: "connectAgents " + $0.rawValue, wanted: "on", now: state($0)) } +
-                    leaves.map { (name: "disconnectAgents " + $0.rawValue, wanted: "off", now: state($0)) }
-                let good = all.filter { $0.now == $0.wanted }, unknown = all.filter { $0.now == "unclear" }, bad = all.filter { one in one.now != one.wanted && one.now != "unclear" }
-                if good.count < all.count {
-                    out["outcome"] = ["done": done + good.map(\.name), "failed": bad.map(\.name), "unknown": unknown.map(\.name)]
-                }
-            }
-            if !tell.isEmpty { out["tellTheUser"] = tell }
-            return (try? JSONSerialization.data(withJSONObject: out)).map(Control.Reply.ok) ?? .failed("The answer could not be written.")
         }
     }
 

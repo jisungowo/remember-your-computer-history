@@ -240,8 +240,8 @@ private func every(_ parent: URL) async throws -> [String] {
     let agents = Agents(home: home, executable: "/Example/MacHistory", skill: "skill", shared: home, program: { _ in nil }, run: { _, _ in false })
     still.agents = { agents }
     func later(_ sent: [String: Any]) async throws -> [String: Any] {
-        guard case .later(let work) = still.answer("update_settings", try JSONSerialization.data(withJSONObject: sent)) else { return [:] }
-        guard case .ok(let data) = await Task.detached(operation: work).value else { return [:] }
+        let reply = still.answer("update_settings", try JSONSerialization.data(withJSONObject: sent))
+        guard case .later = reply, case .ok(let data) = await Task.detached(operation: { reply.whole }).value else { return [:] }
         return Records.row(data) ?? [:]
     }
     func connected(_ answer: [String: Any]) -> [String] { (answer["agents"] as? [[String: Any]] ?? []).map { "\($0["id"] ?? "") \($0["connected"] ?? "")" } }
@@ -272,8 +272,30 @@ private func every(_ parent: URL) async throws -> [String] {
     // The installed assistant can disappear while a confirmed operation is queued.
     let pending = still.answer("update_settings", Data(#"{"connectAgents":["claude-desktop"],"confirmed":true}"#.utf8))
     let installed = home.appendingPathComponent("Applications/Claude.app"), gone = home.appendingPathComponent("Gone")
-    try FileManager.default.moveItem(at: installed, to: gone)
-    let changed = try await Task.detached { try pending.checkedRow() }.value
+    // Change the destination inside a pending window edit. The control
+    // request must not touch it until that edit is complete.
+    let entered = OSAllocatedUnfairLock(initialState: false)
+    let release = DispatchSemaphore(value: 0)
+    let window = Task {
+        await still.editAssistants {
+            entered.withLock { $0 = true }
+            guard release.wait(timeout: .now() + 6) == .success else { return Agents.Report(left: ["timeout"]) }
+            do { try FileManager.default.moveItem(at: installed, to: gone) }
+            catch { return Agents.Report(left: ["move failed"]) }
+            return Agents.Report()
+        }
+    }
+    for _ in 0..<100 where !entered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+    let started = OSAllocatedUnfairLock(initialState: false)
+    let request = Task.detached {
+        started.withLock { $0 = true }
+        return pending.whole
+    }
+    for _ in 0..<100 where !started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+    try await Task.sleep(for: .milliseconds(100))
+    release.signal()
+    guard entered.withLock({ $0 }), started.withLock({ $0 }), await window.value.left.isEmpty else { throw PrivateFile.invalid }
+    let changed = try await request.value.checkedRow()
     if agents.connected(.desktop) || changed["notDone"] == nil { problems.append("a connection goes to an assistant that went away") }
     try FileManager.default.moveItem(at: gone, to: installed)
     _ = try ask(still, "update_settings", ["connectAgents": ["claude-desktop"]])
@@ -685,7 +707,7 @@ private func callers(_ parent: URL) async throws -> [String] {
     final class Seen: @unchecked Sendable {
         private let lock = NSLock()
         private var reads = [String](), main = false
-        var paused = 0, late = 0
+        var paused = 0, late = 0, editing = false
         func note(_ kind: String) {
             lock.withLock {
                 reads.append(kind)
@@ -702,6 +724,9 @@ private func callers(_ parent: URL) async throws -> [String] {
         switch method {
         case "delete_records": return .later { gate.wait(); return .ok(Data(#"{"deletedRows":7}"#.utf8)) }
         case "write_summaries": return .later { seen.late += 1; return .ok(Data("{}".utf8)) }
+        case "update_settings":
+            seen.editing = true
+            return .later(on: live.assistantWrites) { seen.late += 1; return .ok(Data("{}".utf8)) }
         case "pause": seen.paused += 1; fallthrough
         default: return live.answer(method, body)
         }
@@ -747,6 +772,18 @@ private func callers(_ parent: URL) async throws -> [String] {
     let last = log.list.first { $0["method"] as? String == "delete_records" }
     if last?["state"] as? String != "done" || (last?["answer"] as? [String: Any])?["deletedRows"] as? Int != 7 { problems.append("the answer is lost: \(String(describing: last))") }
     if seen.late != 0 || state("write_summaries")?.contains("nobody waited") != true { problems.append("a request goes on that nobody waits for: \(state("write_summaries") ?? "nothing")") }
+    // A request can also lose its client while a window edit holds
+    // the shared assistant files, after the main actor has admitted it.
+    let editing = DispatchSemaphore(value: 0)
+    live.assistantWrites.async { _ = editing.wait(timeout: .now() + 5) }
+    let queued = leave("update_settings")
+    try await wait { seen.editing }
+    close(queued)
+    editing.signal()
+    try await wait { state("update_settings") != "running" }
+    if !seen.editing || seen.late != 0 || state("update_settings")?.contains("nobody waited") != true {
+        problems.append("a caller left before its turn to change assistant settings")
+    }
     // Deliberately keep the main actor busy until the server has queued
     // this request, then disconnect before it gets a turn.
     func leaveDuringPause() -> Bool {
