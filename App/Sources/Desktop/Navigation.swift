@@ -299,7 +299,7 @@ extension DesktopStore {
         let span = HistoryDay.statRange(day, q*900, (q+1)*900).clamped(to:interval)
         guard !span.isEmpty else { return }
         let all = inTime
-        let rows = shown
+        let rows = fold(all)
         let matches = all.filter { $0.start < span.upperBound && $0.end > span.lowerBound }
         // 只在旧档案没有下层明细时定位到六小时汇总，汇总内的空档不算命中。
         guard let note = matches.first(where:{ !$0.long }) ?? matches.first(where:{ n in

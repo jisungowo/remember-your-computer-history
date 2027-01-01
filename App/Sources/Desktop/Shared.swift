@@ -27,13 +27,24 @@ func L(_ chinese: String,_ english: String) -> String { isEnglish ? english : ch
 var interfaceLocale: Locale { isEnglish ? Locale(identifier:"en_US") : Locale(identifier:"zh_CN") }
 
 enum App {
-    private static let known = ["com.apple.UserNotificationCenter":"通知中心","com.apple.notificationcenterui":"通知中心","com.apple.appkit.xpc.openAndSavePanelService":"打开与存储面板","com.openai.codex":"Codex", "com.anthropic.claudefordesktop":"Claude", "com.apple.dock":"程序坞","com.apple.finder":"访达", "com.apple.Spotlight":"聚焦","com.apple.inputmethod.SCIM":"简体拼音", "now.typeless.desktop":"Typeless","com.apple.ActivityMonitor":"活动监视器", "com.apple.Safari":"Safari","com.google.Chrome":"Chrome"]
     private static let lock = NSLock()
     private static var names = [String:String]()
     static func name(_ id:String) -> String {
         if id.isEmpty { return Words.sharedUI.unknownSource }
-        if let n = known[id] {
-            return ["通知中心":Words.sharedUI.notifications, "打开与存储面板":Words.sharedUI.panels, "程序坞":Words.sharedUI.dock, "访达":Words.sharedUI.finder, "简体拼音":Words.sharedUI.pinyin, "活动监视器":Words.sharedUI.monitor, "聚焦":Words.sharedUI.spotlight][n] ?? n
+        switch id {
+        case "com.apple.UserNotificationCenter", "com.apple.notificationcenterui": return Words.sharedUI.notifications
+        case "com.apple.appkit.xpc.openAndSavePanelService": return Words.sharedUI.panels
+        case "com.openai.codex": return "Codex"
+        case "com.anthropic.claudefordesktop": return "Claude"
+        case "com.apple.dock": return Words.sharedUI.dock
+        case "com.apple.finder": return Words.sharedUI.finder
+        case "com.apple.Spotlight": return Words.sharedUI.spotlight
+        case "com.apple.inputmethod.SCIM": return Words.sharedUI.pinyin
+        case "now.typeless.desktop": return "Typeless"
+        case "com.apple.ActivityMonitor": return Words.sharedUI.monitor
+        case "com.apple.Safari": return "Safari"
+        case "com.google.Chrome": return "Chrome"
+        default: break
         }
         if let n = lock.withLock({names[id]}) { return n }
         if let title = NSRunningApplication.runningApplications(withBundleIdentifier:id).first?.localizedName, !title.isEmpty {

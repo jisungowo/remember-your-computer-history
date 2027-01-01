@@ -53,6 +53,12 @@ struct NoteIndex: Sendable {
         return index == all.count ? nil : all[index]
     }
 
+    func children(of note: Note, in span: Range<Date>) -> [Note] {
+        guard note.long, note.readable, note.start < note.end else { return [] }
+        let bounds = (note.start ..< note.end).clamped(to: span)
+        return bounds.isEmpty ? [] : overlapping(bounds).filter(note.holds)
+    }
+
     func overlapping(_ span: Range<Date>) -> [Note] {
         let start = first { all[$0].start < span.upperBound }
         let end = first { latestEnd[$0] <= span.lowerBound }

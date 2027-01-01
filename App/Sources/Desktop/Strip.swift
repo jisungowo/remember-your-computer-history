@@ -77,7 +77,7 @@ struct TimeHead: View {
             if store.page == .raw && store.target == nil {
                 RecordFilters(store:store,source:store.source).padding(.bottom,Look.related)
             }
-        }.padding(.horizontal, store.tuning.edge).padding(.top, 8).padding(.bottom, Look.related).frame(maxWidth: store.tuning.width).frame(maxWidth: .infinity)
+        }.padding(.horizontal, Look.edge).padding(.top, 8).padding(.bottom, Look.related).frame(maxWidth: Look.width).frame(maxWidth: .infinity)
             .task(id:usage ? Load(request:request,version:store.versions.statistics) : nil) {
                 guard usage else { return }
                 await source.load(request, version:store.versions.statistics, now:store.now)

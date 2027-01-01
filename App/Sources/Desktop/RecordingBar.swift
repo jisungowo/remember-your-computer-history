@@ -72,8 +72,7 @@ struct RecordingBar: View {
                 Button(L("开始记录","Start Recording")) { live.begin() }.controlSize(.small)
             }
             Spacer(minLength:0)
-            Text(store.said).font(.caption).lineLimit(1).layoutPriority(-1)
-            if store.loading { ProgressView().controlSize(.mini).accessibilityLabel(L("正在刷新","Refreshing")) }
+            RefreshStatus(store: store)
             if !store.otherPages.isEmpty {
                 Menu {
                     ForEach(store.otherPages,id:\.self) { page in
@@ -91,6 +90,15 @@ struct RecordingBar: View {
                     .frame(height:26).contentShape(Rectangle()).fixedSize()
             }.buttonStyle(.plain).help(Words.common.settings + "  ⌘,")
         }.font(.callout).padding(.horizontal,14).frame(height:36)
+    }
+}
+
+private struct RefreshStatus: View {
+    let store: DesktopStore
+
+    var body: some View {
+        Text(store.said).font(.caption).lineLimit(1).layoutPriority(-1)
+        if store.loading { ProgressView().controlSize(.mini).accessibilityLabel(L("正在刷新","Refreshing")) }
     }
 }
 

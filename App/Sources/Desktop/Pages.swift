@@ -6,6 +6,8 @@ enum Look {
     // 文字角色与间距共用，行高仍由系统控件和实际内容决定。
     static let related: CGFloat = 4, compact: CGFloat = 6, inset: CGFloat = 10
     static let edge: CGFloat = 12, section: CGFloat = 16, time: CGFloat = 36
+    static let width: CGFloat = 604
+    static let summaryLines = 4
     static let readingTitle = Font.system(size:18,weight:.semibold)
     static let rowTitle = Font.system(size:14,weight:.semibold)
     static let startTime = Font.system(size:12.5,weight:.medium)
@@ -18,7 +20,10 @@ enum Look {
 
 struct Icon: View {
     let app: String; var size: CGFloat = 16
-    var body: some View { Image(nsImage: App.icon(app)).resizable().frame(width: size, height: size).help(App.name(app)).accessibilityLabel(App.name(app)) }
+    var body: some View {
+        let name = App.name(app)
+        Image(nsImage: App.icon(app)).resizable().frame(width: size, height: size).help(name).accessibilityLabel(name)
+    }
 }
 /// 主列表直接使用页面底色。内嵌分组和设置保留浅灰背景。
 struct FlatSection<Content:View>:View {
@@ -105,7 +110,7 @@ struct MainView: View {
                             case .ai: IdeasBlock(store: store)
                             }
                         }
-                    }.padding(.horizontal,store.tuning.edge).padding(.vertical,Look.inset).frame(maxWidth:store.tuning.width).frame(maxWidth: .infinity)
+                    }.padding(.horizontal,Look.edge).padding(.vertical,Look.inset).frame(maxWidth:Look.width).frame(maxWidth: .infinity)
                     }.coordinateSpace(.named("page"))
                 }
                 .onChange(of:key) { _, _ in scroll.scrollTo("top", anchor:.top) }

@@ -203,7 +203,7 @@ struct TopicBrowser:View {
                         Text(Words.summaries.countSummaries(count: count))
                             .font(Look.meta.weight(.medium)).monospacedDigit().fixedSize()
                             .frame(minWidth:isEnglish ? 84 : 66,alignment:.trailing)
-                    }.padding(.horizontal,Look.inset).padding(.vertical,store.tuning.rowPadding)
+                    }.padding(.horizontal,Look.inset).padding(.vertical,Look.inset)
                         .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                         .background(fill(false,over),in:RoundedRectangle(cornerRadius:8))
                 }.buttonStyle(.plain).accessibilityValue(open ? Words.history.expanded : Words.history.collapsed)

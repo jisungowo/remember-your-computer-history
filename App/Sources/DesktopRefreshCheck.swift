@@ -141,7 +141,7 @@ private func minute(_ hour: Int, _ index: Int) -> String { String(format: "%02d:
 @MainActor
 func checkRefresh(in parent: URL) async throws {
     var problems = [String]()
-    for check in [clipboardStays, chosenCopyIsShown, recordsStay, recordsStayUnmoved, searchStays, statisticsFollow, summariesStay, readingStays] {
+    for check in [clipboardStays, chosenCopyIsShown, recordsStay, recordsStayUnmoved, searchStays, statisticsFollow, summariesStay, denseDay, readingStays] {
         problems += try await check(parent.appendingPathComponent("Refresh \(problems.count) \(UUID().uuidString.prefix(4))"))
     }
     problems += try await quiet(parent.appendingPathComponent("Quiet"))
@@ -538,20 +538,108 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     return at.problems
 }
 
-/// Every text and label that is there for somebody who has the screen read out.
+/// Inspect only this test process's own hidden windows. SwiftUI exposes
+/// the attributes without always declaring the accessibility protocol.
+/// Helper
+@MainActor
+private func walk(_ view: NSView, until visit: (NSObject, (String) -> Any?) -> Bool) -> Bool {
+    var queue: [Any] = [view], seen = 0
+    while let next = queue.popLast(), seen < 5000 {
+        seen += 1
+        guard let item = next as? NSObject else { continue }
+        func ask(_ name: String) -> Any? { item.responds(to: Selector(name)) ? item.perform(Selector(name))?.takeUnretainedValue() : nil }
+        if visit(item, ask) { return true }
+        queue += ask("accessibilityChildren") as? [Any] ?? []
+    }
+    return false
+}
+
 /// Helper
 @MainActor
 func words(_ view: NSView) -> String {
-    var found = [String](), queue: [Any] = [view], seen = 0
-    while let next = queue.popLast(), seen < 5000 {
-        seen += 1
-        // What SwiftUI makes says these things without declaring the protocol.
-        guard let item = next as? NSObject else { continue }
-        func ask(_ name: String) -> Any? { item.responds(to: Selector(name)) ? item.perform(Selector(name))?.takeUnretainedValue() : nil }
+    var found = [String]()
+    _ = walk(view) { _, ask in
         found += ["accessibilityLabel", "accessibilityValue"].compactMap { ask($0) as? String }
-        queue += ask("accessibilityChildren") as? [Any] ?? []
+        return false
     }
     return found.joined(separator: "\n")
+}
+
+/// Helper
+@MainActor
+func press(_ view: NSView, _ label: String) -> Bool {
+    let action = #selector(NSAccessibilityButton.accessibilityPerformPress)
+    return walk(view) { item, ask in
+        guard ask("accessibilityLabel") as? String == label,
+              let role = ask("accessibilityRole") as? String, role == "AXButton" || role == "AXLink",
+              item.responds(to: action) else { return false }
+        _ = item.perform(action)
+        return true
+    }
+}
+
+/// Spec: interface.md 能有什么, 在哪里
+@MainActor
+private func denseDay(_ place: URL) async throws -> [String] {
+    let folder = place.appendingPathComponent("Mac History/Data.noindex/Memory/resources")
+    let at = try Reading(place) { _ in
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for index in 0..<48 {
+            let start = HistoryDay.start(-2, 7 * 3600 + index * 900)
+            let summary = String(repeating: "You compared both reports, checked the figures and marked the differences. ", count: index == 46 ? 7 : 1)
+            let text = "---\ntitle: Check \(index)\ndescription: \(summary)\napplications: [com.apple.finder, com.apple.Safari]\n---\nSection \(index)"
+            try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, start)))
+        }
+    }
+    defer { at.close() }
+    let store = at.store
+    store.day = -2
+    let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    NSApp.accessibilitySetValue(true, forAttribute: spoken)
+    defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
+    guard let view = at.window.contentView else { throw PrivateFile.invalid }
+    try await at.until { store.shown.count == 48 && words(view).contains(Words.summaries.showMore) }
+    guard store.shown.count == 48 else { throw PrivateFile.invalid }
+    let intro = "intro/" + store.shown[1].id
+    let small = at.height
+    let controls = words(view).components(separatedBy: "\n").filter { $0 == Words.summaries.showMore }
+    let opened = controls.count == 1 && press(view, Words.summaries.showMore)
+    try await at.until { store.openParts.contains(intro) && at.height > small + 10 }
+    at.expect(opened && store.openParts.contains(intro) && at.height > small + 10,
+              "summaries: the long introduction expands, with no extra button on the short one")
+    let closed = press(view, Words.summaries.showLess)
+    try await at.until { !store.openParts.contains(intro) && abs(at.height - small) < 1 }
+    at.expect(closed && !store.openParts.contains(intro) && abs(at.height - small) < 1,
+              "summaries: collapsing the introduction restores the day height")
+    for i in 0..<40 {
+        at.y = CGFloat(i * 104)
+        try await at.pass(0.02)
+    }
+    for i in 0..<40 {
+        at.y = CGFloat(4200 - i * 104)
+        try await at.pass(0.02)
+    }
+    try await at.pass(0.12)
+    at.expect(abs(at.y - 144) < 1, "summaries: scrolling past variable heights lands at the requested offset (\(at.y))")
+    let last = store.shown[42]
+    store.locateTime(33)
+    func reached() -> Bool {
+        guard let y = at.depth(last.id), let scroll = store.pageMarker?.enclosingScrollView else { return false }
+        return y >= -1 && y < scroll.contentSize.height - 8
+    }
+    try await at.until(reached)
+    try await at.pass(0.24)
+    let y = at.y, depth = at.depth(last.id)
+    at.expect(store.anchor == last.id && reached(), "summaries: a time near the end lands on the exact note")
+    store.openNote(last)
+    try await at.until { store.reading.document != nil }
+    at.expect(store.reading.document != nil, "summaries: a note near the end opens")
+    store.back()
+    try await at.until { reached() && abs(at.y - y) < 1 }
+    try await at.pass(0.24)
+    at.expect(reached() && abs(at.y - y) < 1 && abs((at.depth(last.id) ?? -999) - (depth ?? 0)) < 1,
+              "summaries: returning restores the exact row and reading position (\(at.y) of \(y))")
+    return at.problems
 }
 
 /// Spec: interface.md 能有什么

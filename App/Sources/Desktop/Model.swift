@@ -80,7 +80,6 @@ final class DesktopStore {
     var sortTopicsByCount = true
     var byTopic = false
     var openedTopics = Set<String>()
-    var tuning = Tuning()
     let composer: Composer
     var custom = AcrossDays()
     var scale = Scale.day { didSet {
@@ -247,8 +246,8 @@ final class DesktopStore {
     }
 
     var inTime: [Note] { noteIndex.overlapping(interval) }
-    var shown:[Note] {
-        let all = inTime
+    var shown: [Note] { fold(inTime) }
+    func fold(_ all: [Note]) -> [Note] {
         if scale == .day && range != nil {
             let shorts = all.filter { !$0.long }
             if !shorts.isEmpty { return shorts }

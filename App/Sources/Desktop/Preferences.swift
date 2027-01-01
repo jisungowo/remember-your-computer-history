@@ -1,13 +1,5 @@
 import SwiftUI
 
-struct Tuning {
-    let summaryLines = 4
-    let summarySize: CGFloat = 13
-    let rowPadding: CGFloat = 10
-    let edge: CGFloat = 12
-    let width: CGFloat = 604
-    let prompt = "输入提示词"
-}
 enum PrefTab:String,CaseIterable {
     case pages = "通用", recording = "记录", ai = "AI"
     var label:String {

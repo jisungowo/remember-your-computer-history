@@ -43,21 +43,6 @@ func checkSetup(in parent: URL) async throws {
     NSApp.accessibilitySetValue(true, forAttribute: spoken)
     defer { NSApp.accessibilitySetValue(false, forAttribute: spoken); UILanguage.current = was }
 
-    /// Presses a button of our own window, inside this process.
-    func press(_ view: NSView, _ label: String) -> Bool {
-        var queue: [Any] = [view], seen = 0
-        while let next = queue.popLast(), seen < 5000 {
-            seen += 1
-            guard let item = next as? NSObject else { continue }
-            func ask(_ name: String) -> Any? { item.responds(to: Selector(name)) ? item.perform(Selector(name))?.takeUnretainedValue() : nil }
-            if ask("accessibilityLabel") as? String == label, ask("accessibilityRole") as? String == "AXButton", item.responds(to: Selector(("accessibilityPerformPress"))) {
-                _ = item.perform(Selector(("accessibilityPerformPress")))
-                return true
-            }
-            queue += ask("accessibilityChildren") as? [Any] ?? []
-        }
-        return false
-    }
     func scroller(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scroller).first }
     /// Nothing is below the edge.
     func fits(_ window: NSWindow) -> Bool {

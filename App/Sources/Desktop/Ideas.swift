@@ -387,7 +387,7 @@ private struct InlinePromptEditor: View {
 
     var body: some View {
         VStack(alignment:.leading,spacing:8) {
-            TextField(L(store.tuning.prompt,"Enter a prompt"),text:$draft.message,axis:.vertical)
+            TextField(L("输入提示词","Enter a prompt"),text:$draft.message,axis:.vertical)
                 .font(Look.body).textFieldStyle(.plain).lineLimit(2...9)
                 .frame(maxWidth:.infinity,minHeight:40,alignment:.topLeading)
                 .focused($writing).padding(9)

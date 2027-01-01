@@ -70,26 +70,26 @@ private struct SummaryClock:View {
     let n:Note
     var date = false
     var body:some View {
+        let span = n.span
         VStack(alignment:.trailing,spacing:3) {
             if date {
                 Text(HistoryDay.short(n.day)).font(Look.meta).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
-            Text(HistoryDay.clock(HistoryDay.seconds(n.start))).font(Look.startTime)
+            Text(String(span.prefix(5))).font(Look.startTime)
                 .foregroundStyle(Look.timeInk)
-            Text(String(n.span.suffix(5))).font(Look.endTime).foregroundStyle(.secondary)
+            Text(String(span.suffix(5))).font(Look.endTime).foregroundStyle(.secondary)
         }.monospacedDigit().frame(width:date ? 62 : 41,alignment:.trailing).padding(.top,2)
-            .accessibilityElement(children:.ignore).accessibilityLabel(date ? n.dated : n.span)
+            .accessibilityElement(children:.ignore).accessibilityLabel(date ? HistoryDay.short(n.day) + "  " + span : span)
     }
 }
 
-struct SummaryBlock: View {
+// Recording and writer progress should never rebuild a day of rows.
+private struct SummaryControls: View {
     @Bindable var store: DesktopStore
-    @ObservedObject private var summaries: Summaries
-    init(store:DesktopStore) { self.store = store; summaries = store.summaries }
+    @ObservedObject var summaries: Summaries
+
     var body: some View {
-        // 按主题先在整个时段内找匹配，再决定哪些明细折叠。
-        let visible = store.byTopic ? store.inTime : store.shown
-        VStack(alignment:.leading,spacing:9) {
+        Group {
             HStack(spacing:8) {
                 Picker(Words.summaries.groupSummaries,selection:Binding(get:{ store.byTopic },set:{ value in
                     store.byTopic = value
@@ -112,23 +112,14 @@ struct SummaryBlock: View {
                 }
             }.padding(.horizontal,3)
             if !summaries.trouble.isEmpty { WriterStatus(summaries:summaries) }
-            if store.loading && store.notes.isEmpty {
-                ProgressView(Words.summaries.loadingSummaries).frame(maxWidth:.infinity).padding(48)
-            } else if !store.failure.isEmpty {
-                Empty(title:store.failure,text:Words.summaries.pressRToTryAgain)
-            } else if visible.isEmpty {
-                empty
-            } else if store.byTopic {
-                TopicBrowser(store:store,notes:visible)
-            } else if store.scale == .day {
-                timeline(visible, on:store.day, candidates:store.inTime)
-            } else {
-                acrossDays(visible)
-            }
         }
     }
+}
 
-    private var empty:some View {
+private struct EmptySummaries: View {
+    let store: DesktopStore
+    @ObservedObject var summaries: Summaries
+    var body: some View {
         VStack(spacing:12) {
             Image(systemName:"doc.text").font(.system(size:23)).foregroundStyle(.tertiary)
             // 选择只影响从现在开始的记录。回看过去的空时段时，不提供会被误认成补写的入口。
@@ -151,12 +142,38 @@ struct SummaryBlock: View {
             }
         }.padding(.vertical,65).frame(maxWidth:.infinity)
     }
+}
+
+struct SummaryBlock: View {
+    let store: DesktopStore
+
+    var body: some View {
+        // Resolve the interval once. A topic may include a folded short note.
+        let candidates = store.inTime
+        let visible = store.byTopic ? candidates : store.fold(candidates)
+        VStack(alignment:.leading,spacing:9) {
+            SummaryControls(store: store, summaries: store.summaries)
+            if store.notes.isEmpty && store.loading {
+                ProgressView(Words.summaries.loadingSummaries).frame(maxWidth:.infinity).padding(48)
+            } else if !store.failure.isEmpty {
+                Empty(title:store.failure,text:Words.summaries.pressRToTryAgain)
+            } else if visible.isEmpty {
+                EmptySummaries(store: store, summaries: store.summaries)
+            } else if store.byTopic {
+                TopicBrowser(store:store,notes:visible)
+            } else if store.scale == .day {
+                timeline(visible, on:store.day)
+            } else {
+                acrossDays(visible)
+            }
+        }
+    }
 
     // 单日和跨日仅差一个日期标题，分组、展开和时间列共用同一套排版。
-    private func timeline(_ entries:[Note], on day:Int, candidates:[Note]) -> some View {
+    private func timeline(_ entries:[Note], on day:Int) -> some View {
         VStack(alignment:.leading,spacing:0) {
             ForEach(Array(entries.enumerated()),id:\.element.id) { i,n in
-                let details = n.long ? candidates.filter(n.holds) : []
+                let details = n.long ? store.noteIndex.children(of: n, in: store.interval) : []
                 let startsPart = i == 0 || entries[i-1].long || n.part(on:day) != entries[i-1].part(on:day)
                 if i > 0 { Line(left:startsPart || n.long ? Look.inset : 62) }
                 if startsPart || n.long {
@@ -180,7 +197,6 @@ struct SummaryBlock: View {
         let first = days.first ?? store.day
         let grouped = Dictionary(grouping:visible) { max(first,$0.day) }
         let dates = days.reversed().filter { grouped[$0] != nil }
-        let candidates = store.inTime
         return LazyVStack(alignment:.leading,spacing:Look.section) {
             ForEach(dates,id:\.self) { day in
                 let id = "day\(day)"
@@ -189,7 +205,7 @@ struct SummaryBlock: View {
                         .padding(.horizontal,Look.inset).frame(maxWidth:.infinity,minHeight:27,alignment:.leading)
                         .background(Color.accentColor.opacity(store.target == id ? 0.13 : 0),in:RoundedRectangle(cornerRadius:6))
                         .accessibilityAddTraits(.isHeader)
-                    timeline(grouped[day] ?? [],on:day,candidates:candidates)
+                    timeline(grouped[day] ?? [],on:day)
                 }.destination(id,store)
             }
         }
@@ -283,8 +299,8 @@ struct SummaryRow:View,Equatable {
     private var clockWidth:CGFloat { n.long ? 0 : dated ? 73 : 52 }
 
     private var intro:some View {
-        let text = Text(n.detail).font(.system(size:store.tuning.summarySize)).lineSpacing(2.5)
-        return text.lineLimit(expanded ? nil : store.tuning.summaryLines)
+        let text = Text(n.detail).font(Look.body).lineSpacing(2.5)
+        return text.lineLimit(expanded ? nil : Look.summaryLines)
             .fixedSize(horizontal:false,vertical:true)
             .frame(maxWidth:.infinity,alignment:.leading)
             .background {
@@ -317,7 +333,7 @@ struct SummaryRow:View,Equatable {
                             Text(n.title).font(Look.rowTitle).fixedSize(horizontal:false,vertical:true)
                             if !n.detail.isEmpty { intro.foregroundStyle(Look.prose) }
                         }.frame(maxWidth:.infinity,alignment:.leading)
-                    }.padding(.horizontal,Look.inset).padding(.top,store.tuning.rowPadding)
+                    }.padding(.horizontal,Look.inset).padding(.top,Look.inset)
                         .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                 if truncated || expanded {
@@ -330,7 +346,7 @@ struct SummaryRow:View,Equatable {
                     AppList(apps:n.apps)
                         .padding(.leading,Look.inset + clockWidth).padding(.trailing,Look.inset).padding(.top,7)
                 }
-            }.padding(.bottom,store.tuning.rowPadding)
+            }.padding(.bottom,Look.inset)
                 .background(targeted ? Color.accentColor.opacity(0.13) : fill(false,over),in:RoundedRectangle(cornerRadius:8))
         }.onHover { over in
             if over { store.pointed.id = n.id } else if store.pointed.id == n.id { store.pointed.id = nil }
