@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import RecorderCapture
 import SwiftUI
 
@@ -427,6 +428,21 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     let store = at.store
     store.day = HistoryDay.offset(Day.at("10:20"))
     try await at.pass()
+    // Cross two rows without yielding to unrelated refreshes.
+    do {
+        guard let a = store.notes.first?.id, let b = store.notes.last?.id, a != b else {
+            at.expect(false, "summaries: two rows to point at")
+            return at.problems
+        }
+        store.pointed.id = nil
+        var page = 0, strip = 0
+        let all = store.objectWillChange.sink { page += 1 }
+        let hover = store.pointed.objectWillChange.sink { strip += 1 }
+        defer { all.cancel(); hover.cancel() }
+        let path: [String?] = [a, a, b, nil, nil]
+        for id in path { store.pointed.id = id }
+        at.expect(page == 0 && strip == 3 && store.pointed.id == nil, "summaries: pointing updates only the strip, once per change (page \(page), strip \(strip))")
+    }
     at.y = 600
     try await at.pass(0.3)
     let row = at.top, depth = at.depth(row)

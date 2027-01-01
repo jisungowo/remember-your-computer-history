@@ -2,6 +2,16 @@ import AppKit
 import RecorderCapture
 import SwiftUI
 
+/// Helper
+private final class AssistantProbes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var observed = false, onMain = false
+    func record() {
+        lock.withLock { observed = true; onMain = onMain || Thread.isMainThread }
+    }
+    var onlyBackground: Bool { lock.withLock { observed && !onMain } }
+}
+
 /// What somebody meets on the first day: the steps of the setup, the menu and
 /// the settings, in windows that are never shown.
 /// Spec: runtime.md 安装, 权限
@@ -112,24 +122,54 @@ func checkSetup(in parent: URL) async throws {
         for tab in [PrefTab.pages, .recording, .ai] {
             regular.store.prefTab = tab
             let sheet = window(700)
+            defer { sheet.close() }
+            let probes = AssistantProbes()
+            if tab == .ai {
+                // Only watch this tab's own lookup, with no result left from setup.
+                var checked = agents
+                checked.located = { id in
+                    probes.record()
+                    return agents.located(id)
+                }
+                live.assistants = nil
+                live.agents = { [checked] in checked }
+            }
             let view = NSHostingView(rootView: PreferencesView(store: regular.store))
             sheet.contentView = view
             sheet.setContentSize(view.fittingSize)
+            if tab == .ai {
+                defer { live.agents = { agents } }
+                // Claude Desktop is absent from this synthetic home.
+                let title = english ? Agent.desktop.receiptName : Agent.desktop.name
+                let button = Words.aiPrefs.otherSupportedAssistants
+                func showsOthers(_ expanded: Bool) async throws -> Bool {
+                    for _ in 0..<100 {
+                        view.layoutSubtreeIfNeeded()
+                        let text = words(view)
+                        if text.contains(button) && text.contains(title) == expanded { return true }
+                        try await pass(0.02)
+                    }
+                    return false
+                }
+                let folded = try await showsOthers(false)
+                expect(probes.onlyBackground, "settings look for assistants off the main thread in \(language)")
+                guard folded, press(view, button), try await showsOthers(true) else {
+                    expect(false, "the other assistants start folded and open on press in \(language)")
+                    continue
+                }
+                let pressed = press(view, button)
+                let closed = try await showsOthers(false)
+                expect(pressed && closed, "the other assistants open and close on successive presses in \(language)")
+                continue
+            }
             try await pass()
             let there = words(view)
             // A small screen has less room, and scrolls.
             let small = (NSScreen.main?.visibleFrame.height ?? 800) < 700
-            expect(tab == .ai || small || fits(sheet), "the settings fit in \(language): \(tab.label)")
+            expect(small || fits(sheet), "the settings fit in \(language): \(tab.label)")
             if tab == .recording {
                 expect([L("清除最近的记录", "Clear recent records"), L("只记录指定应用", "Only Listed Apps")].allSatisfy(there.contains), "what the menu no longer has is in the settings")
             }
-            if tab == .ai, let other = agents.catalog.first(where: { !$0.found })?.agent {
-                let title = english ? other.receiptName : other.name
-                expect(!there.contains(title) && press(view, Words.aiPrefs.otherSupportedAssistants), "the others are folded, and their whole line is a button")
-                try await pass()
-                expect(words(view).contains(title), "which shows them")
-            }
-            sheet.close()
         }
 
         // The menu.
