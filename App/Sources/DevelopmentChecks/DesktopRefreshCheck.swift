@@ -752,17 +752,23 @@ private func denseDay(_ place: URL) async throws -> [String] {
     try await at.pass(0.24)
     let y = at.y, depth = at.depth(last.id)
     at.expect(store.anchor == last.id && reached(), "summaries: a time near the end lands on the exact note")
+    func attachedRows() -> Set<ObjectIdentifier> {
+        Set(store.rowSpots.allObjects.filter { $0.window != nil }.map(ObjectIdentifier.init))
+    }
+    let dayRows = attachedRows()
     store.openNote(last)
     try await at.until { store.reading.document != nil }
     at.expect(store.reading.document != nil, "summaries: a note near the end opens")
     try await at.until { at.depth(last.id) == nil && words(view).contains(last.title) }
     let spoken = words(view)
+    let retained = dayRows.intersection(attachedRows())
     at.expect(at.depth(last.id) == nil && spoken.contains(last.title) && !spoken.contains("Check 47") &&
               !spoken.contains(Words.summaries.byTime) && !press(view, Words.summaries.showMore),
               "summaries: the covered timeline exposes no row, picker or introduction action")
     store.back()
     try await at.until { reached() && abs(at.y - y) < 1 }
     try await at.pass(0.24)
+    at.expect(!retained.isDisjoint(with: attachedRows()), "summaries: returning reuses rows of the same day")
     at.expect(reached() && abs(at.y - y) < 1 && abs((at.depth(last.id) ?? -999) - (depth ?? 0)) < 1,
               "summaries: returning restores the exact row and reading position (\(at.y) of \(y))")
 
@@ -790,8 +796,7 @@ private func denseDay(_ place: URL) async throws -> [String] {
     guard let hit = store.results.notes.first else { throw PrivateFile.invalid }
     store.openFound(hit)
     try await at.until { store.reading.document != nil && store.scroller != nil && words(view).contains(hit.note.title) }
-    let attached = store.rowSpots.allObjects.filter { $0.window != nil }
-    at.expect(store.reader?.id == hit.id && words(view).contains(hit.note.title) && attached.count < 48,
+    at.expect(store.reader?.id == hit.id && words(view).contains(hit.note.title) && attachedRows().count < 48,
               "summaries: opening a search result does not build the day behind the reader")
     store.back()
     try await at.until { store.query == "Check 47" && !store.results.busy && !store.results.notes.isEmpty }
