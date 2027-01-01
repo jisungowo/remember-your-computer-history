@@ -24,7 +24,7 @@ func sessionCheck(_ test: String) async throws {
         let summaries = Summaries(live: parent.appendingPathComponent("Live"), memory: parent.appendingPathComponent("Memory"),
                                   choice: (saved: { true }, save: { _ in }))
         while await summaries.step(Date()) {}
-        guard summaries.trouble.isEmpty, !summaries.timeline.isEmpty else { print(summaries.trouble.isEmpty ? "nothing was written" : summaries.trouble); throw PrivateFile.invalid }
+        guard summaries.trouble.isEmpty, !summaries.writtenForCheck.isEmpty else { print(summaries.trouble.isEmpty ? "nothing was written" : summaries.trouble); throw PrivateFile.invalid }
     case "mvp":
         try DailyStatus.selfCheck(in: parent)
         try DailyStatus.claimCheck(in: parent)

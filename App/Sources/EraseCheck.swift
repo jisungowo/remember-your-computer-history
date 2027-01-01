@@ -645,7 +645,7 @@ private func underWay(_ root: URL) async throws -> [String] {
     (summaries.held, summaries.away) = ({ false }, { false })
     script.during = { summaries.dropping(time("00:00:00") ..< time("00:05:00")) }
     _ = await summaries.step(time("00:16:00"))
-    var problems = summaries.timeline.isEmpty ? [] : ["what was written meanwhile is kept"]
+    var problems = summaries.writtenForCheck.isEmpty ? [] : ["what was written meanwhile is kept"]
     script.during = nil
     _ = live.erase(time("00:00:00") ..< time("00:05:00"))
     while await summaries.step(time("00:16:00")) {}

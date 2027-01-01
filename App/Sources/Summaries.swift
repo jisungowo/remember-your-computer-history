@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import RecorderStore
 
@@ -137,13 +138,6 @@ struct SummaryFile: Identifiable, Equatable {
             .compactMap { SummaryFile($0, reading: reading) }.sorted { $0.start < $1.start }
     }
 
-    /// Newest first. A long summary hides the short ones that went into it.
-    private static func rows(_ files: [SummaryFile]) -> [SummaryFile] {
-        let shown = files.filter { $0.head != nil }, long = Longs(shown)
-        return shown.filter { file in file.level == .long || !long.around(file).contains { file.end <= $0.end && $0.holds(file) } }
-            .sorted { ($0.start, $0.id) > ($1.start, $1.id) }
-    }
-
     /// Old summaries may have a suggestion embedded in the Markdown header.
     /// Most have none. Don't parse the full header just to rule that out.
     static func embedded(_ text: String) -> Suggestion? {
@@ -160,7 +154,7 @@ struct SummaryFile: Identifiable, Equatable {
         var names = Set(found.values.map(\.name))
         let old = files.compactMap { file -> (file: SummaryFile, card: Suggestion, visible: Bool)? in
             guard file.start <= now, found[file.id] == nil, let card = legacy(file) else { return nil }
-            let visible = file.level == .long || !long.around(file).contains { file.end <= $0.end && $0.holds(file) }
+            let visible = !long.hides(file)
             return (file, card, visible)
         }.sorted {
             if $0.visible != $1.visible { return $0.visible }
@@ -180,15 +174,6 @@ struct SummaryFile: Identifiable, Equatable {
         return WorkflowBatch.suggestion(self, now: now)
     }
 
-    static func timeline(_ files: [SummaryFile], now: Date = Date()) -> [SummaryFile] {
-        let cards = suggestions(files, now: now)
-        return rows(files).map { file in
-            var row = file
-            row.head?.suggestion = cards[file.id]
-            return row
-        }
-    }
-
     /// Whether that one went into this one, as far as it says so.
     func holds(_ short: SummaryFile) -> Bool { parts?.contains(short.start) != false }
 
@@ -196,6 +181,9 @@ struct SummaryFile: Identifiable, Equatable {
     struct Longs {
         private let all: [SummaryFile]
         init(_ files: [SummaryFile]) { all = files.filter { $0.level == .long }.sorted { $0.start < $1.start } }
+        func hides(_ file: SummaryFile) -> Bool {
+            file.level != .long && around(file).contains { file.end <= $0.end && $0.holds(file) }
+        }
         /// Those in whose time that one begins.
         func around(_ file: SummaryFile) -> [SummaryFile] {
             var low = 0, high = all.count
@@ -461,7 +449,9 @@ final class Summaries: ObservableObject {
     typealias Writer = @Sendable (_ instructions: String, _ input: String) async throws -> Writing.Answer
     let live, memory: URL
     var resources: URL { memory.appendingPathComponent("resources") }
-    @Published private(set) var timeline = [SummaryFile]()
+    // The writer has no list of its own. Windows read an initial snapshot
+    // on open and listen for completed writes, new suggestions and deletions.
+    let filesChanged = PassthroughSubject<Void, Never>()
     @Published private(set) var problem = ""
     @Published private(set) var working = false
     @Published var enabled: Bool {
@@ -823,7 +813,6 @@ final class Summaries: ObservableObject {
 
     func begin() {
         try? FileManager.default.removeItem(at: excerpts)
-        reload()
         let clock = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -887,22 +876,6 @@ final class Summaries: ObservableObject {
     private func giveUp(_ why: String) {
         wish = nil
         if let last = rewriting, last.state == .running { rewriting = Rewriting(window: last.window, state: .stopped, why: why) }
-    }
-
-    private var refresh = 0
-
-    /// Disk reads, fingerprint checks and folding the surviving proposals
-    /// stay off the UI thread. A stale scan cannot undo a later deletion.
-    @discardableResult
-    func reload() -> Task<Void, Never> {
-        refresh += 1
-        let token = refresh, folder = resources, now = clock()
-        return Task {
-            let rows = await Task.detached(priority: .utility) {
-                SummaryFile.timeline(SummaryFile.list(folder, reading: true), now: now)
-            }.value
-            if refresh == token { timeline = rows }
-        }
     }
 
     // MARK: When they were on
@@ -1261,7 +1234,7 @@ final class Summaries: ObservableObject {
                     }
                 }
                 current = nil
-                await reload().value
+                filesChanged.send()
                 return true
             } catch {
                 guard token == generation, !Task.isCancelled else { return false }
@@ -1391,7 +1364,7 @@ final class Summaries: ObservableObject {
         batch.dependencies = earlier.filter { $0.batch.items.contains { clean.citations.contains($0.id) } }.map(\.batch.revision)
         try batch.save(to: file)
         result = "ok"
-        await reload().value
+        filesChanged.send()
     }
 
     private final class Limited: @unchecked Sendable {
@@ -1503,14 +1476,7 @@ final class Summaries: ObservableObject {
         reviews = reviews.filter { !removed.contains($0.key) && removed.isDisjoint(with: $0.value.batch.sources.map(\.name)) }
         if current.map({ $0.window == window || !removed.isDisjoint(with: notes) }) != false { cancel(keepQueue: true) }
         if let wish, wish.level == level, wish.start == start { giveUp("The summary was deleted meanwhile.") }
-        defer {
-            timeline = timeline.filter { !removed.contains($0.id) }.map { row in
-                var item = row
-                if item.head?.suggestion?.references.isEmpty == false { item.head?.suggestion = nil }
-                return item
-            }
-            reload()
-        }
+        defer { filesChanged.send() }
         var left = [String]()
         if !note(LeftOut(level: level, from: start, to: window.upperBound)) { left.append(memory.appendingPathComponent(Self.leftOutFile).path) }
         for file in files where (try? FileManager.default.removeItem(at: file.url)) == nil { left.append(file.url.path) }

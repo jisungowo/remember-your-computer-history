@@ -116,7 +116,7 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
         center.publisher(for:.NSCalendarDayChanged).sink { [weak self] _ in
             self?.refresh()
         }.store(in:&bag)
-        store.summaries.$timeline.dropFirst()
+        store.summaries.filesChanged
             .debounce(for:.milliseconds(350),scheduler:RunLoop.main)
             .sink { [weak self] _ in self?.refresh(.notes) }.store(in:&bag)
         store.live.desktopDataChanged.sink { [weak self] change in

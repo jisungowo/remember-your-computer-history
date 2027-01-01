@@ -484,9 +484,11 @@ private func summariesStay(_ place: URL) async throws -> [String] {
         return ReaderView.cited(URL(fileURLWithPath: path), in: store.noteIndex)?.url
     }
     at.expect(cited == [sources[0].url, sources[1].url, nil], "summaries: a source is found by its name in the folder that is used, and only there")
-    try FileManager.default.removeItem(at: whole)
-    try await at.comeBack()
-    at.expect(store.noteIndex[long.id] == nil, "summaries: a removed file leaves the lookup table too")
+    // Removing a summary through the writer must wake the open window.
+    let removed = store.summaries.delete(.long, long.start)
+    for _ in 0..<100 where store.noteIndex[long.id] != nil { try await at.pass(0.025) }
+    at.expect(removed?.left.isEmpty == true && store.noteIndex[long.id] == nil,
+              "summaries: a removed file leaves the open list without reactivation")
     store.byTopic = true
     try await at.pass()
     store.openedTopics = ["topic/核对周报"]

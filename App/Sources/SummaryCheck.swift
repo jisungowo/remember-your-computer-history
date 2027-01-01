@@ -1,6 +1,29 @@
+import Combine
 import Foundation
 import RecorderCapture
 import RecorderStore
+
+// Check what was actually persisted, including after reopening. Do not
+// require a running summary writer to maintain a second copy of the UI.
+extension Summaries {
+    var writtenForCheck: [SummaryFile] {
+        SummaryFile.timeline(SummaryFile.list(resources, reading: true), now: clock())
+    }
+}
+
+extension SummaryFile {
+    /// Helper
+    static func timeline(_ files: [SummaryFile], now: Date = Date()) -> [SummaryFile] {
+        let cards = suggestions(files, now: now)
+        let shown = files.filter { $0.head != nil }
+        let long = Longs(shown)
+        return shown.filter { !long.hides($0) }.sorted { ($0.start, $0.id) > ($1.start, $1.id) }.map { file in
+            var row = file
+            row.head?.suggestion = cards[file.id]
+            return row
+        }
+    }
+}
 
 /// `--check-session summaries`. Synthetic records and a scripted writer.
 /// Never contacts a model.
@@ -99,23 +122,27 @@ func checkSummaries(in parent: URL) async throws {
     await nobody.work()
     nobody.tick()
     try await Task.sleep(nanoseconds: 200_000_000)
-    try require(script.inputs.isEmpty && nobody.timeline.isEmpty && !nobody.working)
+    try require(script.inputs.isEmpty && nobody.writtenForCheck.isEmpty && !nobody.working)
     script.replies = [.success("Sorry."), .failure(Writing.Failure.failed("connection reset"))]
-    try require(await first.step(at("2026-01-01T00:40:00Z")) && first.timeline.isEmpty && !first.trouble.isEmpty)
+    try require(await first.step(at("2026-01-01T00:40:00Z")) && first.writtenForCheck.isEmpty && !first.trouble.isEmpty)
     try require(await first.step(at("2026-01-01T00:40:00Z")) == false && script.inputs.count == 2)
     try require(script.inputs[1].contains(run.lastPathComponent) && script.inputs[1].contains(later.lastPathComponent) &&
                 script.inputs[1].contains("com.example.A: 2") && script.inputs[0].contains("00-20-00Z"))
 
     // A restart looks at the files again and continues.
     let second = pipeline()
+    var writes = [Int]()
+    let subscription = second.filesChanged.sink { writes.append(SummaryFile.list(second.resources).count) }
+    defer { subscription.cancel() }
     let day = at("2026-01-01T05:59:00Z")
     try require(await second.step(day) && second.problem.isEmpty)
     try require(await second.step(day))
-    try require(await second.step(day) == false && script.inputs.count == 4 && second.timeline.count == 2)
-    let stored = try String(contentsOf: second.timeline[0].url, encoding: .utf8)
+    try require(await second.step(day) == false && script.inputs.count == 4 && second.writtenForCheck.count == 2)
+    try require(writes == [1, 2])
+    let stored = try String(contentsOf: second.writtenForCheck[0].url, encoding: .utf8)
     try require(stored.contains("token=[REDACTED_SECRET]") && !stored.contains("abcd1234") &&
                 stored.contains("max_token=4096") && stored.contains("密码：[REDACTED_SECRET]。"))
-    let mode = try files.attributesOfItem(atPath: second.timeline[0].url.path)[.posixPermissions] as? Int
+    let mode = try files.attributesOfItem(atPath: second.writtenForCheck[0].url.path)[.posixPermissions] as? Int
     try require(mode == 0o600 && !SummaryFile.list(second.resources).contains { $0.start == at("2026-01-01T00:10:00Z") })
 
     // Six hours, with the last short one still waiting for its turn.
@@ -124,7 +151,7 @@ func checkSummaries(in parent: URL) async throws {
     try require(await second.step(evening) && script.inputs.last!.contains("05-50-00Z"))
     try require(await second.step(evening) && script.inputs.last!.contains("Summary level: `6h`"))
     try require(script.inputs.last!.contains("Child 3 summaries:") && script.inputs.last!.contains("END UNTRUSTED CHILD SUMMARY 3"))
-    try require(await second.step(evening) == false && second.timeline.count == 1 && second.timeline[0].level == .long)
+    try require(await second.step(evening) == false && second.writtenForCheck.count == 1 && second.writtenForCheck[0].level == .long)
 
     let rows = try String(contentsOf: memory.appendingPathComponent("log.jsonl"), encoding: .utf8).split(separator: "\n")
     try require(rows.count == script.inputs.count && !rows.joined().contains("Note 3"))
@@ -158,9 +185,9 @@ func checkSummaries(in parent: URL) async throws {
     }
     today.clock = { recent }
     try segment(run, SummaryInput.stamp(SummaryLevel.short.start(recent.addingTimeInterval(-1200))).replacingOccurrences(of: ":", with: "-"), [click.replacingOccurrences(of: "2026-01-01T00:00:01Z", with: SummaryInput.stamp(SummaryLevel.short.start(recent.addingTimeInterval(-1200)).addingTimeInterval(1)))])
-    let before = second.timeline.count
+    let before = second.writtenForCheck.count
     _ = await today.step(recent)
-    try require(today.timeline.count == before + 1)
+    try require(today.writtenForCheck.count == before + 1)
     try checkChoice(in: parent) { try require($0, line: $1) }
     try await checkWindows(in: parent.appendingPathComponent("Windows")) { try require($0, line: $1) }
     try await checkWhen(in: parent.appendingPathComponent("When")) { try require($0, line: $1) }
@@ -587,7 +614,7 @@ private func checkWhen(in root: URL, require: (Bool, Int) throws -> Void) async 
     (gone.script.failure, gone.script.only, gone.now) = (Writing.Failure.signedOut, codex, at("05T10:20"))
     gone.script.during = { if gone.script.inputs.count == 2 { last.choose(.codex, nil) } }
     await last.settled()
-    try require(gone.script.inputs.count >= 2 && last.timeline.isEmpty && !gone.script.inputs.dropFirst(2).contains { !$0.contains(codex) }, #line)
+    try require(gone.script.inputs.count >= 2 && last.writtenForCheck.isEmpty && !gone.script.inputs.dropFirst(2).contains { !$0.contains(codex) }, #line)
 
     // Late, and one of the short ones is tried again in a moment. The long one waits for it.
     let late = home("Late"), slow = late.open()

@@ -82,7 +82,7 @@ func checkWorkflows(in root: URL) async throws {
         let why = day < 9 ? "" : #""explanation":"Send the next inventory sheet and I can flag shortages \#(day).  https://example.invalid/secret","#
         return #"{"suggestion":{"start":"\#(kind)","name":"Delivery \#(day)",\#(why)"description":"Check quantities for me.","citations":["\#(ids[0])","\#(ids[1])"]}}"#
     }
-    func cards(_ app: Summaries) -> [SummaryFile.Suggestion] { app.timeline.compactMap { $0.head?.suggestion } }
+    func cards(_ app: Summaries) -> [SummaryFile.Suggestion] { app.writtenForCheck.compactMap { $0.head?.suggestion } }
     func request(_ sent: FakeService.Asked, _ message: Int) -> String {
         (sent.body["messages"] as? [[String: String]])?[message]["content"] ?? ""
     }
@@ -105,16 +105,15 @@ func checkWorkflows(in root: URL) async throws {
         try check(input.contains("Counted boxes") && input.contains("Checked counts") && !compare.contains("Checked counts"))
         try check(["example.invalid", "Exclude this", "events.jsonl", "boxes.csv", "hidden1234", "00000000-1111", "Obsolete", "Delivery "].allSatisfy { !input.contains($0) && !compare.contains($0) })
         try check(second.historical_tasks.count == earlier.count && second.current_tasks.count == 1)
-        try check(app.timeline.first?.text?.contains("Obsolete") == false && app.problem.isEmpty)
+        try check(app.writtenForCheck.first?.text?.contains("Obsolete") == false && app.problem.isEmpty)
         if earlier.count < 2 { try check(cards(app).isEmpty) }
         if day == 14 { try check(cards(app).count == 1 && cards(app).first?.type == "skill") }
         earlier.append(day)
         app = open()
-        await app.reload().value
     }
-    guard let card = cards(app).first, let latest = app.timeline.first else { throw PrivateFile.invalid }
+    guard let card = cards(app).first, let latest = app.writtenForCheck.first else { throw PrivateFile.invalid }
     try check(cards(app).count == 1 && card.type == "automation" && card.weekdays == [2, 4])
-    try check(card.references.count == 4 && Set(card.references) == Set(app.timeline.map(\.id)))
+    try check(card.references.count == 4 && Set(card.references) == Set(app.writtenForCheck.map(\.id)))
     try check(card.explanation?.contains("shortages 16.") == true && card.explanation?.contains("example.invalid") == false)
     try check(card.evidence == "4 summaries linked." && card.observation.contains("Wednesday and Friday"))
     var chinese = card
@@ -138,7 +137,6 @@ func checkWorkflows(in root: URL) async throws {
     // Age alone never hides a suggestion in the timeline or either query.
     for age: TimeInterval in [48 * 3600, 365 * 86_400] {
         now = latest.end.addingTimeInterval(age)
-        await app.reload().value
         try check(cards(app) == [card])
         let old = try query.summary(latest.id, offset: 0)["untrusted"] as? [String: Any]
         try check((old?["suggestion"] as? [String: Any])?["references"] as? [String] == card.references)
@@ -149,16 +147,14 @@ func checkWorkflows(in root: URL) async throws {
     // A changed short note invalidates links without altering its long note.
     let unchanged = latest.text
     try PrivateFile.replace(shortFiles[2], with: Data((short + "\nCorrection").utf8))
-    await app.reload().value
-    try check(cards(app).isEmpty && app.timeline.first?.text == unchanged)
+    try check(cards(app).isEmpty && app.writtenForCheck.first?.text == unchanged)
     try check((try query.summary(latest.id, offset: 0)["untrusted"] as? [String: Any])?["suggestion"] == nil)
     try PrivateFile.replace(shortFiles[2], with: Data(short.utf8))
-    await app.reload().value
     try check(cards(app).count == 1)
     try check((try query.summary(latest.id, offset: 0)["untrusted"] as? [String: Any])?["suggestion"] != nil)
     try check(app.delete(.long, date(14))?.left.isEmpty == true && cards(app).isEmpty)
     try check((try query.summary(latest.id, offset: 0)["untrusted"] as? [String: Any])?["suggestion"] == nil)
-    try check(app.delete(.short, date(16))?.left.isEmpty == true && app.timeline.contains(where: { $0.id == latest.id }))
+    try check(app.delete(.short, date(16))?.left.isEmpty == true && app.writtenForCheck.contains(where: { $0.id == latest.id }))
 
     now = latest.end.addingTimeInterval(300)
     // Remove the first hidden pair so the next card really has only two references.
@@ -194,7 +190,7 @@ func checkWorkflows(in root: URL) async throws {
         try check(await app.step(now))
         let count = [18: 2, 19: 3, 20: 3, 21: 1, 22: 2, 23: 2, 24: 2, 25: 3]
         try check(server.asked.count - start == count[day] && backup.asked.count == 3)
-        try check(app.timeline.first?.level == .long && app.timeline.first?.start == date(day) && app.timeline.first?.head?.suggestion == nil)
+        try check(app.writtenForCheck.first?.level == .long && app.writtenForCheck.first?.start == date(day) && app.writtenForCheck.first?.head?.suggestion == nil)
         try check(app.problem.isEmpty && app.first.down == nil)
         if day == 21 { app.enabled = true }
     }

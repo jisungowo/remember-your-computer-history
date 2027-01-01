@@ -140,7 +140,7 @@ private func late(_ root: URL) async throws -> [String] {
     if input.contains("com.example.Before") || input.contains(live.path) || !input.contains("com.example.A: 1") { problems.append("the request tells of earlier rows, or where they are") }
     if handed.contains("Before") || handed.contains("damaged") || handed.split(separator: "\n").count != 1 || !handed.contains("fullTree") || !handed.contains("shown") || !handed.contains("new") { problems.append("handed over: \(handed)") }
     if files.fileExists(atPath: excerpts.path) { problems.append("the copy stays") }
-    let text = summaries.timeline.first.flatMap { try? String(contentsOf: $0.url, encoding: .utf8) } ?? ""
+    let text = summaries.writtenForCheck.first.flatMap { try? String(contentsOf: $0.url, encoding: .utf8) } ?? ""
     if !text.contains(folder.path) || text.contains(excerpts.path) { problems.append("the summary refers to a copy that is gone") }
     return problems
 }
@@ -182,7 +182,7 @@ private func held(_ root: URL) async throws -> [String] {
     await summaries.work()
     var problems = [String]()
     if script.inputs.count != 1 { problems.append("\(script.inputs.count) summaries started, one was running at the pause") }
-    if summaries.timeline.count != 1 { problems.append("the running summary did not finish") }
+    if summaries.writtenForCheck.count != 1 { problems.append("the running summary did not finish") }
     script.during = nil
     await summaries.work()
     if script.inputs.count != 1 { problems.append("a summary started while paused") }

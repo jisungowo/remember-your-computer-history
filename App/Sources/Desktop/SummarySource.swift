@@ -111,8 +111,6 @@ enum Notes {
     /// Filtering preserves the order already established by load.
     static func timeline(_ all: [Note]) -> [Note] {
         let longs = SummaryFile.Longs(all.filter { $0.long && $0.readable }.map(\.file))
-        return all.filter { note in
-            note.long || !longs.around(note.file).contains { note.end <= $0.end && $0.holds(note.file) }
-        }
+        return all.filter { !longs.hides($0.file) }
     }
 }

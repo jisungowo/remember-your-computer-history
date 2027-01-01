@@ -246,12 +246,12 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
         _ = lasting.app.erase(at("05T10:17") ..< at("05T10:19"))
     }
     await lasting.go(slow)
-    try require(lasting.texts[0].contains("Long drag") && slow.timeline.isEmpty, #line)
+    try require(lasting.texts[0].contains("Long drag") && slow.writtenForCheck.isEmpty, #line)
     lasting.script.during = {
         lasting.texts.append(lasting.handed)
     }
     await lasting.go(slow)
-    try require(lasting.sent.count == 2 && !lasting.texts[1].contains("Long drag") && lasting.texts[1].contains("Save") && slow.timeline.count == 1, #line)
+    try require(lasting.sent.count == 2 && !lasting.texts[1].contains("Long drag") && lasting.texts[1].contains("Save") && slow.writtenForCheck.count == 1, #line)
     // A note from before that is deleted goes with no request any more.
     let (noted, notes) = try await new("Note")
     notes.choose(.claude, nil)
@@ -383,10 +383,10 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
         await brief.run(spared, until: at("05T10:26"))
         try require(got(true) == (known ? 1 : 3) && got(false) == 0 && !spared.isHelped && spared.trouble.contains("摘要先停着"), #line)
         await brief.run(spared, until: at("05T10:39"))
-        try require(got(true) == (known ? 1 : 4) && got(false) == (known ? 0 : 1) && spared.timeline.count == (known ? 0 : 1) && spared.isHelped != known, #line)
+        try require(got(true) == (known ? 1 : 4) && got(false) == (known ? 0 : 1) && spared.writtenForCheck.count == (known ? 0 : 1) && spared.isHelped != known, #line)
         brief.script.failure = nil
         await brief.run(spared, until: at("05T10:42"))
-        try require(got(true) == (known ? 2 : 4) && got(false) == (known ? 0 : 1) && spared.timeline.count == 1, #line)
+        try require(got(true) == (known ? 2 : 4) && got(false) == (known ? 0 : 1) && spared.writtenForCheck.count == 1, #line)
     }
     // Again and again in a minute: that is still a word about when. Nobody says that the backup writes, though it once did.
     let (often, asked) = try await new("Often")
@@ -453,7 +453,7 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     await counted.run(apart, until: at("05T10:26"))
     counted.script.failure = Writing.Failure.failed("HTTP 502 {}")
     await counted.run(apart, until: at("05T10:33"))
-    try require(counted.script.inputs.count >= 8 && counted.script.inputs.allSatisfy { $0.contains(codex) } && apart.timeline.isEmpty, #line)
+    try require(counted.script.inputs.count >= 8 && counted.script.inputs.allSatisfy { $0.contains(codex) } && apart.writtenForCheck.isEmpty, #line)
     // Both said until when. A restart asks neither before that.
     let (pair, neither) = try await new("Pair")
     neither.choose(.codex, second)
@@ -470,9 +470,9 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     try hollow.click(["05T10:01"])
     (hollow.script.failure, hollow.script.only, hollow.now) = (Writing.Failure.failed("HTTP 500 retry-after: 60 {}"), codex, at("05T10:20"))
     await hollow.run(promised, until: at("05T10:22"))
-    try require(hollow.script.inputs.count == 3 && promised.timeline.isEmpty, #line)
+    try require(hollow.script.inputs.count == 3 && promised.writtenForCheck.isEmpty, #line)
     await hollow.run(promised, until: at("05T10:24"))
-    try require(hollow.script.inputs.count == 5 && promised.timeline.count == 1 && promised.isHelped, #line)
+    try require(hollow.script.inputs.count == 5 && promised.writtenForCheck.count == 1 && promised.isHelped, #line)
     // What a session says about itself is damaged, gone, or another one. Its records are used all the same, by all who read them. Only a trial stays out.
     let spoilt: [@Sendable (URL) throws -> Void] = [{ file in try PrivateFile.replace(file, with: Data("{".utf8)) }, { try FileManager.default.removeItem(at: $0) },
                             { try PrivateFile.replace($0, with: JSONSerialization.data(withJSONObject: (Records.row(PrivateFile.read($0)) ?? [:]).merging(["mvp": false]) { $1 })) },
@@ -525,7 +525,7 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     try spent.click(["05T10:01"])
     (spent.script.failure, spent.script.only, spent.now) = (Writing.Failure.failed("HTTP 429 retry-after: 1200 insufficient quota"), codex, at("05T10:20"))
     await spent.go(helper)
-    try require(spent.script.inputs.count == 2 && helper.timeline.count == 1 && helper.isHelped, #line)
+    try require(spent.script.inputs.count == 2 && helper.writtenForCheck.count == 1 && helper.isHelped, #line)
 
     // The fallback still gets its own view of the window. Cursor can read,
     // while Copilot receives the same window as text without file access.
@@ -599,7 +599,7 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     other.now = at("05T10:20")
     await other.go(fine)
     chmod(clips.path, 0o600)
-    try require(other.sent == ["05T10:00"] && fine.timeline.count == 1, #line)
+    try require(other.sent == ["05T10:00"] && fine.writtenForCheck.count == 1, #line)
 
     // One that lasted more than ten minutes is in a much later file.
     let (drag, found) = try await new("Drag")
@@ -674,17 +674,17 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     try late.click(["05T10:01", "05T10:16"])
     (late.script.failure, late.script.only) = (Writing.Failure.invalid, "05T10:00:00Z to")
     await late.run(last, until: at("05T14:30"))
-    try require(late.sent.last == "05T06:00 long" && last.timeline.map(\.level) == [.long], #line)
-    let name = last.timeline[0].id
+    try require(late.sent.last == "05T06:00 long" && last.writtenForCheck.map(\.level) == [.long], #line)
+    let name = last.writtenForCheck[0].id
     late.script.failure = nil
     late.script.inputs = []
-    last.ready = { if last.timeline.count == 2 { last.enabled = false } }
+    last.ready = { if last.writtenForCheck.count == 2 { last.enabled = false } }
     await late.run(last, until: at("05T16:00"))
-    try require(late.sent == ["05T10:00"] && last.timeline.map(\.level) == [.long, .short] || last.timeline.map(\.level) == [.short, .long], #line)
+    try require(late.sent == ["05T10:00"] && last.writtenForCheck.map(\.level) == [.long, .short] || last.writtenForCheck.map(\.level) == [.short, .long], #line)
     last.ready = {}
     last.enabled = true
     await late.run(last, until: at("05T16:10"))
-    try require(late.sent == ["05T10:00", "05T06:00 long"] && last.timeline.map(\.id) == [name] && last.timeline[0].parts?.count == 2, #line)
+    try require(late.sent == ["05T10:00", "05T06:00 long"] && last.writtenForCheck.map(\.id) == [name] && last.writtenForCheck[0].parts?.count == 2, #line)
     _ = last.carryOut(last.plan(.short, at("05T10:00")), .short, at("05T10:00"))
     await late.run(last, until: at("05T18:00"))
     try require(late.sent == ["05T10:00", "05T06:00 long", "05T10:00"], #line)
