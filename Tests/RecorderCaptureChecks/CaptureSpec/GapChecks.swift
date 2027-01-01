@@ -335,10 +335,11 @@ func unreadChecks(_ app: FixtureApplication) throws {
 /// hit test while that hit test needs the main thread to consult AppKit.
 @MainActor
 private func overlappingPressChecks() throws {
-    let config = CaptureConfiguration(bundleIdentifiers: [bundle], recordActions: true, settlesBursts: true)
+    let config = CaptureConfiguration(bundleIdentifiers: [bundle], recordActions: true, recordKeyboard: true,
+                                      recordKeyboardText: true, settlesBursts: true)
     let calls = OSAllocatedUnfairLock(initialState: [Bool]())
     let reader = PressPins(policy: .init(configuration: config, titles: TitlePolicy(exclusions: [], browsersOnly: true)),
-                           ready: {}, report: { _ in })
+                           ready: {}, report: { _ in }, secure: { true })
     defer { reader.stop() }
     // Another window overlaps the recorder. The point belongs to an
     // excluded process, so only a negative answer may reach the observer.
@@ -349,13 +350,30 @@ private func overlappingPressChecks() throws {
     let pin = reader.pin(for: event.timestamp)
     let atPress = calls.withLock { $0 }
     reader.receive(.leftMouseDown, try mouseValue(.leftMouseDown), app: nil)
+    _ = reader.take(waitingForText: true)
+    let withoutKeys = calls.withLock { $0 }
     _ = reader.take(closing: true)
     let atClose = calls.withLock { $0 }
     settle(0.04)
     try check("a press over the recorder still has its exclusion at mouse down",
               pin?.unnamed == true && pin?.missing.isEmpty == true && atPress == [true])
+    try check("settling typed text with no keys does not wait for another lookup", withoutKeys == atPress)
     try check("closing drains the last lookup on the main thread and no lookup runs twice",
               atClose == [true, true] && calls.withLock { $0 } == atClose)
+
+    // A key behind the same lookup still needs its turn, even if the
+    // synthetic secure state will eventually exclude it.
+    reader.receive(.leftMouseDown, try mouseValue(.leftMouseDown), app: nil)
+    let absent = AppInfo(bundle: bundle, name: bundle, pid: .max)
+    reader.receive(.keyDown, try specKey(0, "a"), app: absent)
+    let actions = reader.take(waitingForText: true)
+    try check("a queued key keeps its place and is checked before settling text",
+              calls.withLock { $0 } == [true, true, true] && actions.isEmpty)
+    reader.receive(.leftMouseDown, try mouseValue(.leftMouseDown), app: nil)
+    _ = reader.take(waitingForText: true)
+    try check("the excluded key leaves no text to wait for", calls.withLock { $0.count } == 3)
+    _ = reader.take(closing: true)
+    try check("the last press was still handled", calls.withLock { $0.count } == 4)
 }
 
 /// A main-thread ownership check can deliver a change of state. Ending

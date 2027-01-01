@@ -283,6 +283,10 @@ final class PressPins: @unchecked Sendable {
     private var entries: [UInt64: Entry] = [:]
     private var order: [UInt64] = []
     private var finished: [PinnedAction] = []
+    // One per queued text key until processed, and one per open run
+    // through publication. A zero means there is no earlier typing to
+    // settle before the regular observer handles a click or command.
+    private var pendingText = 0
     private var stopped = false
     // A closing drain has a time limit. A blocked request can return
     // after stop(), even after the session starts a new press reader.
@@ -394,10 +398,12 @@ final class PressPins: @unchecked Sendable {
     }
 
     /// Everything completed so far, oldest first. With `closing`, also end
-    /// the open typed runs. Waits briefly for readings already under way.
+    /// open typed runs and scroll gestures. A text barrier waits only
+    /// when a key or a run could still precede the current event.
     @MainActor
-    func take(closing: Bool = false, waiting: Bool = false) -> [PinnedAction] {
-        if closing || waiting, let work, let gate {
+    func take(closing: Bool = false, waitingForText: Bool = false) -> [PinnedAction] {
+        let shouldWait = closing || (waitingForText && lock.withLock { pendingText > 0 })
+        if shouldWait, let work, let gate {
             let done = PressHandoff.Completion()
             // Behind whatever has arrived on both queues.
             gate.async { [self] in
@@ -560,14 +566,22 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func receive(_ key: Key, app: AppInfo) {
-        guard active else { return }
-        let step: @Sendable (Standing) -> Void = { [self] standing in
-            guard active else { return }
-            if let name = key.command { command(name, key, app: app, at: standing) } else { type(key, app: app, at: standing) }
+        let name = key.command
+        let text = name == nil && policy.configuration.recordKeyboardText
+        let accepted = lock.withLock {
+            guard !stopped else { return false }
+            if text { pendingText += 1 }
+            return true
+        }
+        guard accepted else { return }
+        let step: @Sendable (Standing?) -> Void = { [self] standing in
+            defer { if text { lock.withLock { pendingText -= 1 } } }
+            guard let standing, active else { return }
+            if let name { command(name, key, app: app, at: standing) } else { type(key, app: app, at: standing) }
         }
         guard let work, let gate else { return step(standing(app)) }
         gate.async { [self] in
-            guard active else { return }
+            guard active else { return step(nil) }
             let standing = standing(app)
             work.async { step(standing) }
         }
@@ -662,6 +676,7 @@ final class PressPins: @unchecked Sendable {
         run.last = key.facts
         run.delivered += key.delivered
         let full = run.buffer.append(text)
+        if runs[app.pid] == nil { lock.withLock { pendingText += 1 } }
         runs[app.pid] = run
         if full { closeRun(app.pid); return }
         let end: @Sendable () -> Void = { [weak self] in
@@ -672,7 +687,9 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func closeRun(_ pid: pid_t) {
-        guard active, var run = runs.removeValue(forKey: pid), let text = run.buffer.take() else { return }
+        guard active, var run = runs.removeValue(forKey: pid) else { return }
+        defer { lock.withLock { pendingText -= 1 } }
+        guard let text = run.buffer.take() else { return }
         guard let pin = run.pin else { note(.typedUnread); return }
         // The same check as at the first key. A window or page that may not be
         // recorded by now was still allowed at each key, and secure input that

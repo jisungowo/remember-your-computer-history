@@ -1638,10 +1638,10 @@ public final class CaptureSession {
         }
     }
 
-    private func collectPinned(closing: Bool = false, waiting: Bool = false) {
+    private func collectPinned(closing: Bool = false, waitingForText: Bool = false) {
         guard let pins else { return }
         // An AppKit ownership check during take can retire the reader.
-        let ready = pins.take(closing: closing, waiting: waiting)
+        let ready = pins.take(closing: closing, waitingForText: waitingForText)
         guard self.pins === pins else { return }
         pinnedQueue += ready
         schedulePinned()
@@ -1650,7 +1650,7 @@ public final class CaptureSession {
     /// A typed run precedes the press or command that closed it.
     private func settleTyped() {
         guard configuration.recordKeyboardText, let pins else { return }
-        collectPinned(waiting: true)
+        collectPinned(waitingForText: true)
         guard self.pins === pins else { return }
         settlePinned(textOnly: true)
     }
