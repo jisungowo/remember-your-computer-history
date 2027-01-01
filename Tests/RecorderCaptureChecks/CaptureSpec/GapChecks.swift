@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 @testable import RecorderCapture
 import RecorderStore
+import struct os.OSAllocatedUnfairLock
 
 /// What passed is kept, what is
 /// missing is named with its reason, and nothing is made up.
@@ -159,6 +160,8 @@ func receiverChecks(_ app: FixtureApplication) throws {
             try session.stop()
             try check("\(name): asked on the right thread, \(asked.main)", main == nil ? asked.main.isEmpty : asked.main.count == 2 && asked.main.allSatisfy { $0 == main })
         }
+
+        try retiredPressChecks()
 
         // The control does not name its window, but hangs in one, which is not the one in front.
         let beside = Fixture("Second window", deferCreation: false)
@@ -323,4 +326,51 @@ func unreadChecks(_ app: FixtureApplication) throws {
         try check("a window that is left out is not read on purpose, which is no failure", session.unread == nil)
         try session.stop()
     }
+}
+
+/// The first window lookup is already in progress when capture pauses.
+/// Hold it past the closing deadline and wait for the old reader to retire
+/// before counting later window lookups, hit tests and paste callbacks.
+@MainActor
+private func retiredPressChecks() throws {
+    final class Lifetime: Sendable {
+        let done: DispatchSemaphore
+        init(_ done: DispatchSemaphore) { self.done = done }
+        deinit { done.signal() }
+    }
+
+    let listed = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+    let reads = OSAllocatedUnfairLock(initialState: (windows: 0, hits: 0))
+    let sink = Sink(), session = daily(sink)
+    var pastes = 0
+    session.pasting = { pastes += 1 }
+    try session.start(pollingInterval: nil)
+    do {
+        defer { resume.signal() }
+        let send = try session.watchOwnSessionPress(queued: true, windows: { [lifetime = Lifetime(done)] in
+            defer { withExtendedLifetime(lifetime) {} }
+            let first = reads.withLock { $0.windows += 1; return $0.windows == 1 }
+            if first {
+                listed.signal()
+                _ = resume.wait(timeout: .now() + 5)
+            }
+            return [1]
+        }, process: { _ in reads.withLock { $0.hits += 1 }; return 1 })
+        send(.leftMouseDown, try mouseValue(.leftMouseDown))
+        try check("the first press reaches the synthetic window list", listed.wait(timeout: .now() + 3) == .success)
+        send(.scrollWheel, try specWheel(-7))
+        send(.leftMouseDown, try mouseValue(.leftMouseDown))
+        send(.keyDown, try specKey(9, "v", .maskCommand))
+        session.pause()
+        session.resume()
+    }
+    try check("the blocked press reader retires", done.wait(timeout: .now() + 3) == .success)
+    settle(0.1)
+    let totals = reads.withLock { $0 }
+    try check("old reader stops at the in-flight lookup (\(totals.windows) lists, \(totals.hits) hits, \(pastes) pastes)",
+              totals.windows == 1 && totals.hits == 0 && pastes == 0)
+    let fresh = try session.watchOwnPress()
+    fresh(.keyDown, try specKey(9, "v", .maskCommand))
+    try check("the replacement reader can still announce a paste", pastes == 1)
+    try session.stop()
 }

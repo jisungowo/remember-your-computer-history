@@ -198,7 +198,7 @@ final class PressPins: @unchecked Sendable {
         }
     }
     private enum Veto: Error {
-        case miss, secure, title, site, slow, focused
+        case miss, secure, title, site, slow, focused, cancelled
         // Secure input is on, whatever the control is.
         case guarded
     }
@@ -284,6 +284,9 @@ final class PressPins: @unchecked Sendable {
     private var order: [UInt64] = []
     private var finished: [PinnedAction] = []
     private var stopped = false
+    // A closing drain has a time limit. A blocked request can return
+    // after stop(), even after the session starts a new press reader.
+    private var active: Bool { lock.withLock { !stopped } }
     private var watched = Set<pid_t>()
     // Every observed application by process, for a press seen in the session.
     private var observed: [pid_t: AppInfo] = [:]
@@ -376,16 +379,16 @@ final class PressPins: @unchecked Sendable {
 
     @MainActor
     func stop() {
-        for tap in taps.values { tap.remove() }
-        taps.removeAll()
-        session?()
-        session = nil
         lock.withLock {
             stopped = true
             entries.removeAll()
             order.removeAll()
             finished.removeAll()
         }
+        for tap in taps.values { tap.remove() }
+        taps.removeAll()
+        session?()
+        session = nil
     }
 
     /// Everything completed so far, oldest first. With `closing`, also end
@@ -443,8 +446,14 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func onMain(_ body: @escaping @MainActor () -> Void) {
-        if work == nil { MainActor.assumeIsolated(body) }
-        else { DispatchQueue.main.async { body() } }
+        if work == nil {
+            if active { MainActor.assumeIsolated(body) }
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard self?.active == true else { return }
+                body()
+            }
+        }
     }
 
     /// Without an application the event was seen in the whole session.
@@ -457,11 +466,12 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func receive(_ wheel: Wheel, app: AppInfo?) {
-        guard policy.configuration.recordActions, lock.withLock({ !stopped }) else { return }
+        guard policy.configuration.recordActions, active else { return }
         queue { [self] in scroll(wheel, app: app) }
     }
 
     private func scroll(_ wheel: Wheel, app named: AppInfo?) {
+        guard active else { return }
         let port = named?.pid ?? 0
         generation &+= 1
         let current = generation
@@ -510,7 +520,7 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func closeScroll(_ port: pid_t) {
-        guard let open = scrolls.removeValue(forKey: port), var pin = open.pin else { return }
+        guard active, let open = scrolls.removeValue(forKey: port), var pin = open.pin else { return }
         if pin.window != nil, case .refused = again(pin, as: .held(pin.element)) { return }
         // Another window can have come under a pointer that did not move.
         if pin.window != nil, open.run.starts > 1,
@@ -528,12 +538,14 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func receive(_ key: Key, app: AppInfo) {
-        guard lock.withLock({ !stopped }) else { return }
+        guard active else { return }
         let step = { [self] (standing: Standing) in
+            guard active else { return }
             if let name = key.command { command(name, key, app: app, at: standing) } else { type(key, app: app, at: standing) }
         }
         guard let work, let gate else { return step(standing(app)) }
         gate.async { [self] in
+            guard active else { return }
             let standing = standing(app)
             work.async { step(standing) }
         }
@@ -547,27 +559,28 @@ final class PressPins: @unchecked Sendable {
     private func standing(_ app: AppInfo) -> Standing {
         let focus = focus(app)
         guard !secure(), focus.map(isPassword) != true else { return Standing(focus: focus, open: false) }
-        guard isWatched(app), let focus, let window = Self.element(focus, kAXWindowAttribute) ?? Self.element(AXUIElementCreateApplication(app.pid), kAXFocusedWindowAttribute)
+        guard isWatched(app), let focus, let window = element(focus, kAXWindowAttribute) ?? element(AXUIElementCreateApplication(app.pid), kAXFocusedWindowAttribute)
         else { return Standing(focus: focus, open: true) }
         return Standing(focus: focus, open: !isRefused(window, app: app))
     }
 
-    private static func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        guard active else { return nil }
         AXUIElementSetMessagingTimeout(element, 0.2)
         var raw: CFTypeRef?
         return AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success ? raw : nil
     }
-    private static func element(_ element: AXUIElement, _ name: String) -> AXUIElement? {
-        value(element, name).flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+    private func element(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+        attribute(element, name).flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
     }
 
     /// By its title, its identifier, its address and the pages it was seen to hold.
     private func isRefused(_ window: AXUIElement, app: AppInfo) -> Bool {
-        if let title = Self.value(window, kAXTitleAttribute) as? String, policy.titles.isPrivate(title, app: app) { return true }
-        if TitlePolicy.isPrivate(identifier: Self.value(window, kAXIdentifierAttribute) as? String, app: app) { return true }
+        if let title = attribute(window, kAXTitleAttribute) as? String, policy.titles.isPrivate(title, app: app) { return true }
+        if TitlePolicy.isPrivate(identifier: attribute(window, kAXIdentifierAttribute) as? String, app: app) { return true }
         guard let scope = policy.websites(for: app.bundle) else { return false }
-        let named = [kAXURLAttribute, kAXDocumentAttribute].compactMap { Self.value(window, $0) }.map(SourceClues.address)
-        let shown = known.pages(of: window).compactMap { Self.value($0, kAXURLAttribute) }.map(SourceClues.address)
+        let named = [kAXURLAttribute, kAXDocumentAttribute].compactMap { attribute(window, $0) }.map(SourceClues.address)
+        let shown = known.pages(of: window).compactMap { attribute($0, kAXURLAttribute) }.map(SourceClues.address)
         return shown.isEmpty ? !named.isEmpty && !scope.permits(page: nil, window: named) : shown.contains { !scope.permits(page: $0, window: named) }
     }
 
@@ -637,7 +650,7 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func closeRun(_ pid: pid_t) {
-        guard var run = runs.removeValue(forKey: pid), let text = run.buffer.take() else { return }
+        guard active, var run = runs.removeValue(forKey: pid), let text = run.buffer.take() else { return }
         guard let pin = run.pin else { note(.typedUnread); return }
         // The same check as at the first key. A window or page that may not be
         // recorded by now was still allowed at each key, and secure input that
@@ -676,7 +689,7 @@ final class PressPins: @unchecked Sendable {
     /// One question. Most password fields turn on secure input as well, and
     /// then no key arrives at all.
     private func isPassword(_ element: AXUIElement) -> Bool {
-        if SecretFields.shared.contains(element) { return true }
+        if !active || SecretFields.shared.contains(element) { return true }
         var raw: CFTypeRef?
         return AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &raw) == .success && raw as? String == kAXSecureTextFieldSubrole
     }
@@ -700,25 +713,18 @@ final class PressPins: @unchecked Sendable {
     /// The focused control, without anything about it.
     private func focus(_ app: AppInfo) -> AXUIElement? {
         let application = AXUIElementCreateApplication(app.pid)
-        AXUIElementSetMessagingTimeout(application, 0.2)
-        func ask(_ name: String) -> AXUIElement? {
-            var raw: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(application, name as CFString, &raw) == .success, let raw,
-                  CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-            return (raw as! AXUIElement)
-        }
-        if let focus = ask(kAXFocusedUIElementAttribute) { return focus }
+        if let focus = element(application, kAXFocusedUIElementAttribute) { return focus }
         // The switcher and some panels take keys without a focused control.
         guard app.tolerating != nil, app.surface || app.isDock else { return nil }
-        return ask(kAXFocusedWindowAttribute) ?? application
+        return element(application, kAXFocusedWindowAttribute) ?? application
     }
 
     /// One reading per control and pause, however often it announces.
     @MainActor
     func selected(_ element: AXUIElement, app: AppInfo) {
-        guard lock.withLock({ !stopped }) else { return }
+        guard active else { return }
         let step: @Sendable () -> Void = { [self] in
-            guard lists.count < 16, !lists.contains(where: { $0.element == element }) else { return }
+            guard active, lists.count < 16, !lists.contains(where: { $0.element == element }) else { return }
             lists.append((element, app.pid))
             let end: @Sendable () -> Void = { [weak self] in
                 guard let self else { return }
@@ -731,7 +737,7 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func selection(_ element: AXUIElement, app: AppInfo) {
-        guard lock.withLock({ !stopped }) else { return }
+        guard active else { return }
         var items: [Element] = []
         // A menu names no window. It belongs to the focused one, and its
         // highlighted item is the only record of what was chosen there. An
@@ -752,8 +758,9 @@ final class PressPins: @unchecked Sendable {
     /// click has already moved on, and then lose the selection.
     @MainActor
     func selectedText(_ element: AXUIElement, app: AppInfo) {
-        guard policy.configuration.recordContent, lock.withLock({ !stopped }) else { return }
+        guard policy.configuration.recordContent, active else { return }
         let step: @Sendable () -> Void = { [self] in
+            guard active else { return }
             generation &+= 1
             let current = generation
             if let index = texts.firstIndex(where: { $0.element == element }) { texts[index].generation = current }
@@ -771,16 +778,11 @@ final class PressPins: @unchecked Sendable {
     }
 
     private func settledText(_ element: AXUIElement, app: AppInfo) {
-        guard lock.withLock({ !stopped }), let pin = resolve(app, at: .text(element)) else { return }
-        var raw: CFTypeRef?
-        func value(_ name: String) -> CFTypeRef? {
-            raw = nil
-            return AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success ? raw : nil
-        }
+        guard active, let pin = resolve(app, at: .text(element)) else { return }
         // An emptied selection is left to the regular observer.
-        guard let text = value(kAXSelectedTextAttribute) as? String, !text.isEmpty, text.utf16.count <= Self.textLimit else { return }
+        guard let text = attribute(element, kAXSelectedTextAttribute) as? String, !text.isEmpty, text.utf16.count <= Self.textLimit else { return }
         var range: NSRange?
-        if let found = value(kAXSelectedTextRangeAttribute), CFGetTypeID(found) == AXValueGetTypeID() {
+        if let found = attribute(element, kAXSelectedTextRangeAttribute), CFGetTypeID(found) == AXValueGetTypeID() {
             var bounds = CFRange()
             if AXValueGetValue(found as! AXValue, .cfRange, &bounds), bounds.location >= 0, bounds.length >= 0 {
                 range = NSRange(location: bounds.location, length: bounds.length)
@@ -801,7 +803,7 @@ final class PressPins: @unchecked Sendable {
         let delays: [TimeInterval] = element == nil ? [0, 0.3, 0.8, 1.6] : [0]
         for (index, delay) in delays.enumerated() {
             let step: @Sendable () -> Void = { [weak self] in
-                guard let self, self.lock.withLock({ !self.stopped }), index == 0 || self.unopened[app.pid] == stamp else { return }
+                guard let self, self.active, index == 0 || self.unopened[app.pid] == stamp else { return }
                 self.unopened[app.pid] = element == nil ? stamp : nil
                 // The next wheel can go to this one.
                 if index == 0 { self.closeScrolls() }
@@ -821,9 +823,9 @@ final class PressPins: @unchecked Sendable {
     @MainActor
     func candidate(_ list: AXUIElement, of method: AppInfo, into front: AppInfo) {
         guard policy.configuration.recordKeyboardText,
-              lock.withLock({ !stopped }) else { return }
+              active else { return }
         let step: @Sendable () -> Void = { [self] in
-            guard lock.withLock({ !stopped }) else { return }
+            guard active else { return }
             var items: [Element] = []
             // Each word belongs to what has the focus while it is shown.
             let before = admits(front), focus = focus(front)
@@ -841,7 +843,7 @@ final class PressPins: @unchecked Sendable {
             guard opening else { return }
             let end: @Sendable () -> Void = { [weak self] in
                 guard let self, let word = self.words.removeValue(forKey: method.pid),
-                      self.lock.withLock({ !self.stopped }), let last = word.reading else { return }
+                      self.active, let last = word.reading else { return }
                 guard word.allowed, self.admits(word.front) else { self.note(.candidateBlocked); return }
                 self.note(.candidate)
                 self.finish(PinnedAction(stamp: DispatchTime.now().uptimeNanoseconds, pin: last.pin, kind: .selection(last.items),
@@ -860,14 +862,15 @@ final class PressPins: @unchecked Sendable {
             _ = try read(.focus(nil), app: front, items: &none)
             return true
         } catch Veto.miss {
-            guard !policy.requiresPage(front.bundle) else { return false }
+            guard active, !policy.requiresPage(front.bundle) else { return false }
             let application = AXUIElementCreateApplication(front.pid)
             AXUIElementSetMessagingTimeout(application, 0.2)
             var window: CFTypeRef?, title: CFTypeRef?, name: CFTypeRef?
             guard AXUIElementCopyAttributeValue(application, kAXFocusedWindowAttribute as CFString, &window) == .success,
-                  let window, CFGetTypeID(window) == AXUIElementGetTypeID(),
+                  active, let window, CFGetTypeID(window) == AXUIElementGetTypeID(),
                   [.success, .noValue].contains(AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title))
             else { return false }
+            guard active else { return false }
             AXUIElementCopyAttributeValue(window as! AXUIElement, kAXIdentifierAttribute as CFString, &name)
             return !policy.titles.isPrivate(title as? String, app: front) && !TitlePolicy.isPrivate(identifier: name as? String, app: front)
         } catch { return false }
@@ -899,14 +902,15 @@ final class PressPins: @unchecked Sendable {
             return true
         }
         guard accepted else { return }
-        queue { [self] in
+        queue { [self, entry] in
+            defer { entry?.done.leave() }
+            guard active else { return }
             if let entry { press(sample, button: button, app: app, entry: entry) }
             else { release(sample, button: button, app: app) }
         }
     }
 
     private func press(_ sample: Sample, button: CaptureAction.Button, app named: AppInfo?, entry: Entry) {
-        defer { entry.done.leave() }
         let port = named?.pid ?? 0
         pressed[port] = nil
         if let named {
@@ -953,6 +957,7 @@ final class PressPins: @unchecked Sendable {
     /// is learned.
     private func receiver(of sample: Sample) -> Receiver {
         let apps = lock.withLock { observed }, windows = windowsAt(sample.point)
+        guard active else { return .elsewhere }
         guard let owner = owner(at: sample.point, windows) ?? owner(at: sample.point, windows) else {
             // One without an application behind it, as of the window server, is no rule's concern.
             return policy.titles.exclusions.isEmpty && windows.allSatisfy { apps[$0.pid] != nil || NSRunningApplication(processIdentifier: $0.pid) == nil } ? .unknown : .elsewhere
@@ -976,17 +981,20 @@ final class PressPins: @unchecked Sendable {
     /// app the question is answered by AppKit on the thread that asks, which
     /// must be the main one: it may be opening the menu of the icon just then.
     private func owner(at point: CGPoint, _ windows: [(pid: pid_t, layer: Int, number: Int64)]) -> pid_t? {
+        guard active else { return nil }
         guard work != nil else { return processAt(point) }
         if windows.first?.pid == getpid() { return getpid() }
         guard windows.contains(where: { $0.pid == getpid() || $0.layer == Self.bar }) else { return processAt(point) }
         final class Answer: @unchecked Sendable { var pid: pid_t? }
         let answer = Answer(), done = DispatchSemaphore(value: 0)
-        DispatchQueue.main.async { [self] in
-            answer.pid = processAt(point)
-            done.signal()
+        let limit = DispatchTime.now() + 1
+        DispatchQueue.main.async { [weak self] in
+            defer { done.signal() }
+            guard let self, self.active, DispatchTime.now() < limit else { return }
+            answer.pid = self.processAt(point)
         }
         // The main thread can wait for this queue as well, though never for long.
-        return done.wait(timeout: .now() + 1) == .success ? answer.pid : nil
+        return done.wait(timeout: limit) == .success ? answer.pid : nil
     }
 
     private static func process(at point: CGPoint) -> pid_t? {
@@ -1057,7 +1065,7 @@ final class PressPins: @unchecked Sendable {
         missed = false
         do { return try read(place, app: app, items: &items) }
         // The regular observer already reads the focused control.
-        catch Veto.focused { return nil }
+        catch Veto.focused, Veto.cancelled { return nil }
         catch Veto.secure, Veto.guarded { note(.pinSecure) }
         catch Veto.title { note(.pinTitle) }
         catch Veto.site { note(.pinSite) }
@@ -1093,6 +1101,7 @@ final class PressPins: @unchecked Sendable {
 
     private func read(_ place: Place, app: AppInfo, items: inout [Element]) throws -> PressPin {
         // While a password is typed, a click, a window or a list has nothing to do with it.
+        guard active else { throw Veto.cancelled }
         let guarded = secure()
         let gesture: Bool
         switch place {
@@ -1110,6 +1119,7 @@ final class PressPins: @unchecked Sendable {
             [kAXRoleAttribute, kAXSubroleAttribute].contains { info[$0] as? String == kAXSecureTextFieldSubrole }
         }
         func fields(_ element: AXUIElement, _ names: [String], secrets: Bool = false) throws -> [String: AnyObject] {
+            guard active else { throw Veto.cancelled }
             guard ContinuousClock.now < deadline else { throw Veto.slow }
             var owner: pid_t = 0
             guard AXUIElementGetPid(element, &owner) == .success,
@@ -1140,10 +1150,12 @@ final class PressPins: @unchecked Sendable {
             let application = owner == app.pid ? application : AXUIElementCreateApplication(owner)
             AXUIElementSetMessagingTimeout(application, 0.2)
             var raw: AXUIElement?
+            guard active else { throw Veto.cancelled }
             var status = AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &raw)
             // A provider that builds its tree on demand can answer the first
             // question with nothing.
             if raw == nil, [.success, .noValue, .cannotComplete, .notImplemented].contains(status) {
+                guard active else { throw Veto.cancelled }
                 status = AXUIElementCopyElementAtPosition(application, Float(point.x), Float(point.y), &raw)
             }
             guard status == .success, let hit = raw else { throw Veto.miss }
@@ -1296,9 +1308,9 @@ final class PressPins: @unchecked Sendable {
         // Beside a page, what the window was seen to hold still says where it is, or that it has gone.
         var moved = false
         if let scope, pages.isEmpty, let window {
-            let held = known.pages(of: window), shown = held.compactMap { Self.value($0, kAXURLAttribute) }.map(SourceClues.address)
+            let held = known.pages(of: window), shown = held.compactMap { attribute($0, kAXURLAttribute) }.map(SourceClues.address)
             guard shown.allSatisfy({ scope.permits(page: $0, window: addresses.map(\.url)) }) else { throw Veto.site }
-            moved = held.contains { Self.value($0, kAXRoleAttribute) == nil }
+            moved = held.contains { attribute($0, kAXRoleAttribute) == nil }
         }
 
         // A caption or icon stands for the control that contains it.
