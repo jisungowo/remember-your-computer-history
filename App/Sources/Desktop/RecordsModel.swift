@@ -604,7 +604,7 @@ extension DesktopStore {
     func revealRecordIfReady() {
         guard let q = records.pendingQuarter, query.isEmpty, page == .clips || (page == .raw && target == nil) else { return }
         let key = RecordScope(self,page == .clips)
-        let span = HistoryDay.statRange(day,q * 900,(q+1)*900)
+        let span = HistoryDay.statRange(day,q * 900,(q+1)*900, relativeTo:today)
         let id: String?
         if key.clips {
             guard let groups = source.clipIndex(key, records)?.groups else { return }

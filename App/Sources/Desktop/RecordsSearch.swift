@@ -263,7 +263,7 @@ extension DesktopStore {
     func openHit(_ hit:Hit) {
         search.selection = hit.id
         let q = hit.sec/900
-        inspect(hit.isClipboard ? .clips:.raw,day:hit.day,range:q..<q+1,target:hit.id)
+        inspect(hit.isClipboard ? .clips:.raw,day:HistoryDay.offset(hit.date, relativeTo:today),range:q..<q+1,target:hit.id)
         records.match = hit
     }
     func openFound(_ item:NoteFound) {

@@ -1013,7 +1013,7 @@ private func desktopNotes(_ store: Store) throws -> [String] {
 
     // A signed window crossing midnight may omit one of the quarters in
     // its time range. A clipped day must not pull it in by accident.
-    let midnight = start.addingTimeInterval(86_400)
+    let midnight = HistoryDay.base
     let entries = try [-1800, -900, 0, 900, 1800].map { offset -> SummaryFile in
         let stamp = midnight.addingTimeInterval(Double(offset))
         let url = folder.appendingPathComponent(SummaryFile.name(.short, stamp))
@@ -1027,6 +1027,10 @@ private func desktopNotes(_ store: Store) throws -> [String] {
     guard let cross = try Notes.changes(in:folder, from:current), let overview = cross[whole.lastPathComponent] else {
         return ["missing overview"]
     }
+    let fromAnother = Idea(origin: overview, suggestion: idea.suggestion, sources: [entries[2].id].compactMap { cross[$0] })
+    guard let removed = cross[entries[2].id], fromAnother.hasSources(in: cross) else { return ["missing cited note"] }
+    let without = NoteIndex(newestFirst:cross.all.filter { $0.id != removed.id })
+    guard !fromAnother.hasSources(in:without), without[overview.id] == overview else { return ["stale independent source"] }
     for (lower, upper, expected) in [(-3600, 3600, [3, 2, 0]), (-900, 300, [2]), (-900, 0, []), (1800, 3600, [])] {
         let span = midnight.addingTimeInterval(Double(lower)) ..< midnight.addingTimeInterval(Double(upper))
         let children = cross.children(of:overview, in:span)

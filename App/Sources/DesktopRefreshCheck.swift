@@ -360,6 +360,16 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
             store.openHit(other)
             try await at.until { store.source.activity[original] == nil && store.records.opened[other.id]?.visible != nil }
             at.expect(store.source.activity[original] == nil && store.records.opened[other.id]?.visible != nil, "records: inspecting a search result evicts the old list")
+            let pinned = store.interval, prior = store.today
+            let visit = store.snapshot()
+            store.updateTime(HistoryDay.date(1, relativeTo:prior))
+            try await at.pass(0.08)
+            at.expect(store.target == other.id && pinned == store.interval && pinned.contains(other.date) &&
+                      store.records.opened[other.id]?.visible != nil && visit.recordTime == pinned,
+                      "records: a search result stays at the original time after midnight")
+            store.restore(visit)
+            at.expect(store.interval == pinned && store.target == other.id, "records: a saved result also uses the absolute date")
+            store.updateTime()
             let file = try at.day.file("events.jsonl", of: "T10-50-00")
             let handle = try FileHandle(forWritingTo: file)
             try handle.seekToEnd()
@@ -381,6 +391,21 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
                       "records: newer entries pushed the destination and its tail past the old page boundary")
             at.expect(visible() && opened(), "records: returning from a cold range reveals the same page (\(at.depth(open.id) ?? -1))")
         } else { at.expect(false, "records: the search in the next hour succeeded") }
+        // Scroll away from the selection, then leave and return. Keeping
+        // the selection should not pull the reader back to that record.
+        at.y = 140
+        try await at.pass(0.25)
+        let reading = at.top, offset = at.depth(reading)
+        at.expect(reading != nil && offset != nil && !visible() && store.recordSelection == open.id,
+                  "records: a different row is in view while the selection stays")
+        store.query = "later"
+        try await at.until { store.results.current == SearchKey(store) && !store.results.busy }
+        store.closeSearch()
+        func sameRow() -> Bool { abs((at.depth(reading) ?? -999) - (offset ?? 0)) < 1 }
+        try await at.until(sameRow)
+        try await at.pass(0.16)
+        at.expect(sameRow() && store.recordSelection == open.id && !visible(),
+                  "records: closing search returns to the reading row and keeps the selection (\(at.depth(reading) ?? -999) of \(offset ?? -1))")
         store.closeRecord(open.id)
         at.expect(!store.recordOpen(open.id), "records: closing the detail drops its reading position")
         return at.problems
@@ -619,7 +644,12 @@ private func denseDay(_ place: URL) async throws -> [String] {
     let before = store.versions.notes
     store.updateTime(HistoryDay.date(1, relativeTo:midnight))
     try await at.until { store.shown.isEmpty && at.depth(first) == nil }
-    at.expect(store.shown.isEmpty && at.depth(first) == nil && StatsRequest(store).span == store.interval,
+    let moved = HistoryDay.grid(store.day, relativeTo:store.today)
+    let newDate = HistoryDay.date(-1, relativeTo:midnight)
+    let label = HistoryDay.short(-1, relativeTo:midnight)
+    at.expect(store.shown.isEmpty && at.depth(first) == nil && StatsRequest(store).span == store.interval &&
+              moved.slots.first?.span.lowerBound == newDate && moved.slots.last?.span.upperBound == midnight &&
+              store.rangeTitle.contains(label) && words(view).contains(label),
               "summaries: at midnight an unchanged index follows the day shown on the strip")
     store.updateTime(midnight)
     try await at.until { store.shown.count == 48 && words(view).contains(Words.summaries.showMore) }
@@ -883,6 +913,10 @@ private func readingStays(_ place: URL) async throws -> [String] {
     try await at.pass(0.6)
     at.y = 400
     try await at.pass(0.3)
+    store.updateTime(HistoryDay.date(1, relativeTo:store.today))
+    try await at.pass(0.1)
+    at.expect(store.reader?.id == note.id && at.y == 400, "reading: midnight leaves the open document at the same offset")
+    store.updateTime()
     try await expire(before: Day.at("09:30"))
     at.expect(store.reader?.id == note.id && at.y == 400 && !store.history.isEmpty, "reading: a cleanup without a record that is too old leaves the summary that is open (\(at.y))")
     try await expire(before: Day.at("10:00:15"))

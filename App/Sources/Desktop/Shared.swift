@@ -85,20 +85,23 @@ enum HistoryDay {
         clock(seconds(a)) + "–" + (seconds(b)==0 && b > a ? "24:00" : clock(seconds(b)))
     }
     static func date(_ day: Int, relativeTo today: Date = base) -> Date { calendar.date(byAdding: .day, value: day, to: today)! }
-    static func offset(_ date: Date) -> Int { calendar.dateComponents([.day], from: base, to: calendar.startOfDay(for: date)).day ?? 0 }
-    static func short(_ day: Int) -> String {
-        let c = calendar.dateComponents([.month, .day], from: date(day))
+    static func offset(_ date: Date, relativeTo today: Date = base) -> Int { calendar.dateComponents([.day], from: today, to: calendar.startOfDay(for: date)).day ?? 0 }
+    static func short(_ day: Int, relativeTo today: Date = base) -> String {
+        let c = calendar.dateComponents([.month, .day], from: date(day, relativeTo:today))
         if isEnglish { return "\(englishCalendar.shortMonthSymbols[c.month! - 1]) \(c.day!)" }
         return "\(c.month!)月\(c.day!)日"
     }
-    static func week(_ day:Int) -> String {
-        let i = calendar.component(.weekday, from:date(day)) - 1
+    static func week(_ day:Int, relativeTo today: Date = base) -> String {
+        let i = calendar.component(.weekday, from:date(day, relativeTo:today)) - 1
         return isEnglish ? englishCalendar.shortWeekdaySymbols[i] : "周" + ["日","一","二","三","四","五","六"][i]
     }
-    static func name(_ day:Int) -> String { day == 0 ? Words.find.today : day == -1 ? Words.sharedUI.yesterday : week(day) }
-    static func full(_ day:Int) -> String {
-        if isEnglish { return "\(name(day)), \(short(day))" }
-        return day >= -1 ? "\(name(day))　\(short(day)) \(week(day))" : "\(short(day)) \(week(day))"
+    static func name(_ day:Int, relativeTo today: Date = base) -> String {
+        day == 0 ? Words.find.today : day == -1 ? Words.sharedUI.yesterday : week(day, relativeTo:today)
+    }
+    static func full(_ day:Int, relativeTo today: Date = base) -> String {
+        let label = name(day, relativeTo:today), date = short(day, relativeTo:today)
+        if isEnglish { return "\(label), \(date)" }
+        return day >= -1 ? "\(label)　\(date) \(week(day, relativeTo:today))" : "\(date) \(week(day, relativeTo:today))"
     }
     static func clock(_ sec: Int) -> String { String(format: "%02d:%02d", sec / 3600, sec / 60 % 60) }
     static func clocks(_ sec: Int) -> String { clock(sec) + String(format: ":%02d", sec % 60) }

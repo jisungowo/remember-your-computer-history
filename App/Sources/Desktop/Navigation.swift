@@ -11,10 +11,11 @@ struct Location {
     var toggles: Set<Int>, parts: Set<String>, reader: Note?, section:String, search:SearchState, anchor:String?
     var byTopic:Bool, openedTopics:Set<String>
     var position: ReadingPosition?
+    var recordDate: Date?
     /// One record is always looked up within its quarter of an hour.
     var recordTime: Range<Date>? {
-        guard target != nil, page == .raw || page == .clips else { return nil }
-        return range.map { HistoryDay.statRange(day,$0.lowerBound*900,$0.upperBound*900) }
+        guard let recordDate, target != nil else { return nil }
+        return range.map { HistoryDay.statRange(0,$0.lowerBound*900,$0.upperBound*900, relativeTo:recordDate) }
     }
     var label: String { !query.isEmpty ? Words.mainUI.searchResults : reader != nil ? Words.mainUI.summary : page.label }
 }
@@ -57,26 +58,33 @@ enum Dialog: Int, Identifiable {
 extension DesktopStore {
     func snapshot(query: String? = nil) -> Location {
         let landing = reader == nil ? records.selection ?? anchor ?? target : (readerSection.isEmpty ? "top" : readerSection)
+        let visibleList = (query ?? self.query).isEmpty && reader == nil
         let position = scroller.map { scroll in
             let y = scroll.contentView.bounds.minY
-            let track = y > 1 && page == .summary && reader == nil && (query ?? self.query).isEmpty
-            return ReadingPosition(y: y, row: track ? visibleRows(in: scroll).first : nil)
+            let track = y > 1 && visibleList && (page == .summary || page == .raw || page == .clips)
+            let rows = track ? visibleRows(in: scroll) : []
+            // Keep a selected record in place if it is still in view.
+            // Merely being selected is not a reason to return to it.
+            let row = rows.first { $0.id == landing } ?? rows.first
+            return ReadingPosition(y: y, row: row)
         }
         // Save the parent while the loaded index is still available. A visit
         // to a different range can evict both the index and its child pages.
         var saved = records
-        if (query ?? self.query).isEmpty, let landing, let parent = recordParent(of: landing) {
-            saved.landing = parent
+        if visibleList, page == .raw, let id = position?.row?.id ?? landing {
+            saved.landing = recordParent(of: id)
         }
         return Location(page: page, scale: scale, custom: custom, day: day, range: range, exact: exact, focus: focus,
                  query: query ?? self.query, target: page == .summary && reader == nil ? nil : target, term: term, records: saved, toggles: readerToggles,
                  parts: openParts, reader:reader, section:readerSection, search:search, anchor: !self.query.isEmpty && query == nil ? search.selection : landing,
-                 byTopic:byTopic,openedTopics:openedTopics,position:position)
+                 byTopic:byTopic,openedTopics:openedTopics,position:position,recordDate:recordDate)
     }
     func restore(_ old: Location) {
         restoring = true
         byTopic = old.byTopic; openedTopics = old.openedTopics
-        page = old.page; custom = old.custom; scale = old.scale; day = old.day; range = old.range; exact = old.exact
+        page = old.page; custom = old.custom; scale = old.scale
+        day = old.recordDate.map { HistoryDay.offset($0, relativeTo:today) } ?? old.day
+        range = old.range; exact = old.exact
         focus = old.focus; pointed.id = nil; query = old.query
         target = old.target; term = old.term; records = old.records
         readerToggles = old.toggles; openParts = old.parts; reader = old.reader; readerSection = old.section; search = old.search; anchor = old.anchor
@@ -298,7 +306,7 @@ extension DesktopStore {
             return
         }
         guard page == .summary, failure.isEmpty else { return }
-        let span = HistoryDay.statRange(day, q*900, (q+1)*900).clamped(to:interval)
+        let span = HistoryDay.statRange(day, q*900, (q+1)*900, relativeTo:today).clamped(to:interval)
         guard !span.isEmpty else { return }
         let all = inTime
         let rows = fold(all)
@@ -318,7 +326,7 @@ extension DesktopStore {
             guard failure.isEmpty else { return }
             if byTopic {
                 let bounds = seconds(d)
-                let span = HistoryDay.statRange(d,bounds.lowerBound,bounds.upperBound)
+                let span = HistoryDay.statRange(d,bounds.lowerBound,bounds.upperBound, relativeTo:today)
                 guard !span.isEmpty, inTime.contains(where:{ $0.start < span.upperBound && $0.end > span.lowerBound }) else { return }
                 inspectDay(d)
                 return
@@ -380,15 +388,16 @@ struct PageNavigation: ViewModifier {
     private struct Request: Equatable {
         let page: Page
         let scale: Scale
-        let span: Range<Date>
+        let span: Range<Date>?
         let query: String
         let reader: String?
         let tick: Int
     }
 
     func body(content: Content) -> some View {
-        let request = Request(page:store.page, scale:store.scale, span:store.interval,
-                              query:store.query, reader:store.reader?.id, tick:store.scrollTick)
+        let dated = store.query.isEmpty ? store.reader == nil && store.page != .ai : !store.search.anywhere
+        let request = Request(page:store.page, scale:store.scale, span:dated ? store.interval : nil,
+                              query:store.query, reader:store.query.isEmpty ? store.reader?.id : nil, tick:store.scrollTick)
         content
             .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { event in
                 guard let view = event.object as? NSScrollView, view === store.scroller else { return }

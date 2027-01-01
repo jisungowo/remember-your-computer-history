@@ -23,7 +23,7 @@ struct TimeHead: View {
                 } else {
                     step("chevron.left", -1, Words.timeline.previous)
                     Button { editSpan = false; calendar = true } label: {
-                        Text(store.range == nil ? store.rangeTitle : HistoryDay.short(store.day))
+                        Text(store.range == nil ? store.rangeTitle : HistoryDay.short(store.day, relativeTo:store.today))
                             .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.87)
                     }.buttonStyle(.plain).help(store.scale == .day ? Words.timeline.chooseDate : Words.timeline.chooseEndDate)
                         .popover(isPresented:$calendar,arrowEdge:.bottom) {
@@ -151,8 +151,8 @@ extension HistoryDay {
         let edges: [Date]
         let slots: [(span: Range<Date>, label: String)]
 
-        init(day: Int) {
-            let dates = (0...96).map { HistoryDay.start(day, $0 * 900) }
+        init(date: Date) {
+            let dates = (0...96).map { HistoryDay.start(0, $0 * 900, relativeTo:date) }
             edges = dates
             slots = zip(dates, dates.dropFirst()).map { begin, end in
                 let span = begin..<max(begin, end)
@@ -160,10 +160,10 @@ extension HistoryDay {
             }
         }
 
-        func range(day: Int, from lo: Int, to hi: Int) -> Range<Date> {
+        func range(from lo: Int, to hi: Int) -> Range<Date> {
             func edge(_ s: Int) -> Date {
                 if s.isMultiple(of: 900), edges.indices.contains(s / 900) { return edges[s / 900] }
-                return HistoryDay.start(day, s)
+                return HistoryDay.start(0, s, relativeTo:edges[0])
             }
             let start = edge(lo)
             return start..<max(start, edge(hi))
@@ -171,17 +171,17 @@ extension HistoryDay {
     }
 
     @MainActor private static var current: (date: Date, grid: Grid)?
-    @MainActor static func grid(_ d: Int) -> Grid {
-        let today = date(d)
-        if let current, current.date == today { return current.grid }
-        let grid = Grid(day: d)
-        current = (today, grid)
+    @MainActor static func grid(_ d: Int, relativeTo today: Date = base) -> Grid {
+        let start = date(d, relativeTo:today)
+        if let current, current.date == start { return current.grid }
+        let grid = Grid(date:start)
+        current = (start, grid)
         return grid
     }
 
-    static func statRange(_ d: Int, _ lo: Int, _ hi: Int) -> Range<Date> {
-        let begin = start(d,lo)
-        return begin..<max(begin,start(d,hi))
+    static func statRange(_ d: Int, _ lo: Int, _ hi: Int, relativeTo today: Date = base) -> Range<Date> {
+        let begin = start(d, lo, relativeTo:today)
+        return begin..<max(begin,start(d, hi, relativeTo:today))
     }
 }
 
@@ -225,13 +225,13 @@ private struct RecordStrip:View {
     var body:some View {
         let daily = store.scale == .day, days = store.days
         let counts = store.recordBins()
-        let grid = daily ? HistoryDay.grid(store.day) : nil
+        let grid = daily ? HistoryDay.grid(store.day, relativeTo:store.today) : nil
         let points = (daily ? Array(0..<96) : days).map { i -> StripPoint in
             let span: Range<Date>
             if let grid { span = grid.slots[i].span }
             else {
                 let range = store.seconds(i)
-                span = HistoryDay.statRange(i, range.lowerBound, range.upperBound)
+                span = HistoryDay.statRange(i, range.lowerBound, range.upperBound, relativeTo:store.today)
             }
             return StripPoint(span:span,value:counts[i] ?? 0,unavailable:false,failed:false,
                               future:span.lowerBound >= store.now,
@@ -254,14 +254,14 @@ private struct ActivityStrip:View {
 
     private func points(_ day:Bool, days:[Int]) -> [StripPoint] {
         let now = period?.span.upperBound ?? store.now
-        let grid = day ? HistoryDay.grid(store.day) : nil
+        let grid = day ? HistoryDay.grid(store.day, relativeTo:store.today) : nil
         return (day ? Array(0..<96) : days).map { i in
             let span:Range<Date>, spoken:String
             if let grid {
                 (span, spoken) = grid.slots[i]
             } else {
                 let r = store.minutesSpan(i)
-                span = HistoryDay.statRange(i,r.lowerBound,r.upperBound)
+                span = HistoryDay.statRange(i,r.lowerBound,r.upperBound, relativeTo:store.today)
                 spoken = HistoryDay.full(i)
             }
             let seconds = period?.duration(span)

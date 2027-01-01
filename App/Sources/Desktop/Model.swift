@@ -85,7 +85,7 @@ final class DesktopStore {
     var scale = Scale.day { didSet {
         if scale != oldValue { day = max(day, HistoryDay.oldest + length - 1); range = nil; changedTime() }
     } }
-    var day = 0 { didSet { if day != oldValue { range = nil; changedTime() } } }
+    var day = 0 { didSet { if day != oldValue && !restoring { range = nil; changedTime() } } }
     var range: Range<Int>? { didSet {
         let adjusted = exact != nil
         exact = nil
@@ -165,7 +165,20 @@ final class DesktopStore {
     func updateTime(_ instant: Date = Date()) {
         now = instant
         let midnight = HistoryDay.calendar.startOfDay(for: instant)
-        if today != midnight { today = midnight }
+        guard today != midnight else { return }
+        // Only an explicit record link is pinned to an absolute day.
+        // A regular “today” list follows the calendar.
+        if let pinned = recordDate {
+            let was = restoring
+            restoring = true
+            day = HistoryDay.offset(pinned, relativeTo:midnight)
+            restoring = was
+        }
+        today = midnight
+    }
+    var recordDate: Date? {
+        guard target != nil, page == .clips || page == .raw else { return nil }
+        return HistoryDay.date(day, relativeTo:today)
     }
     var said = ""
     var loading = false
@@ -287,11 +300,11 @@ final class DesktopStore {
     }
     var rangeTitle: String {
         if scale == .custom {
-            let a = HistoryDay.short(days.first!) + " " + HistoryDay.clockOrSeconds(custom.start)
-            let b = HistoryDay.short(day) + " " + HistoryDay.clockOrSeconds(custom.end)
+            let a = HistoryDay.short(days.first!, relativeTo:today) + " " + HistoryDay.clockOrSeconds(custom.start)
+            let b = HistoryDay.short(day, relativeTo:today) + " " + HistoryDay.clockOrSeconds(custom.end)
             return a + " – " + b
         }
-        return scale == .day ? HistoryDay.full(day) : "\(HistoryDay.short(days.first!)) – \(HistoryDay.short(day))"
+        return scale == .day ? HistoryDay.full(day, relativeTo:today) : "\(HistoryDay.short(days.first!, relativeTo:today)) – \(HistoryDay.short(day, relativeTo:today))"
     }
     var selectedSeconds: Range<Int> {
         if let exact { return exact }

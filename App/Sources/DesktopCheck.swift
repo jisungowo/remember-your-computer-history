@@ -108,7 +108,7 @@ func checkDesktop(in parent: URL) async throws {
         let grid = HistoryDay.grid(day)
         try require(grid.slots.count == 96 && grid.slots.indices.allSatisfy { i in
             grid.slots[i].span == HistoryDay.statRange(day, i * 900, (i + 1) * 900)
-        } && grid.range(day: day, from: 3660, to: 7260) == HistoryDay.statRange(day, 3660, 7260),
+        } && grid.range(from: 3660, to: 7260) == HistoryDay.statRange(day, 3660, 7260),
                     "the shared clock grid and navigation use the same local day and partial hours")
     }
     let start = HistoryDay.start(-3, 9*3600)

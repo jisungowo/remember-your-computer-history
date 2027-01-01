@@ -40,12 +40,12 @@ struct StackChart: View {
         }
         if day {
             let bounds = store.minutesSpan(store.day), step = self.step
-            let grid = HistoryDay.grid(store.day)
+            let grid = HistoryDay.grid(store.day, relativeTo:store.today)
             let ids = bounds.lowerBound / step ..< (bounds.upperBound+step-1) / step
             let spacing = max(1,(ids.count + (quarter ? 5 : 7)) / (quarter ? 6 : 8))
             return ids.map { i in
                 let lo = max(i * step,bounds.lowerBound), hi = min((i+1)*step,bounds.upperBound)
-                let span = grid.range(day: store.day, from: lo, to: hi)
+                let span = grid.range(from: lo, to: hi)
                 let label = quarter ? HistoryDay.clock(lo) : String(format:"%02d",lo / 3600)
                 let end = max(span.lowerBound,min(span.upperBound,now))
                 return item(i,span,(i - ids.lowerBound) % spacing == 0 ? label : "",HistoryDay.span(span.lowerBound,end))
@@ -57,7 +57,7 @@ struct StackChart: View {
             let r = store.minutesSpan(d)
             let date = HistoryDay.calendar.component(.day,from:HistoryDay.date(d))
             let label = days.count <= 7 ? "\(HistoryDay.week(d)) \(date)" : "\(date)"
-            return item(d,HistoryDay.statRange(d,r.lowerBound,r.upperBound),label,HistoryDay.short(d)+" "+HistoryDay.week(d))
+            return item(d,HistoryDay.statRange(d,r.lowerBound,r.upperBound, relativeTo:store.today),label,HistoryDay.short(d)+" "+HistoryDay.week(d))
         }
     }
 
