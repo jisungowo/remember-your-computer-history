@@ -203,9 +203,9 @@ final class SummaryActivity: @unchecked Sendable {
         return found
     }
 
-    /// The ones that `wanted` accepts, the oldest first. A file of the last
-    /// days is also asked for rows that lasted long.
-    func windows(_ live: URL, now: Date, wanted: (Date) -> Bool) -> [Date] {
+    /// The ones that `wanted` accepts, the oldest first. Look for long
+    /// actions in recent files and for a manual request of any age.
+    func windows(_ live: URL, now: Date, requested: [SummarySpan], wanted: (Date) -> Bool) -> [Date] {
         let files = FileManager.default
         var found = Set<Date>(), known = [Date: Bool]()
         func asks(_ time: Date) -> Bool {
@@ -219,9 +219,18 @@ final class SummaryActivity: @unchecked Sendable {
             guard SummaryRecords.isGiven(folder) else { continue }
             for name in (try? files.contentsOfDirectory(atPath: folder.path + "/segments")) ?? [] {
                 guard let start = Erase.segmentStart(name) else { continue }
-                // Its own time, and before.
-                let before = start > now.addingTimeInterval(-172_800) ? SummaryRecords.longest : 600
-                if (stride(from: -before, to: 599, by: 900) + [0, 599]).contains(where: { asks(start.addingTimeInterval($0)) }) { found.formUnion(windows(folder.appendingPathComponent("segments/\(name)/events.jsonl"))) }
+                // A manual request may end long before this segment was
+                // written. Check the same horizon as files(_:_:_:) even
+                // when the preview narrowed the request to one quarter.
+                let recent = start > now.addingTimeInterval(-172_800)
+                let first = start.addingTimeInterval(-SummaryRecords.longest)
+                let last = start.addingTimeInterval(600)
+                let nearby = [-600.0, 0, 599].contains { asks(start.addingTimeInterval($0)) }
+                if !nearby {
+                    guard recent || requested.contains(where: { $0.from < last && ($0.to ?? .distantFuture) > first }),
+                          stride(from: first, to: last, by: 900).contains(where: asks) else { continue }
+                }
+                found.formUnion(windows(folder.appendingPathComponent("segments/\(name)/events.jsonl")))
             }
             found.formUnion(windows(folder.appendingPathComponent("clipboard.jsonl")))
         }

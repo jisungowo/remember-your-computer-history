@@ -667,20 +667,32 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     // A manual request including an adjacent segment can uncover an
     // older long action missed by the automatic scan. Preview and write
     // must agree even after the two-day late-event search has narrowed.
-    let (older, previous) = try await new("Long drag in an old segment", on:"04T08:00")
-    older.now = at("04T08:15")
-    previous.enabled = false
-    try older.write("segments/2026-01-04T09-00-00Z/events.jsonl", [
-        Case.row("04T08:14","Drag",until:2820), Case.row("04T09:02")
-    ])
-    older.now = at("08T10:00")
-    previous.enabled = true
-    await older.go(previous)
-    let preview = await previous.missing(at("04T08:00"), at("04T09:15"))
-    try require(older.sent.isEmpty && preview?.short == [at("04T08:00"),at("04T09:00")] && preview?.long.isEmpty == true, #line)
-    if let preview { previous.fill(preview.from, preview.to) }
-    await older.go(previous)
-    try require(older.sent == ["04T09:00", "04T08:00"], #line)
+    for extra in [false, true] {
+        let (older, previous) = try await new("Long drag in an old segment \(extra)", on:"04T08:00")
+        let first = at("04T08:00"), later = at("04T09:00"), end = at("04T09:15")
+        older.now = at("04T08:15")
+        previous.enabled = false
+        let rows = [Case.row("04T08:14","Drag",until:2820)] + (extra ? [Case.row("04T09:02")] : [])
+        try older.write("segments/2026-01-04T09-00-00Z/events.jsonl", rows)
+        older.now = at("08T10:00")
+        previous.enabled = true
+        await older.go(previous)
+        // The other quarter must never appear in this preview, even
+        // though its only row was stored in the requested segment.
+        let narrow = await previous.missing(later, end)
+        try require(narrow?.from == later && narrow?.to == end && narrow?.short == (extra ? [later] : []), #line)
+        let preview = await previous.missing(first, end)
+        try require(older.sent.isEmpty && preview?.short == (extra ? [first, later] : [first]) && preview?.long.isEmpty == true, #line)
+        // When the drag was alone, the approved range ends at 08:15.
+        // A fresh process must still find that row in the 09:00 file.
+        older.paused = true
+        if let preview { previous.fill(preview.from, preview.to) }
+        previous.finish()
+        await previous.task?.value
+        let restarted = older.open()
+        await older.go(restarted)
+        try require(older.sent == (extra ? ["04T09:00", "04T08:00"] : ["04T08:00"]), #line)
+    }
 
     // What a query holds back or masks, the writer does not get either.
     let (masked, writer) = try await new("Masked", on: nil)

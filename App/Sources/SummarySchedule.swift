@@ -112,7 +112,7 @@ extension Summaries {
             guard over(level, window) else { return false }
             return spans.contains { ($0.asked || !held) && $0.holds(window) }
         }
-        let seen = activity.windows(live, now:now) {
+        let seen = activity.windows(live, now:now, requested:spans.filter(\.asked)) {
             !inventory.completed.contains($0) && !empty.contains($0) && wanted(.short, SummaryLevel.short.window($0))
         }
         let away = activity.away(live, seen)
@@ -165,7 +165,7 @@ extension Summaries {
         let own = due(live:live, inventory:inventory, spans:spans, held:false, now:now,
                       leftOut:leftOut, empty:empty, activity:activity)
         let automatic = Set(own.short), scheduled = Set(own.long.map(\.start))
-        let short = all.short.filter { !automatic.contains($0) }
+        let short = all.short.filter { !automatic.contains($0) && asked.holds(SummaryLevel.short.window($0)) }
         let whole = Set(short.map { SummaryLevel.long.start($0) } + all.long.map(\.start)).filter { start in
             let window = SummaryLevel.long.window(start)
             return !scheduled.contains(start) && !inventory.written.contains(start) && asked.holds(window) &&
