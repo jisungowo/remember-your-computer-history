@@ -25,13 +25,41 @@ final class CandidateWatch {
     }
 }
 
+/// Workspace callbacks can already be queued when a session ends. They
+/// belong to this specific subscription, even after a restart in place.
+@MainActor
+private final class ForegroundWatch {
+    private final class Tokens {
+        let center: NotificationCenter
+        var values: [NSObjectProtocol] = []
+        init(_ center: NotificationCenter) { self.center = center }
+        deinit { for token in values { center.removeObserver(token) } }
+    }
+
+    private let tokens: Tokens
+    init(activated: @escaping @MainActor @Sendable () -> Void,
+         deactivated: @escaping @MainActor @Sendable (pid_t) -> Void) {
+        let center = NSWorkspace.shared.notificationCenter
+        tokens = Tokens(center)
+        tokens.values.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                                object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if self != nil { activated() } }
+        })
+        tokens.values.append(center.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification,
+                                                object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            let pid = app.processIdentifier
+            MainActor.assumeIsolated { if self != nil { deactivated(pid) } }
+        })
+    }
+}
+
 /// Notifications are hints only. Every delivery goes back through eligibility
 /// and focus checks. Polling can recover focus and selection, but never
 /// manufactures a value-change hint for an editor.
 @MainActor
 final class CaptureNotifications {
-    private var activation: (center: NotificationCenter, token: NSObjectProtocol)?
-    private var deactivation: NSObjectProtocol?
+    private var foreground: ForegroundWatch?
     private var observer: AXSubscription?
     private var app: AppInfo?
     // Registration can pump the run loop. Stopping or starting again for
@@ -43,64 +71,58 @@ final class CaptureNotifications {
     private var registrationFailure: ((String) -> AXError?)?
     var registrationExhausted: Bool { !missing.isEmpty && attempts == 0 }
     var watchingFocus: Bool { observer != nil }
-    private var batch: Timer?
+    private var batch: CaptureTimer?
     private var selectionDeadline: Date?
     var settlesTextSelection = false
-    private var retry: Timer?
+    private var retry: CaptureTimer?
     // The delayed timer identifies the entire action. Replacing it or
     // leaving the verified scope retires both observations together.
-    private var earlyClick: Timer?
-    var afterClick: Timer? {
+    private var earlyClick: CaptureTimer?
+    var afterClick: CaptureTimer? {
         didSet {
             oldValue?.invalidate()
             earlyClick?.invalidate()
             earlyClick = nil
         }
     }
-    var selectedList: Timer? { didSet { oldValue?.invalidate() } }
+    var selectedList: CaptureTimer? { didSet { oldValue?.invalidate() } }
 
     // Fill only the first normal polling interval after a new selection.
     // No timer is sustained by its own samples or by an unchanged poll.
-    func checkSelectedList(_ sample: @escaping (Timer) -> Bool) {
+    func checkSelectedList(_ sample: @escaping (CaptureTimer) -> Bool) {
         let deadline = ContinuousClock.now + .seconds(1)
         var remaining = 4
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.selectedList === fired else { fired.invalidate(); return }
-                let keep = ContinuousClock.now < deadline && sample(fired)
-                remaining -= 1
-                if self.selectedList === fired && (!keep || remaining == 0) { self.selectedList = nil }
-            }
+        let timer = CaptureTimer(interval: 0.2, repeats: true) { [weak self] fired in
+            guard let self, self.selectedList === fired else { fired.invalidate(); return }
+            let keep = ContinuousClock.now < deadline && sample(fired)
+            remaining -= 1
+            if self.selectedList === fired && (!keep || remaining == 0) { self.selectedList = nil }
         }
         timer.fireDate = Date().addingTimeInterval(0.2)
         selectedList = timer
-        RunLoop.main.add(timer, forMode: .common)
+        timer.schedule()
     }
 
     // A short-lived result and the slower page load have independent
     // deadlines. The first sample never shifts or replaces the second.
-    func checkAfterAction(command: Bool, secondReview: Bool, _ sample: @escaping (Timer, Bool) -> Void) {
+    func checkAfterAction(command: Bool, secondReview: Bool, _ sample: @escaping (CaptureTimer, Bool) -> Void) {
         let start = ContinuousClock.now
         let deadline = start + .milliseconds(command ? 500 : 3000)
-        let timer = Timer(fire: Date().addingTimeInterval(command ? 0.15 : 2), interval: 0, repeats: false) { [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.afterClick === fired else { return }
-                if ContinuousClock.now <= deadline { sample(fired, false) }
-                if self.afterClick === fired { self.afterClick = nil }
-            }
+        let timer = CaptureTimer(fire: Date().addingTimeInterval(command ? 0.15 : 2), interval: 0, repeats: false) { [weak self] fired in
+            guard let self, self.afterClick === fired else { return }
+            if ContinuousClock.now <= deadline { sample(fired, false) }
+            if self.afterClick === fired { self.afterClick = nil }
         }
         afterClick = timer
-        RunLoop.main.add(timer, forMode: .common)
+        timer.schedule()
         guard !command, !secondReview else { return }
-        let early = Timer(fire: Date().addingTimeInterval(0.25), interval: 0, repeats: false) { [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.earlyClick === fired, let action = self.afterClick else { return }
-                self.earlyClick = nil
-                if ContinuousClock.now <= start + .milliseconds(750) { sample(action, true) }
-            }
+        let early = CaptureTimer(fire: Date().addingTimeInterval(0.25), interval: 0, repeats: false) { [weak self] fired in
+            guard let self, self.earlyClick === fired, let action = self.afterClick else { return }
+            self.earlyClick = nil
+            if ContinuousClock.now <= start + .milliseconds(750) { sample(action, true) }
         }
         earlyClick = early
-        RunLoop.main.add(early, forMode: .common)
+        early.schedule()
     }
     private var retryIndex = 0
     private var retryDeadline: ContinuousClock.Instant?
@@ -120,21 +142,9 @@ final class CaptureNotifications {
     ]
     private let markingName = NSAccessibility.Notification.NSAccessibilityTextInputMarkingSessionBegan.rawValue
 
-    func watchForeground(activated: @escaping @MainActor () -> Void,
-                         deactivated: @escaping @MainActor (pid_t) -> Void) {
-        let center = NSWorkspace.shared.notificationCenter
-        let token = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-                                       object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { activated() }
-        }
-        activation = (center, token)
-        deactivation = center.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification,
-                                          object: nil, queue: .main) { notification in
-            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
-                return
-            }
-            MainActor.assumeIsolated { deactivated(app.processIdentifier) }
-        }
+    func watchForeground(activated: @escaping @MainActor @Sendable () -> Void,
+                         deactivated: @escaping @MainActor @Sendable (pid_t) -> Void) {
+        foreground = ForegroundWatch(activated: activated, deactivated: deactivated)
     }
 
     func watchAX(app: AppInfo, menus: Bool, ownWindow: NSWindow? = nil,
@@ -210,17 +220,15 @@ final class CaptureNotifications {
         if retryIndex == 0 { retryDeadline = .now + .milliseconds(600) }
         guard let deadline = retryDeadline, retryIndex < delays.count,
               ContinuousClock.now + .seconds(delays[retryIndex]) <= deadline else { return }
-        let timer = Timer(fire: Date().addingTimeInterval(delays[retryIndex]), interval: 0, repeats: false) {
+        let timer = CaptureTimer(fire: Date().addingTimeInterval(delays[retryIndex]), interval: 0, repeats: false) {
             [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.retry === fired else { return }
-                self.retry = nil
-                if ContinuousClock.now <= deadline { self.changed?(nil) }
-            }
+            guard let self, self.retry === fired else { return }
+            self.retry = nil
+            if ContinuousClock.now <= deadline { self.changed?(nil) }
         }
         retryIndex += 1
         retry = timer
-        RunLoop.main.add(timer, forMode: .common)
+        timer.schedule()
     }
 
     func cancelRetry() {
@@ -288,18 +296,16 @@ final class CaptureNotifications {
             if batch.fireDate > now { batch.fireDate = fire }
             return
         }
-        let timer = Timer(fire: fire, interval: 0, repeats: false) { [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.batch === fired else { return }
-                self.batch = nil
-                self.selectionDeadline = nil
-                let selection = self.pendingSelection
-                self.pendingSelection = nil
-                self.changed?(selection)
-            }
+        let timer = CaptureTimer(fire: fire, interval: 0, repeats: false) { [weak self] fired in
+            guard let self, self.batch === fired else { return }
+            self.batch = nil
+            self.selectionDeadline = nil
+            let selection = self.pendingSelection
+            self.pendingSelection = nil
+            self.changed?(selection)
         }
         batch = timer
-        RunLoop.main.add(timer, forMode: .common)
+        timer.schedule()
     }
 
     func stopAX() {
@@ -328,20 +334,6 @@ final class CaptureNotifications {
 
     func stop() {
         stopAX()
-        if let deactivation { activation?.center.removeObserver(deactivation) }
-        deactivation = nil
-        if let activation { activation.center.removeObserver(activation.token) }
-        activation = nil
-    }
-
-    deinit {
-        selectedList?.invalidate()
-        earlyClick?.invalidate()
-        afterClick?.invalidate()
-        observer?.invalidate()
-        retry?.invalidate()
-        if let deactivation { activation?.center.removeObserver(deactivation) }
-        if let activation { activation.center.removeObserver(activation.token) }
-        batch?.invalidate()
+        foreground = nil
     }
 }

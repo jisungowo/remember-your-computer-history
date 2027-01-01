@@ -334,7 +334,7 @@ final class MouseObserver {
     var pinned: ((UInt64) -> PressPin?)?
     private var resolve: ((CGPoint, CGWindowID) -> DragLanding?)?
     private var receivedMove = false
-    private var awaitingPopup: Timer? { didSet { oldValue?.invalidate() } }
+    private var awaitingPopup: CaptureTimer? { didSet { oldValue?.invalidate() } }
     private var permissions: (() -> CapturePermissions)?
     private var allowsTitle: ((String?, AppInfo) -> Bool)?
     private var deliver: ((MouseObservation) -> Void)?
@@ -596,15 +596,13 @@ final class MouseObserver {
             // late AX confirmation opportunity only for an unresolved hit.
             // Expiry discards it. A verified pair never waits on this timer.
             if result == nil, stroke.button == .left, stroke.menuCandidate {
-                let timer = Timer(timeInterval: 0.3, repeats: false) { [weak self] fired in
-                    MainActor.assumeIsolated {
-                        guard self?.awaitingPopup === fired else { return }
-                        self?.reset()
-                    }
+                let timer = CaptureTimer(interval: 0.3, repeats: false) { [weak self] fired in
+                    guard self?.awaitingPopup === fired else { return }
+                    self?.reset()
                 }
                 timer.fireDate = Date().addingTimeInterval(0.3)
                 awaitingPopup = timer
-                RunLoop.main.add(timer, forMode: .common)
+                timer.schedule()
                 return
             }
             finish(result, release: hit.map { ($0.window, landing.map { Int64($0.number) } ?? pointerWindow) },

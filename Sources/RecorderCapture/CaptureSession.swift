@@ -12,7 +12,7 @@ public final class CaptureSession {
     private let source: CaptureSource
     private let permissions: () -> CapturePermissions
     private var exclusions: [NSRegularExpression] = []
-    private var timer: Timer?
+    private var timer: CaptureTimer?
     private let notifications = CaptureNotifications()
     private let editor = EditorChanges()
     private let mouse = MouseObserver()
@@ -26,7 +26,7 @@ public final class CaptureSession {
     private var lastRow: Date?
     // The rotation check moves the store and this clock together.
     package var clock: () -> Date = { Date() }
-    private var pinnedRetry: Timer?
+    private var pinnedRetry: CaptureTimer?
     // What the full observation, or a reading of a single control, wrote
     // last. The same selection or window is never written by both.
     private var writtenTexts: [(pid: pid_t, text: String, range: NSRange?, pinned: Bool, time: Date)] = []
@@ -142,7 +142,7 @@ public final class CaptureSession {
         let frame: Snapshot
         let hint: SelectionHint?
         let time: Moment
-        let timer: Timer
+        let timer: CaptureTimer
         let deadline = ContinuousClock.now + .seconds(interval * Double(retries))
         var remaining = retries
     }
@@ -282,12 +282,6 @@ public final class CaptureSession {
         self.status = CaptureStatus(permissions: permissions())
     }
 
-    deinit {
-        timer?.invalidate()
-        pinnedRetry?.invalidate()
-        pendingWindow?.timer.invalidate()
-    }
-
     /// Pass nil if the CLI drives poll(at:) itself. Direct NSView samples are synchronous.
     public func start(at time: Date = Date(), pollingInterval: TimeInterval? = 1, initiallyPaused: Bool = false) throws {
         guard status.state == .stopped, !stopping else { return }
@@ -353,15 +347,13 @@ public final class CaptureSession {
         }
         // Without an application there is nothing to look for.
         guard let interval = pollingInterval, !configuration.observesNothing else { return }
-        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.timer === fired else { return }
-                try? self.poll()
-            }
+        let timer = CaptureTimer(interval: interval, repeats: true) { [weak self] fired in
+            guard let self, self.timer === fired else { return }
+            try? self.poll()
         }
         self.timer = timer
         timer.fireDate = Date()
-        RunLoop.main.add(timer, forMode: .common)
+        timer.schedule()
     }
 
     public func pause() {
@@ -772,7 +764,7 @@ public final class CaptureSession {
                                              captured: (frame: Snapshot, action: Activity)? = nil,
                                              selectionNotice: Bool = false,
                                              firstValueNotice: AXUIElement? = nil,
-                                             edit: (timer: Timer, phase: EditorChanges.Phase, activity: KeyboardScope?)? = nil,
+                                             edit: (timer: CaptureTimer, phase: EditorChanges.Phase, activity: KeyboardScope?)? = nil,
                                              events: [EventFacts] = [],
                                              at time: Moment,
                                              mouseResult: ((MouseCount) -> Void)? = nil,
@@ -1320,15 +1312,13 @@ public final class CaptureSession {
         guard refreshPermissions() else { return }
         guard status.state == .running else { throw ReadFailure.privacy }
         let tick = PendingWindow.interval
-        let timer = Timer(fire: Date().addingTimeInterval(tick), interval: tick, repeats: true) { [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.pendingWindow?.timer === fired, !self.observing else { return }
-                try? self.resolveWindow(final: false)
-            }
+        let timer = CaptureTimer(fire: Date().addingTimeInterval(tick), interval: tick, repeats: true) { [weak self] fired in
+            guard let self, self.pendingWindow?.timer === fired, !self.observing else { return }
+            try? self.resolveWindow(final: false)
         }
         pendingWindow = PendingWindow(app: app, element: element, ownWindow: localWindow,
                                       frame: frame, hint: hint, time: time, timer: timer)
-        RunLoop.main.add(timer, forMode: .common)
+        timer.schedule()
     }
 
     private func resolveWindow(final: Bool) throws {
@@ -1661,15 +1651,13 @@ public final class CaptureSession {
         guard pinnedRetry == nil, !pinnedQueue.isEmpty else { return }
         // The regular path already holds this gesture on the main queue.
         // Give it one turn, then keep the reading that cannot go stale.
-        let timer = Timer(timeInterval: 0.35, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.pinnedRetry = nil
-                if self.observing || self.writing { self.schedulePinned() } else { self.settlePinned(all: true) }
-            }
+        let timer = CaptureTimer(interval: 0.35, repeats: false) { [weak self] fired in
+            guard let self, self.pinnedRetry === fired else { return }
+            self.pinnedRetry = nil
+            if self.observing || self.writing { self.schedulePinned() } else { self.settlePinned(all: true) }
         }
         pinnedRetry = timer
-        RunLoop.main.add(timer, forMode: .common)
+        timer.schedule()
     }
 
     /// Write what the full observation could not. With a window, only
@@ -2912,7 +2900,7 @@ public final class CaptureSession {
 
     private func schedule(_ signal: KeyboardCommand, in scope: KeyboardScope, at time: Moment) {
         let attempt = signal.popupRetries
-        let sample = { @MainActor [weak self, weak scope] in
+        let sample: @MainActor @Sendable () -> Void = { [weak self, weak scope] in
             guard let self, let scope else { return }
             defer {
                 if scope.dismissing === signal && signal.popupRetries == attempt {
@@ -2939,7 +2927,7 @@ public final class CaptureSession {
     /// but before the run loop returns to its caller. A deadline or a
     /// second dispatch can let a later action overtake the AX observation.
     /// This does not synchronize a different process with the recorder.
-    private static func afterCommand(_ sample: @escaping @MainActor () -> Void) {
+    private static func afterCommand(_ sample: @escaping @MainActor @Sendable () -> Void) {
         DispatchQueue.main.async {
             RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { sample() } }
         }

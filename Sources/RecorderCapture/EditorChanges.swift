@@ -62,8 +62,8 @@ final class EditorChanges {
     private var beforeSelection: (String, NSRange?)?
     private var interrupted = false
     private var advanced = false
-    private var preparation: Timer?
-    private(set) var pending: Timer?
+    private var preparation: CaptureTimer?
+    private(set) var pending: CaptureTimer?
     private(set) var ownWindow: NSWindow?
     private(set) var focus: AXUIElement?
     private(set) var evidence: Snapshot?
@@ -154,7 +154,7 @@ final class EditorChanges {
                            marked: marked, keyActivity: keyActivity)
     }
 
-    func retain(_ frame: Snapshot, at time: Moment, for notice: Timer) {
+    func retain(_ frame: Snapshot, at time: Moment, for notice: CaptureTimer) {
         guard pending === notice else { return }
         evidence = frame
         if frame.edit?.source == .axMarkedText {
@@ -188,41 +188,32 @@ final class EditorChanges {
     /// Measure quiet time from the last matching notification. A new
     /// notification during an AX read also invalidates the in-flight sample.
     func notice(_ element: AXUIElement, ownWindow: NSWindow?, active: Bool,
-                sample: @escaping (Timer, Phase) -> Void) {
+                sample: @escaping (CaptureTimer, Phase) -> Void) {
         guard tracks(element) else { return }
         // A notice can repeat the same terminal value. Only an actual
         // observation can invalidate the prior mark in this burst.
         cancelPending(continuing: true)
         self.ownWindow = ownWindow
         let now = Date()
-        let timer = Timer(fire: now.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.pending === fired else { return }
-                sample(fired, .settled)
-                if self.pending === fired { self.cancelPending() }
-            }
+        let timer = CaptureTimer(fire: now.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] fired in
+            guard let self, self.pending === fired else { return }
+            sample(fired, .settled)
+            if self.pending === fired { self.cancelPending() }
         }
         // The marking notification is optional. Advance the first overlapping
         // AX change and one refresh of an actual mark, never every update.
         // This changes only the evidence read, not the settlement deadline.
         let early = (active && !advanced) || preedit?.refreshed == false
         let when = early ? now : now.addingTimeInterval(0.07)
-        let prepare = Timer(fire: when, interval: 0, repeats: false) { [weak self] fired in
-            MainActor.assumeIsolated {
-                guard let self, self.preparation === fired, let timer = self.pending else { return }
-                self.preparation = nil
-                if active { self.advanced = true }
-                sample(timer, .evidence)
-            }
+        let prepare = CaptureTimer(fire: when, interval: 0, repeats: false) { [weak self] fired in
+            guard let self, self.preparation === fired, let timer = self.pending else { return }
+            self.preparation = nil
+            if active { self.advanced = true }
+            sample(timer, .evidence)
         }
         pending = timer
         preparation = prepare
-        RunLoop.main.add(prepare, forMode: .common)
-        RunLoop.main.add(timer, forMode: .common)
-    }
-
-    deinit {
-        preparation?.invalidate()
-        pending?.invalidate()
+        prepare.schedule()
+        timer.schedule()
     }
 }
