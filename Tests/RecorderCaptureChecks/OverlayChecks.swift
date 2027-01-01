@@ -33,23 +33,17 @@ func serveDragPeer(_ app: FixtureApplication) throws {
     let secure = NSSecureTextField(frame: fixture.button.frame)
     let input = FileHandle.standardInput
     var done = false
-    func reply(_ text: String) { FileHandle.standardOutput.write(Data((text + "\n").utf8)) }
-    input.readabilityHandler = { channel in
-        let data = channel.availableData
-        DispatchQueue.main.async {
-            if data.isEmpty { done = true; return }
-            let command = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if command == "quit" { done = true; return }
-            if command == "reads" { reply("\(fixture.text.reads)"); return }
-            secure.removeFromSuperview()
-            if command == "secure" { window.contentView?.addSubview(secure) }
-            window.setAccessibilityURL(command == "url blocked" ? URL(string: "https://blocked.invalid/") : nil)
-            window.title = command == "private" ? "Private Browsing" : command == "denied" ? "Excluded" : "Endpoint lab"
-            app.fixtureHit = command == "miss" ? nil : fixture.button.cell
-            reply("\(app.hits)")
-        }
+    peerInput(input) { command in
+        if command == "quit" { done = true; return }
+        if command == "reads" { peerReply("\(fixture.text.reads)"); return }
+        secure.removeFromSuperview()
+        if command == "secure" { window.contentView?.addSubview(secure) }
+        window.setAccessibilityURL(command == "url blocked" ? URL(string: "https://blocked.invalid/") : nil)
+        window.title = command == "private" ? "Private Browsing" : command == "denied" ? "Excluded" : "Endpoint lab"
+        app.fixtureHit = command == "miss" ? nil : fixture.button.cell
+        peerReply("\(app.hits)")
     }
-    reply("\(window.windowNumber)")
+    peerReply("\(window.windowNumber)")
     let limit = Date().addingTimeInterval(45)
     while !done && Date() < limit && !app.isActive && !window.isVisible {
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import RecorderCapture
 import RecorderStore
+import struct os.OSAllocatedUnfairLock
 
 struct Failed: Error {
     let label: String
@@ -82,6 +83,20 @@ final class Sink: EventSink {
     }
 }
 
+/// The two hidden peers each receive one request at a time. Read bytes
+/// off the main loop, but only touch fixture state in its own actor.
+/// Helper
+func peerInput(_ handle: FileHandle, _ receive: @escaping @MainActor @Sendable (String) -> Void) {
+    handle.readabilityHandler = { stream in
+        let data = stream.availableData
+        let command = data.isEmpty ? "quit" : String(decoding:data, as: UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+        DispatchQueue.main.async { receive(command) }
+    }
+}
+
+/// Helper
+func peerReply(_ text: String) { FileHandle.standardOutput.write(Data((text + "\n").utf8)) }
+
 let bundle = "example.capture.fixture"
 let epoch = Date(timeIntervalSince1970: 1_767_225_600)
 
@@ -89,26 +104,61 @@ let epoch = Date(timeIntervalSince1970: 1_767_225_600)
 /// activating the application, or changing the system's actual focus.
 final class FixtureApplication: NSApplication {
     weak var fixtureWindow: NSWindow?
-    weak var fixtureFocus: AnyObject?
-    weak var fixtureHit: AnyObject?
-    var emptyHits = 0
+    // AX queries addressed to our own PID can arrive synchronously on
+    // the requesting queue. Only copy identities and counters here. A
+    // synchronous hop to the main queue can deadlock the caller.
+    private struct Replies {
+        weak var focus: AnyObject?
+        weak var hit: AnyObject?
+        var emptyHits = 0, hits = 0, focusReads = 0
+        var peerFocus: (() -> AnyObject?)?
+    }
+    nonisolated private let replies = OSAllocatedUnfairLock(uncheckedState: Replies())
+    var fixtureFocus: AnyObject? {
+        get { replies.withLockUnchecked { $0.focus } }
+        set { replies.withLockUnchecked { $0.focus = newValue } }
+    }
+    var fixtureHit: AnyObject? {
+        get { replies.withLockUnchecked { $0.hit } }
+        set { replies.withLockUnchecked { $0.hit = newValue } }
+    }
+    var emptyHits: Int {
+        get { replies.withLock { $0.emptyHits } }
+        set { replies.withLock { $0.emptyHits = newValue } }
+    }
+    var fixtureFocusRead: (() -> AnyObject?)? {
+        get { replies.withLockUnchecked { $0.peerFocus } }
+        set { replies.withLockUnchecked { $0.peerFocus = newValue } }
+    }
+    var focusReads: Int { replies.withLock { $0.focusReads } }
+    var hits: Int { replies.withLock { $0.hits } }
+
     var fixtureAXActive = false
     var fixtureActiveRead: (() -> Bool)?
     override func isAccessibilityFrontmost() -> Bool {
         fixtureActiveRead?() ?? (fixtureAXActive || super.isAccessibilityFrontmost())
     }
-    private(set) var hits = 0
     var loseNextWindowCheck = false
     override func accessibilityFocusedWindow() -> Any? {
         if loseNextWindowCheck { loseNextWindowCheck = false; return nil }
         return fixtureWindow
     }
-    var fixtureFocusRead: (() -> AnyObject?)?
-    override var accessibilityFocusedUIElement: Any? { fixtureFocusRead?() ?? fixtureFocus }
+    override var accessibilityFocusedUIElement: Any? {
+        let (focus, peer) = replies.withLockUnchecked {
+            $0.focusReads += 1
+            return ($0.focus, $0.peerFocus)
+        }
+        // Only the remote peer simulates a focus change. Its main-loop
+        // callback can change the hit response, so release the lock first.
+        if Thread.isMainThread, let value = peer?() { return value }
+        return focus
+    }
     override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        hits += 1
-        if emptyHits > 0 { emptyHits -= 1; return nil }
-        return fixtureHit
+        replies.withLockUnchecked { state in
+            state.hits += 1
+            if state.emptyHits > 0 { state.emptyHits -= 1; return nil }
+            return state.hit
+        }
     }
 }
 

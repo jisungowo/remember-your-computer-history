@@ -3,6 +3,7 @@ import ApplicationServices
 import Foundation
 import RecorderCapture
 import RecorderStore
+import struct os.OSAllocatedUnfairLock
 
 private let bundle = "org.example.test.e2e"
 private let first = "2026-01-01T00-00-00Z"
@@ -237,16 +238,30 @@ private func inspect(_ root: URL) throws {
 // The synthetic host exposes one hidden window through its own accessibility
 // getters. No application activation, system focus change, or external PID.
 private final class HiddenApplication: NSApplication {
-    weak var fixture: Fixture?
-    private weak var endpoint: AnyObject?
+    // Store just the identity needed for a synchronous AX response.
+    // A request to our own PID need not arrive on the main thread.
+    private struct Targets {
+        weak var input: AnyObject?
+        weak var endpoint: AnyObject?
+    }
+    nonisolated private let targets = OSAllocatedUnfairLock(uncheckedState: Targets())
+    weak var fixture: Fixture? {
+        didSet {
+            let input = fixture?.input
+            targets.withLockUnchecked { $0.input = input }
+        }
+    }
     override func accessibilityFocusedWindow() -> Any? { fixture?.window }
-    override var accessibilityFocusedUIElement: Any? { endpoint ?? fixture?.input }
+    override var accessibilityFocusedUIElement: Any? {
+        targets.withLockUnchecked { $0.endpoint ?? $0.input }
+    }
 
     // Change only what this hidden host's AX getter returns, never system focus.
     func element(for view: NSView) throws -> AXUIElement {
         // AppKit exposes the NSButtonCell as the button in its accessibility tree.
-        endpoint = (view as? NSControl)?.cell ?? view
-        defer { endpoint = nil }
+        let endpoint: AnyObject = (view as? NSControl)?.cell ?? view
+        targets.withLockUnchecked { $0.endpoint = endpoint }
+        defer { targets.withLockUnchecked { $0.endpoint = nil } }
         let own = AXUIElementCreateApplication(getpid())
         var ref: CFTypeRef?
         guard AXUIElementCopyAttributeValue(own, kAXFocusedUIElementAttribute as CFString, &ref) == .success,

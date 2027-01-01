@@ -32,82 +32,77 @@ func serveHandoffPeer(_ app: FixtureApplication) throws {
     let rect = try ownWindowBounds()
     let channel = FileHandle.standardInput
     var done = false, reads = 0, activationReads = 0
-    func reply(_ text: String) { FileHandle.standardOutput.write(Data((text + "\n").utf8)) }
-    channel.readabilityHandler = { stream in
-        let data = stream.availableData
-        DispatchQueue.main.async {
-            let command = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if data.isEmpty || command == "quit" { done = true; return }
-            if command == "reads" { reply("\(reads)"); return }
-            if command == "activationReads" { reply("\(activationReads)"); return }
-            if command == "reviewed" { reply(reads == 0 ? "no" : "yes"); return }
-            if command == "delta" { main.text.string = "DeltaReceived"; reply("ok"); return }
-            if command.hasPrefix("advance-") {
-                if command == "advance-postPrivate" { w.title = "Private Browsing" }
-                if command == "advance-postExcluded" { w.title = "Blocked after click" }
-                if command == "advance-postSecure" { w.contentView?.addSubview(secure) }
-                if command == "advance-postSite" { w.setAccessibilityURL(URL(string: "https://blocked.invalid/")) }
-                if command == "advance-postWindow" { app.fixtureWindow = p }
-                app.fixtureFocusRead = {
-                    reads += 1
-                    if command == "advance-postMissing" { return nil }
-                    if command == "advance-postWindow" || command == "advance-postForeign" { return panel.button.cell }
-                    if command == "advance-postControl" { return next.cell }
-                    return main.button.cell
-                }
-                reply("ok")
-                return
+    peerInput(channel) { command in
+        if command == "quit" { done = true; return }
+        if command == "reads" { peerReply("\(reads)"); return }
+        if command == "activationReads" { peerReply("\(activationReads)"); return }
+        if command == "reviewed" { peerReply(reads == 0 ? "no" : "yes"); return }
+        if command == "delta" { main.text.string = "DeltaReceived"; peerReply("ok"); return }
+        if command.hasPrefix("advance-") {
+            if command == "advance-postPrivate" { w.title = "Private Browsing" }
+            if command == "advance-postExcluded" { w.title = "Blocked after click" }
+            if command == "advance-postSecure" { w.contentView?.addSubview(secure) }
+            if command == "advance-postSite" { w.setAccessibilityURL(URL(string: "https://blocked.invalid/")) }
+            if command == "advance-postWindow" { app.fixtureWindow = p }
+            app.fixtureFocusRead = {
+                reads += 1
+                if command == "advance-postMissing" { return nil }
+                if command == "advance-postWindow" || command == "advance-postForeign" { return panel.button.cell }
+                if command == "advance-postControl" { return next.cell }
+                return main.button.cell
             }
-            if command.hasPrefix("down-") {
-                app.fixtureActiveRead = nil
-                activationReads = 0
-                reads = 0
-                secure.removeFromSuperview()
-                w.setAccessibilityURL(nil)
-                w.title = "Receiving window"
-                main.text.string = "BravoReceived"
-                app.fixtureWindow = nil
-                app.fixtureFocusRead = nil
-                app.fixtureFocus = nil
-                app.fixtureHit = command.hasPrefix("down-post") || ["down-switch", "down-switchSame", "down-coarse", "down-trueExit",
-                                  "down-handlerOther", "down-deeper", "down-offPoint", "down-windowTab"].contains(command) ? w : p
-                app.fixtureAXActive = false
-            } else {
-                app.fixtureAXActive = true
-                if command.hasPrefix("late") {
-                    // Build the input on the hit window. Keep it inactive
-                    // for the first probe and its pre-wait review. Reveal
-                    // the real receiver on the first post-wait review.
-                    app.fixtureActiveRead = {
-                        activationReads += 1
-                        if command == "lateReverted" && activationReads > 5 { return false }
-                        return activationReads > (command == "lateFirst" ? 1 : 3)
-                    }
-                }
-                app.fixtureWindow = w
-                app.fixtureHit = command.hasPrefix("post") || ["return", "coarse", "deeper", "offPoint", "windowTab"].contains(command) ? w : p
-                if command == "secure" || command == "lateSecure" { w.contentView?.addSubview(secure) }
-                if command == "private" || command == "latePrivate" { w.title = "Private Browsing" }
-                if command == "excluded" || command == "lateExcluded" { w.title = "Blocked" }
-                if command == "lateSite" { w.setAccessibilityURL(URL(string: "https://blocked.invalid/")) }
-                app.fixtureFocusRead = {
-                    reads += 1
-                    if command == "windowTab" || (command.hasPrefix("post") && command != "postControl") { return w }
-                    if command == "deeper" { app.fixtureHit = main.button.cell }
-                    if command == "panelButton" { app.fixtureHit = panel.button.cell }
-                    if command == "offPoint" { app.fixtureHit = next.cell }
-                    if command == "otherFocus" { return panel.button.cell }
-                    if command == "lateOtherFocus" && reads > 1 { return panel.button.cell }
-                    if command == "divertFocus" && reads > 1 { return panel.button.cell }
-                    if command == "dropFocus" && reads > 1 { return nil }
-                    if command == "move" && reads > 1 { return next.cell }
-                    return main.button.cell
-                }
-            }
-            reply("ok")
+            peerReply("ok")
+            return
         }
+        if command.hasPrefix("down-") {
+            app.fixtureActiveRead = nil
+            activationReads = 0
+            reads = 0
+            secure.removeFromSuperview()
+            w.setAccessibilityURL(nil)
+            w.title = "Receiving window"
+            main.text.string = "BravoReceived"
+            app.fixtureWindow = nil
+            app.fixtureFocusRead = nil
+            app.fixtureFocus = nil
+            app.fixtureHit = command.hasPrefix("down-post") || ["down-switch", "down-switchSame", "down-coarse", "down-trueExit",
+                              "down-handlerOther", "down-deeper", "down-offPoint", "down-windowTab"].contains(command) ? w : p
+            app.fixtureAXActive = false
+        } else {
+            app.fixtureAXActive = true
+            if command.hasPrefix("late") {
+                // Build the input on the hit window. Keep it inactive
+                // for the first probe and its pre-wait review. Reveal
+                // the real receiver on the first post-wait review.
+                app.fixtureActiveRead = {
+                    activationReads += 1
+                    if command == "lateReverted" && activationReads > 5 { return false }
+                    return activationReads > (command == "lateFirst" ? 1 : 3)
+                }
+            }
+            app.fixtureWindow = w
+            app.fixtureHit = command.hasPrefix("post") || ["return", "coarse", "deeper", "offPoint", "windowTab"].contains(command) ? w : p
+            if command == "secure" || command == "lateSecure" { w.contentView?.addSubview(secure) }
+            if command == "private" || command == "latePrivate" { w.title = "Private Browsing" }
+            if command == "excluded" || command == "lateExcluded" { w.title = "Blocked" }
+            if command == "lateSite" { w.setAccessibilityURL(URL(string: "https://blocked.invalid/")) }
+            app.fixtureFocusRead = {
+                reads += 1
+                if command == "windowTab" || (command.hasPrefix("post") && command != "postControl") { return w }
+                if command == "deeper" { app.fixtureHit = main.button.cell }
+                if command == "panelButton" { app.fixtureHit = panel.button.cell }
+                if command == "offPoint" { app.fixtureHit = next.cell }
+                if command == "otherFocus" { return panel.button.cell }
+                if command == "lateOtherFocus" && reads > 1 { return panel.button.cell }
+                if command == "divertFocus" && reads > 1 { return panel.button.cell }
+                if command == "dropFocus" && reads > 1 { return nil }
+                if command == "move" && reads > 1 { return next.cell }
+                return main.button.cell
+            }
+        }
+        peerReply("ok")
     }
-    reply("\(w.windowNumber) \(p.windowNumber) \(rect.minX + 45) \(rect.minY + 95)")
+    peerReply("\(w.windowNumber) \(p.windowNumber) \(rect.minX + 45) \(rect.minY + 95)")
     let limit = Date().addingTimeInterval(50)
     while !done && Date() < limit && !app.isActive && !w.isVisible && !p.isVisible {
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))

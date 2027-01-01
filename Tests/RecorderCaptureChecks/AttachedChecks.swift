@@ -59,12 +59,11 @@ func attachedChecks(_ app: FixtureApplication) throws {
             if mode == "closes at once" { choose([]) }
             if mode == "secure input" { secure = true }
             if mode == "stop" { try session.stop() }
-            var focusReads = 0
-            app.fixtureFocusRead = { focusReads += 1; return fixture.text }
+            let prior = app.focusReads
             // The callback intentionally keeps the original reader alive.
             // Cancelling must prevent even a late verification of focus.
             withExtendedLifetime(announce) { drain(0.9) }
-            app.fixtureFocusRead = nil
+            let focusReads = app.focusReads - prior
             if mode == "stop" || mode == "settles" {
                 try check("\(mode) governs the delayed focus read as well as the write", (focusReads > 0) == (mode == "settles"))
             }
