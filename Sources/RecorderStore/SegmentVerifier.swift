@@ -97,9 +97,8 @@ final class StoreScan {
         let before = try root.version(directory: true)
         let names = try root.names().sorted()
         segments.reserveCapacity(names.count)
-        // Bound both open descriptors and temporary results. Each reader owns its
-        // own scan and uses openat on the same pinned root, never a shared cursor.
-        // Join in directory order before any writer may perform repairs.
+        // Bound both open descriptors and temporary results. Merge in
+        // directory order before any writer may perform repairs.
         let batch = 128
         for start in stride(from: 0, to: names.count, by: 4 * batch) {
             let end = min(start + 4 * batch, names.count)
@@ -107,14 +106,7 @@ final class StoreScan {
                 read(names[start..<end], in: root)
                 continue
             }
-            let jobs = stride(from: start, to: end, by: batch).map {
-                (names: names[$0..<min($0 + batch, end)], scan: StoreScan(replay: replay))
-            }
-            DispatchQueue.concurrentPerform(iterations: jobs.count) { index in
-                let job = jobs[index]
-                job.scan.read(job.names, in: root)
-            }
-            for job in jobs {
+            for job in Self.parallelRead(names[start..<end], batch: batch, in: root, replay: replay) {
                 let part = job.scan
                 if part.ids.contains(where: { ids[$0.key, default: 0] & $0.value != 0 }) {
                     // On a collision replay just this batch against earlier IDs for
@@ -139,6 +131,31 @@ final class StoreScan {
                 warnings.append(segment.name + ": no recorded end for an older segment")
             }
         }
+    }
+
+    private typealias Batch = (names: ArraySlice<String>, scan: StoreScan)
+
+    private static func parallelRead(_ names: ArraySlice<String>, batch: Int,
+                                     in root: PrivateFile, replay: ReplayPolicy) -> [Batch] {
+        // Neither a mutable scan nor a general file handle can be shared.
+        // Limit the cross-thread access to this synchronous fan-out. Each
+        // index has a distinct scan. The directory only anchors openat(),
+        // and nobody reads the results until concurrentPerform has joined.
+        struct Reads: @unchecked Sendable {
+            let root: PrivateFile
+            let batches: [Batch]
+
+            func run(_ index: Int) {
+                let part = batches[index]
+                part.scan.read(part.names, in: root)
+            }
+        }
+        let jobs = stride(from: names.startIndex, to: names.endIndex, by: batch).map { start in
+            Batch(names: names[start..<min(start + batch, names.endIndex)], scan: StoreScan(replay: replay))
+        }
+        let reads = Reads(root: root, batches: jobs)
+        DispatchQueue.concurrentPerform(iterations: jobs.count) { reads.run($0) }
+        return jobs
     }
 
     private func read(_ names: ArraySlice<String>, in root: PrivateFile) {
