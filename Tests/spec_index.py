@@ -18,7 +18,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = [*sorted(ROOT.glob("Tests/Recorder*/**/*.swift")), *sorted(ROOT.glob("App/Sources/*Check.swift")), ROOT/"App/Sources/MVPDaily.swift",
+FILES = [*sorted(ROOT.glob("Tests/Recorder*/**/*.swift")), *sorted(ROOT.glob("App/Sources/**/*Check.swift")), ROOT/"App/Sources/MVPDaily.swift",
          ROOT/"App/Sources/SummaryCases.swift", *sorted(ROOT.glob("App/*checks.py"))]
 MARK = re.compile(r"\s*(?:///?|#) (?:(Spec|Mechanism): (.+)|(Helper))")
 WORDS = r"(?:@\w+(?:\([^)]*\))? |private |fileprivate |package |public |nonisolated |final |override )*"

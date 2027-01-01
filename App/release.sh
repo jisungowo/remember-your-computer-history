@@ -4,6 +4,7 @@
 # every Mac signs its own copy. `--from PROGRAM` packs a program that is built
 # already, for the checks.
 set -euo pipefail
+export MAC_HISTORY_DISTRIBUTION=1
 umask 022
 app_dir="$(cd "$(dirname "$0")" && pwd -P)" from=""
 if [[ "${1:-}" == --from ]]; then from="$2"; shift 2; fi

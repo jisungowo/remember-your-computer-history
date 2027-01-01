@@ -2,6 +2,8 @@ import AppKit
 import RecorderCapture
 import SwiftUI
 
+let checkSources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+
 /// Real window host in a private home. No orderFront, user input, live capture,
 /// installed AI, network, pasteboard, or permission dialogs.
 /// Spec: interface.md 在哪里, 能有什么, 定制
@@ -14,7 +16,7 @@ func checkDesktop(in parent: URL) async throws {
     }
     // Use the shipping bundle layout. Finder checks the unlocalized name
     // against the name of the installation folder.
-    let appSource = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let appSource = checkSources.deletingLastPathComponent()
     let sample = parent.appendingPathComponent("Mac History.app")
     let contents = sample.appendingPathComponent("Contents")
     try FileManager.default.createDirectory(at:contents,withIntermediateDirectories:true)

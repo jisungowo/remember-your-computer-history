@@ -1188,10 +1188,10 @@ private func quiet(_ place: URL) async throws -> [String] {
     at.expect(AppDelegate.showsWindow("--background", live), "status: without a recording the window says why")
 
     // One name in each language.
-    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent(), files = try FileManager.default.contentsOfDirectory(at: source.appendingPathComponent("Desktop"), includingPropertiesForKeys: nil)
+    let files = try FileManager.default.contentsOfDirectory(at: checkSources.appendingPathComponent("Desktop"), includingPropertiesForKeys: nil)
     let texts = try files.filter { $0.pathExtension == "swift" }.map { try String(contentsOf: $0, encoding: .utf8) }
     let mixed = texts.contains { $0.range(of: #"L\("[^"]*Mac History|Text\("Mac History"#, options: .regularExpression) != nil }
-    let guide = try String(contentsOf: source.appendingPathComponent("../../docs/installed-zh.md"), encoding: .utf8)
+    let guide = try String(contentsOf: checkSources.appendingPathComponent("../../docs/installed-zh.md"), encoding: .utf8)
     at.expect(!mixed && !guide.contains("Mac History"), "names: the Chinese interface and instructions say 电脑历史")
     return at.problems
 }

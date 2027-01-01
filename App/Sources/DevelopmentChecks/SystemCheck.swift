@@ -149,3 +149,72 @@ func checkSystem(in parent: URL) throws {
     live.computer = false
     try require(live.routes["mouse"] == "off" && live.routes["clipboard"] == "paused" && live.routes["system"] == "paused" && live.routes.count == 7, "each route answers for itself")
 }
+
+/// A whole session, whose permissions are taken away and come back. It looks
+/// at nothing of this Mac: its only application is not there, and the readings
+/// are made up.
+/// Spec: runtime.md 承诺和目标, 权限, 状态
+@MainActor
+func checkAccess(_ parent: URL) async throws {
+    var interface = true, keys = true, asked = [String](), unread: Unread?
+    let live = Live(parent: parent)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    func reading(_ withKeys: Bool) -> CapturePermissions { CapturePermissions(accessibilityTrusted: interface, secureInput: false, inputMonitoring: withKeys ? keys : nil) }
+    live.access = .init(source: .inProcess(bundleIdentifier: "example.none", permissionProvider: { reading(true) }), read: reading,
+                        askForInterface: { asked.append("interface") }, askForKeys: { asked.append("keys"); return keys }, unread: { _ in unread })
+    try DailyPreferences(apps: ["example.none"], computer: true, clipboard: false, sites: DailySites(), everyApp: false, excludedApps: []).savedFirst(live.root)
+    let started = Live(parent: parent)
+    started.access = live.access
+    started.open()
+    defer { started.finish() }
+    func require(_ ok: Bool, _ name: String) throws {
+        print(ok ? "PASS \(name)" : "FAIL \(name): \(started.phase), \(started.trouble), \(started.routes), asked \(asked)")
+        if !ok { throw PrivateFile.invalid }
+    }
+    func wait(_ until: () -> Bool) async throws { for _ in 0..<60 where !until() { try await Task.sleep(nanoseconds: 50_000_000) } }
+    func icon() -> String { Live.badge(started.phase, started.trouble).symbol }
+    let fine = icon(), session = started.current
+    try require(started.phase == .recording && started.trouble.isEmpty && asked.isEmpty && started.routes["interface"] == "recording", "with every permission nothing is asked for")
+    (interface, keys) = (false, false)
+    try await wait { !started.trouble.isEmpty }
+    try await Task.sleep(nanoseconds: 1_500_000_000)
+    try require(asked.isEmpty && icon() != fine && started.needsAccessibility && started.phase == .recording && started.current == session &&
+                started.routes["interface"] == "noPermission" && started.routes["system"] == "recording" && (started.report["problems"] as? [String])?.first?.contains("Accessibility") == true,
+                "one that is taken away while recording is shown and not asked for, and the rest goes on")
+    (interface, keys) = (true, true)
+    try await wait { started.trouble.isEmpty }
+    try require(asked.isEmpty && icon() == fine && !started.needsAccessibility && started.routes["interface"] == "recording" && started.current == session, "and once it is back all is well again")
+    // The window in front does not answer, or there is none.
+    func health() -> [String: Any] { session.flatMap { try? Data(contentsOf: started.root.appendingPathComponent($0.uuidString + "/health.json")) }.flatMap(Records.row) ?? [:] }
+    for (why, name, state, told) in [(Unread.failing, "unreadable", "limited", true), (.noWindow, "noWindow", "running", false)] {
+        unread = why
+        try await wait { (health()["routes"] as? [String: String])?["interface"] == name }
+        try require(started.routes["interface"] == name && started.routes["mouse"] == "recording" && started.routes["typing"] == "recording" && health()["state"] as? String == state && !started.limited &&
+                    ((started.report["problems"] as? [String])?.contains { $0.contains("cannot be read") } == true) == told && started.note.isEmpty && icon() == fine && asked.isEmpty,
+                    "\(name) is told to an Agent as it is, not to the user, and the other routes go on")
+    }
+    unread = nil
+    try await wait { (health()["routes"] as? [String: String])?["interface"] == "recording" }
+    try require(started.routes["interface"] == "recording" && health()["state"] as? String == "running" && started.note.isEmpty, "and no longer than it lasts")
+    started.finish()
+    // Only the start of the app asks.
+    (interface, keys) = (false, false)
+    let next = Live(parent: parent)
+    next.access = live.access
+    next.open()
+    defer { next.finish() }
+    try await Task.sleep(nanoseconds: 600_000_000)
+    try require(next.phase == .recording && asked == ["interface"], "the start of the app asks for one that is missing, and not for two at once")
+    interface = true
+    try await wait { asked.count > 1 }
+    try await Task.sleep(nanoseconds: 600_000_000)
+    try require(asked == ["interface", "keys"], "the other follows once that is there, and once")
+}
+
+private extension DailyPreferences {
+    /// Helper
+    func savedFirst(_ root: URL) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try save(root)
+    }
+}

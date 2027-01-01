@@ -107,13 +107,16 @@
 | 滚动、搜索、返回位置或后台刷新 | `./check.sh refresh` |
 | 采集依赖、网络或输入操作的边界 | `./check.sh audit` |
 
-以上是现有检查的子集。前两组都包含在 `desktop` 里，第三组包含在 `capture` 里。比如，`./check.sh desktop` 检查窗口和设置，`./check.sh daily-update install package` 检查升级、安装和本机测试包。组名见 `./check.sh --help`。指定分组只报告这些组的结果。发版前仍跑一次不带参数的完整检查，另用 `App/release.sh` 生成并检验双架构安装包。
+以上是现有检查的子集。`ui` 和 `refresh` 都包含在 `desktop` 里，`audit` 包含在 `capture` 里。改升级和安装时可以运行 `./check.sh daily-update install package`。组名见 `./check.sh --help`。指定分组只报告这些组的结果。发版前仍跑一次不带参数的完整检查，再用 `App/release.sh` 生成并检验双架构安装包。
+
+常规 Swift 构建和 `./check.sh` 保留全部测试入口。`App/build.sh` 和 `App/release.sh` 编译应用时设置 `MAC_HISTORY_DISTRIBUTION=1`，SwiftPM 会跳过 `DevelopmentChecks` 目录及对应命令，手动发往模型的开发测试也不随包分发。安装前的自检、包内验收和现场诊断仍能运行。`App/release.sh --from` 使用已有程序，适合测试打包流程。
 
 | 检查 | 位置 |
 |---|---|
 | 存储 | `Tests/RecorderStoreChecks/` |
 | 采集 | `Tests/RecorderCaptureChecks/`，按 `spec/capture.md` 分的在 `CaptureSpec/` |
-| 应用 | `App/Sources/SessionCheck.swift`、`BoundsCheck.swift`、`ChoiceCheck.swift`、`EraseCheck.swift`、`SummaryCheck.swift`、`SummaryCases.swift`（出过的问题）、`WriterCheck.swift`、`UpdateCheck.swift`、`SystemCheck.swift`、`SettingsCheck.swift`、`DesktopCheck.swift`、`DesktopRefreshCheck.swift`（数据变化时开着的窗口）、`DesktopSetupCheck.swift`（首次设置、设置页和菜单）、`AgentsCheck.swift`、`QueryCheck.swift`、`StatisticsCheck.swift`，由 `MacHistory --check-session` 运行 |
+| 应用自检 | `App/Sources/SessionCheck.swift` 分发 `MacHistory --check-session`。安装与升级会用到的检查和通用样本 `FixtureCheck.swift` 留在应用里 |
+| 开发阶段的应用检查 | `App/Sources/DevelopmentChecks/` 包括清除和写入边界、权限、统计、窗口、刷新及首次设置 |
 | 从窗口采集到读回文件 | `Tests/RecorderE2E/` |
 | 安装 | `App/Sources/InstallCheck.swift`，`StandIn.swift` 是代替记录器的替身进程 |
 

@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+export MAC_HISTORY_DISTRIBUTION=1
 
 app_dir="$(cd "$(dirname "$0")" && pwd -P)"
 if (( $# > 1 )); then

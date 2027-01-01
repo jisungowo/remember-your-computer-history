@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
+unset MAC_HISTORY_DISTRIBUTION
 
 groups=(store capture e2e daily-update daily-scope bounds summaries mvp system settings agents query statistics desktop install package)
 # Focused subsets. The default groups already include these checks.
