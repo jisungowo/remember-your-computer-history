@@ -840,7 +840,8 @@ final class PressPins: @unchecked Sendable {
             }
             guard opening else { return }
             let end: @Sendable () -> Void = { [weak self] in
-                guard let self, let word = self.words.removeValue(forKey: method.pid), let last = word.reading else { return }
+                guard let self, let word = self.words.removeValue(forKey: method.pid),
+                      self.lock.withLock({ !self.stopped }), let last = word.reading else { return }
                 guard word.allowed, self.admits(word.front) else { self.note(.candidateBlocked); return }
                 self.note(.candidate)
                 self.finish(PinnedAction(stamp: DispatchTime.now().uptimeNanoseconds, pin: last.pin, kind: .selection(last.items),

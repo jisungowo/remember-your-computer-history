@@ -59,7 +59,15 @@ func attachedChecks(_ app: FixtureApplication) throws {
             if mode == "closes at once" { choose([]) }
             if mode == "secure input" { secure = true }
             if mode == "stop" { try session.stop() }
-            drain(0.9)
+            var focusReads = 0
+            app.fixtureFocusRead = { focusReads += 1; return fixture.text }
+            // The callback intentionally keeps the original reader alive.
+            // Cancelling must prevent even a late verification of focus.
+            withExtendedLifetime(announce) { drain(0.9) }
+            app.fixtureFocusRead = nil
+            if mode == "stop" || mode == "settles" {
+                try check("\(mode) governs the delayed focus read as well as the write", (focusReads > 0) == (mode == "settles"))
+            }
             let rows = sink.events.filter { $0.kind == "selection.changed" }
             func titles(_ row: Event) -> [String] {
                 guard case let .array(items)? = row.body["selection"]?["selectedItems"] else { return [] }
