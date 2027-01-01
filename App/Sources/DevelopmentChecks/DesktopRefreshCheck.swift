@@ -356,6 +356,17 @@ private func searchStays(_ place: URL) async throws -> [String] {
     }
     defer { at.close() }
     let store = at.store
+    let line = "👩🏽‍💻 éE\u{301} 中 é"
+    let marked = searchHighlight(line, "é")
+    let matches = marked.map { text in
+        text.runs.compactMap { run -> String? in
+            guard run[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] != nil else { return nil }
+            return String(text.characters[run.range])
+        }
+    }
+    at.expect(marked.map { String($0.characters).utf8.elementsEqual(line.utf8) } == true &&
+              matches == ["éE\u{301}", "é"] && searchHighlight(line, "absent") == nil,
+              "search: highlight adjacent and separate matches without changing the original text")
     store.visit(.raw)
     store.day = HistoryDay.offset(Day.at("10:20"))
     try await at.ready { store.source.activity[RecordScope(store, false)] != nil }

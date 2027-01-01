@@ -67,17 +67,30 @@ enum App {
 }
 
 func marked(_ value: String, _ term: String) -> Text {
-    guard !term.isEmpty else { return Text(verbatim: value) }
-    var result = AttributedString()
-    var part = value[...]
-    while let range = part.range(of: term, options: .caseInsensitive), !range.isEmpty {
-        result.append(AttributedString(String(part[..<range.lowerBound])))
-        var highlight = AttributedString(String(part[range]))
-        highlight.backgroundColor = Color(nsColor: .findHighlightColor)
-        highlight.foregroundColor = .black
-        result.append(highlight)
-        part = part[range.upperBound...]
+    guard let highlighted = searchHighlight(value, term) else { return Text(verbatim: value) }
+    return Text(highlighted)
+}
+
+func searchHighlight(_ value: String, _ term: String) -> AttributedString? {
+    guard !term.isEmpty, var run = value.range(of: term, options: .caseInsensitive), !run.isEmpty else {
+        return nil
     }
-    result.append(AttributedString(String(part)))
-    return Text(result)
+    typealias Style = AttributeScopes.SwiftUIAttributes
+    var colors = AttributeContainer()
+    colors[Style.BackgroundColorAttribute.self] = Color(nsColor: .findHighlightColor)
+    colors[Style.ForegroundColorAttribute.self] = .black
+    var result = AttributedString(value[..<run.lowerBound])
+    while let next = value[run.upperBound...].range(of: term, options: .caseInsensitive), !next.isEmpty {
+        if next.lowerBound == run.upperBound {
+            // Adjacent hits need just one colored span.
+            run = run.lowerBound..<next.upperBound
+        } else {
+            result.append(AttributedString(value[run], attributes: colors))
+            result.append(AttributedString(value[run.upperBound..<next.lowerBound]))
+            run = next
+        }
+    }
+    result.append(AttributedString(value[run], attributes: colors))
+    result.append(AttributedString(value[run.upperBound...]))
+    return result
 }
