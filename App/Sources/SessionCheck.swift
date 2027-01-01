@@ -15,6 +15,14 @@ extension Control.Reply {
         case .inspect, .later: throw PrivateFile.invalid
         }
     }
+    /// A deferred operation may need to call back into the main actor.
+    /// Only the wire reply crosses tasks. Decode its JSON on the caller.
+    @MainActor
+    func checkedRowAsync() async throws -> [String: Any] {
+        let resolved = await Task.detached { self.whole }.value
+        return try resolved.checkedRow()
+    }
+
     func checkedText(prefix: String = "NO ") throws -> String {
         switch whole {
         case .ok(let data): return String(decoding: data, as: UTF8.self)

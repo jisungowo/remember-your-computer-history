@@ -112,7 +112,7 @@ enum Control {
     final class Server {
         private let source: DispatchSourceRead
         private static let most = 32
-        init?(_ path: String, log: Log = Log(), answer: @escaping @MainActor (String, Data) -> Reply) {
+        init?(_ path: String, log: Log = Log(), answer: @escaping @MainActor @Sendable (String, Data) -> Reply) {
             let fd = socket(AF_UNIX, SOCK_STREAM, 0)
             guard fd >= 0 else { return nil }
             unlink(path) // Left by a previous run. The app holds the single instance lock on records.

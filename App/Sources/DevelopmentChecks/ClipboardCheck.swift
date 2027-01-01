@@ -108,7 +108,7 @@ func checkLargeCopies(in place: URL) async throws {
         guard let active = app.statusFile else { throw PrivateFile.invalid }
         func ask(_ yes: Bool) async throws -> [String: Any] {
             let reply = app.answer("delete_records", try JSONSerialization.data(withJSONObject: yes ? ["all":true, "confirmed":true] : ["all":true]))
-            return try await Task.detached { try reply.checkedRow() }.value
+            return try await reply.checkedRowAsync()
         }
         try copy(active, "already on the board")
         if failed {

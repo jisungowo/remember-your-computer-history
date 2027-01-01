@@ -727,7 +727,7 @@ private func asked(_ root: URL) async throws -> [String] {
     live.selectDaily()
     func ask(_ method: String, _ sent: [String: Any]) async throws -> [String: Any] {
         let reply = live.answer(method, try JSONSerialization.data(withJSONObject: sent))
-        return try await Task.detached { try reply.checkedRow() }.value
+        return try await reply.checkedRowAsync()
     }
     var problems = [String]()
     let span: [String: Any] = ["from": "2026-01-01T18:04:00+08:00", "to": "2026-01-01T10:07:00.000Z"]

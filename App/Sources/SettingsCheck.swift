@@ -334,8 +334,8 @@ private func every(_ parent: URL) async throws -> [String] {
     let beforeChange = still.answer("get_settings", Data())
     let change = still.answer("update_settings", Data(#"{"launchAtLogin":false}"#.utf8))
     guard writer.choose(.codex, nil), !keys.has(service.url) else { throw PrivateFile.invalid }
-    let read = try await Task.detached { try beforeChange.checkedRow() }.value
-    let receipt = try await Task.detached { try change.checkedRow() }.value
+    let read = try await beforeChange.checkedRowAsync()
+    let receipt = try await change.checkedRowAsync()
     if read["error"] == nil || receipt["error"] != nil || receipt["launchAtLogin"] as? Bool != false || still.launch.on() ||
         receipt["ownServices"] != nil || receipt["tellTheUser"] == nil {
         problems.append("a late key lookup is attached to an old choice, or an applied setting is lost")
@@ -756,12 +756,13 @@ private func callers(_ parent: URL) async throws -> [String] {
     // Meanwhile a short one is answered.
     let began = Date()
     for method in ["status", "get_settings", "pause"] {
-        let answer = await Task.detached { Control.ask(method, path: path) }.value
-        guard case .reply(let reply) = answer, let result = reply["result"] as? [String: Any] else {
-            problems.append("\(method) gets no answer")
-            continue
-        }
-        if method == "pause" && result["recording"] as? String != "paused" { problems.append("a pause gets a stale answer") }
+        let problem = await Task.detached { () -> String? in
+            guard case .reply(let reply) = Control.ask(method, path: path),
+                  let result = reply["result"] as? [String: Any] else { return "\(method) gets no answer" }
+            if method == "pause" && result["recording"] as? String != "paused" { return "a pause gets a stale answer" }
+            return nil
+        }.value
+        if let problem { problems.append(problem) }
     }
     if !seen.correct { problems.append("status and settings inspect the same files twice, or on the main thread") }
     if Date().timeIntervalSince(began) > 2 || seen.paused != 1 { problems.append("a pause waits for a long request") }
