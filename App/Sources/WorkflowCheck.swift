@@ -49,7 +49,7 @@ func checkWorkflows(in root: URL) async throws {
     let server = try FakeService(), backup = try FakeService(), keys = Keys()
     let primary = SummaryWriter.service(ModelService(name: "Primary", url: server.url, model: "selected-model"))
     let spare = SummaryWriter.service(ModelService(name: "Backup", url: backup.url, model: "backup-model"))
-    func date(_ day: Int) -> Date { ISO8601DateFormatter().date(from: String(format: "2026-01-%02dT00:00:00Z", day))! }
+    @Sendable func date(_ day: Int) -> Date { ISO8601DateFormatter().date(from: String(format: "2026-01-%02dT00:00:00Z", day))! }
     var now = date(7)
     func open() -> Summaries {
         let app = Summaries(live: live, memory: memory,
@@ -120,7 +120,7 @@ func checkWorkflows(in root: URL) async throws {
     chinese.english = false
     try check(chinese.observation.contains("周三、周五"))
     try check(chinese.evidence == "附 4 份摘要。")
-    let query = Query(root: live, summaries: notes, now: { now })
+    var query: Query { Query(root: live, summaries: notes, now: { [now] in now }) }
     let matched = try query.answer("summaries", ["text": card.name])["results"] as? [[String: Any]]
     try check(matched?.count == 1 && matched?.first?["ref"] as? String == latest.id)
     let byExplanation = try query.answer("summaries", ["text": "shortages 16"])["results"] as? [[String: Any]]

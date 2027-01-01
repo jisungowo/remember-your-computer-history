@@ -5,7 +5,7 @@ import RecorderStore
 /// app does not have to run, and nothing is changed. Rows are found by when
 /// they were observed, never by the file they are in: the clock can have been
 /// set back, and a row can be written late.
-struct Query {
+struct Query: Sendable {
     /// Fixed words, safe to print.
     struct Problem: Error, Equatable {
         let code: String
@@ -18,7 +18,7 @@ struct Query {
     let root: URL
     let summaries: URL
     var zone = TimeZone.current
-    var now: () -> Date = { Date() }
+    var now: @Sendable () -> Date = { Date() }
     /// The window can abandon scans whose results are no longer needed.
     var cancelled: @Sendable () -> Bool = { false }
 

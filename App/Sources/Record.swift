@@ -36,7 +36,7 @@ struct Record {
 
     /// What stands outside of texts. A row in which any of it is something
     /// else, such as a sentence in the place of a name, is a damaged one.
-    private indirect enum Shape {
+    private indirect enum Shape: Sendable {
         case name, app, whole, number, truth, among(Set<String>), list(Shape), fields([String: Shape])
 
         private static func isLetter(_ byte: UInt8) -> Bool { (65...90).contains(byte & 0xDF) && byte < 128 }

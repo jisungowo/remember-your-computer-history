@@ -13,7 +13,7 @@ final class Day {
     lazy var app = Live(parent: place)
     var statistics: URL { app.statistics }
     /// Helper
-    static func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: "2026-01-05T" + text + (text.count == 5 ? ":00Z" : "Z"))! }
+    nonisolated static func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: "2026-01-05T" + text + (text.count == 5 ? ":00Z" : "Z"))! }
     /// Helper
     static func stamp(_ seconds: Double) -> String { Limits.text(Limits.micros(at("00:00")) + Int64(seconds * 1_000_000), .gmt) }
     /// Helper

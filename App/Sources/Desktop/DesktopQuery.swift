@@ -4,15 +4,14 @@ import struct os.OSAllocatedUnfairLock
 /// The window reads the same source as the recorder and the AI tools. Tests
 /// can bind it to their private home without starting another application.
 enum DesktopQuery {
-    private static let lock = NSLock()
-    private static var binding: Query?
+    private static let binding = OSAllocatedUnfairLock<Query?>(initialState: nil)
 
     static func use(_ query: Query) {
-        lock.withLock { binding = query }
+        binding.withLock { $0 = query }
     }
 
     static func get() -> Query {
-        lock.withLock { binding } ?? .installed
+        binding.withLock { $0 } ?? .installed
     }
 
     static func date(_ text: String) -> Date? { Query.date(text) }
@@ -30,11 +29,11 @@ enum DesktopQuery {
         }
     }
 
-    static func read<T>(_ work: @escaping (Query) throws -> T) async throws -> T {
+    static func read<T: Sendable>(_ work: @escaping @Sendable (Query) throws -> T) async throws -> T {
         try await run { query in try work(query) }
     }
 
-    private static func run<T>(_ work: @escaping (Query) async throws -> T) async throws -> T {
+    private static func run<T: Sendable>(_ work: @escaping @Sendable (Query) async throws -> T) async throws -> T {
         // GCD file readers do not inherit Swift task cancellation.
         let stop = OSAllocatedUnfairLock(initialState: false)
         var query = get()

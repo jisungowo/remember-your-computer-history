@@ -5,7 +5,7 @@ import Combine
 /// The names on the wire stay independent of the preference keys. These
 /// affect only the window, never what is recorded or sent to a writer.
 enum DesktopOptions {
-    static let changed = PassthroughSubject<Void, Never>()
+    @MainActor static let changed = PassthroughSubject<Void, Never>()
     static let pages = ["summary", "stats", "clipboard", "ask", "records"]
     static let languages = ["system", "chinese", "english"]
     static let keys = [
@@ -43,7 +43,7 @@ enum DesktopOptions {
     }
 
     /// The tool has validated every supplied field before it reaches here.
-    static func apply(_ changes: [String: Any], to defaults: UserDefaults) {
+    @MainActor static func apply(_ changes: [String: Any], to defaults: UserDefaults) {
         for (name, key) in keys {
             if let value = changes[name] { defaults.set(value, forKey: key) }
         }
