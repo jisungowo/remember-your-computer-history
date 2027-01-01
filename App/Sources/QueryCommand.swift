@@ -82,7 +82,17 @@ enum QueryCommand {
 
 extension Query {
     static func date(_ text: String) -> Date? {
-        ISO8601DateFormatter().date(from: text) ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        // Only take the fast path for the exact form that we write. A
+        // normalized invalid day must never acquire a different meaning.
+        let fractions = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        if text.hasSuffix("Z") {
+            let bytes = text.utf8.count
+            if bytes == 20, let time = try? Date(text, strategy: .iso8601),
+               Limits.utc(time) == text { return time }
+            if (bytes == 24 || bytes == 27), let time = try? Date(text, strategy: fractions),
+               Limits.text(Limits.micros(time), .gmt) == text { return time }
+        }
+        return ISO8601DateFormatter().date(from: text) ?? (try? Date(text, strategy: fractions))
     }
 
     /// The options that each question takes.

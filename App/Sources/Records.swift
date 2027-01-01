@@ -53,12 +53,26 @@ struct Limits: Sendable {
     static func micros(_ date: Date) -> Int64 { Int64((min(max(date.timeIntervalSince1970, -1e11), 1e12) * 1_000_000).rounded()) }
     static func date(_ micros: Int64) -> Date { Date(timeIntervalSince1970: Double(micros) / 1_000_000) }
 
+    // UTC seconds written by this app, from 1970 through four-digit years.
+    // ISO8601FormatStyle avoids creating a formatter for every timestamp.
+    static func utc(_ time: Date) -> String? {
+        let seconds = time.timeIntervalSince1970
+        guard (0..<253_402_300_800).contains(seconds), seconds.rounded() == seconds else { return nil }
+        return time.formatted(.iso8601)
+    }
+
     /// The very same moment for whoever reads it back. Milliseconds are enough
     /// for most of them.
     static func text(_ micros: Int64, _ zone: TimeZone, whole: Bool = false) -> String {
-        let format = ISO8601DateFormatter(), part = ((micros % 1_000_000) + 1_000_000) % 1_000_000
-        format.timeZone = zone
-        let text = format.string(from: date(micros - part))
+        let part = ((micros % 1_000_000) + 1_000_000) % 1_000_000
+        let time = date(micros - part), text: String
+        if zone == .gmt, let stamp = utc(time) {
+            text = stamp
+        } else {
+            let format = ISO8601DateFormatter()
+            format.timeZone = zone
+            text = format.string(from: time)
+        }
         guard !whole else { return text }
         let digits = part % 1000 == 0 ? String(format: ".%03d", part / 1000) : String(format: ".%06d", part)
         return text.prefix(19) + digits + text.dropFirst(19)

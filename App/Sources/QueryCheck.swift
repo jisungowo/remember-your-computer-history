@@ -23,6 +23,7 @@ func checkQuery(in parent: URL) throws {
 @MainActor
 private let queries: [(String, @MainActor (Store) throws -> [String])] = [
     ("rows come in the order they were observed, whatever file they are in", order),
+    ("UTC boundaries preserve the instant, offsets and fractional seconds", timeBoundaries),
     ("a clock that was set back hides nothing", setBack),
     ("an interrupted scan cannot hide later rows from the next query", interruptedScan),
     ("the desktop filters before paging and preserves ties across sessions", desktopRows),
@@ -149,6 +150,29 @@ private func order(_ store: Store) throws -> [String] {
 
 private extension Store {
     func rows(_ sent: Row) -> [Row] { rows("recent", sent) }
+}
+
+/// Spec: access.md 承诺和目标
+/// Spec: capture.md 共同字段
+@MainActor
+private func timeBoundaries(_ store: Store) -> [String] {
+    let shared = ISO8601DateFormatter()
+    let inputs = ["1969-12-31T23:59:59Z", "1970-01-01T00:00:00Z", "2000-02-29T00:00:00Z",
+                  "2026-03-01T07:15:00+05:30", "2026-03-01T01:45:00.123456Z",
+                  "2026-03-01T01:45:00.981Z", "2026-03-01T01:45:00.000Z",
+                  "2026-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "2026-03-01T24:00:00Z"]
+    for text in inputs {
+        let reference = shared.date(from: text) ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+        guard Query.date(text) == reference else { return ["changed the boundary \(text)"] }
+        if let reference {
+            let time = Limits.micros(reference)
+            guard Limits.text(time, .gmt, whole: true) == shared.string(from: reference),
+                  Query.date(Limits.text(time, .gmt)).map(Limits.micros) == time else {
+                return ["lost UTC precision at \(text)"]
+            }
+        }
+    }
+    return []
 }
 
 /// Spec: access.md 承诺和目标

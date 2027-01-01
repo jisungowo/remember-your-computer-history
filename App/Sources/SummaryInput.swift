@@ -26,7 +26,7 @@ struct SummaryInput: Sendable {
         return "`" + (resources.path.hasPrefix(home) ? "$HOME/" + resources.path.dropFirst(home.count) : resources.path) + "/`"
     }
 
-    static func stamp(_ time: Date) -> String { ISO8601DateFormatter().string(from: time) }
+    static func stamp(_ time: Date) -> String { Limits.utc(time) ?? ISO8601DateFormatter().string(from: time) }
 
     static func local(_ time: Date) -> String {
         let style = DateFormatter()
