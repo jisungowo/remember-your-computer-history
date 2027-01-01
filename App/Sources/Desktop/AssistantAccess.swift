@@ -88,21 +88,22 @@ private struct AssistantAccess: View {
     private var found: [Agents.Listing] { catalog.filter(\.found) }
     private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2) }
 
-    /// What is on this Mac and in the settings of others is looked up aside.
-    /// What was found last time is shown until then.
-    private func refresh() async {
-        guard let seen = await live.assistantEdits.listings.read(agents), !Task.isCancelled else { return }
-        show(seen)
-        live.assistantEdits.last = seen
-    }
     private func show(_ seen: Seen) {
         self.seen = seen
         proposal = Agents.proposal(catalog, chosen: seen.chosen, keeping: proposal, without: refused)
         feedback.retry = feedback.retry.filter { agent, connect in catalog.contains { $0.agent == agent && $0.state == (connect ? .off : .on) } }
     }
+    /// What is on this Mac and in the settings of others is looked up aside.
+    /// What was found last time is shown until then.
     private func look() {
         looking?.cancel()
-        looking = Task { await refresh() }
+        let revision = live.outside
+        looking = Task {
+            guard let seen = await live.assistantEdits.listings.read(agents),
+                  !Task.isCancelled, !busy, live.outside == revision else { return }
+            show(seen)
+            live.assistantEdits.last = seen
+        }
     }
 
     private func change(initial: Bool = false, requested: [Agent: Bool] = [:], _ work: @escaping @Sendable (Agents) -> Agents.Report) {
@@ -114,7 +115,12 @@ private struct AssistantAccess: View {
             // A second client can change a connection while this list is
             // being read. Our own notification must not trigger another scan.
             let revision = live.outside
-            await refresh()
+            // The previous activation may still be blocked in a filesystem
+            // lookup. Give this one serialized edit its own readback, off the
+            // main actor and independent of obsolete background listings.
+            let result = await Task.detached(priority: .userInitiated) { [agents] in Agents.Seen(agents) }.value
+            show(result)
+            live.assistantEdits.last = result
             // Publish the error, retry controls and checked values in one turn.
             feedback.left = report.left
             live.assistantEdits.readbackVersion = live.outside == revision ? revision + 1 : nil

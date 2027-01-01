@@ -137,8 +137,8 @@ final class Live: ObservableObject {
     /// the lock on connection controls together for all windows of this app.
     @MainActor @Observable final class AssistantEdits {
         // A slow directory lookup can outlive the tab. Keep at most one
-        // desktop listing in flight. A task cancelled in line skips the
-        // filesystem entirely, while control requests stay independent.
+        // automatic listing in flight. Cancelled tasks waiting in line
+        // skip the filesystem. Edit readback and control requests stay independent.
         actor Listings {
             func read(_ agents: Agents) -> Agents.Seen? {
                 guard !Task.isCancelled else { return nil }

@@ -2,7 +2,11 @@ import AppKit
 import RecorderCapture
 import SwiftUI
 
-/// Helper
+private extension Live.AssistantEdits.Listings {
+    // An already running synchronous listing must finish before this.
+    func waitForCurrentRead() {}
+}
+
 private final class AssistantProbes: @unchecked Sendable {
     private let lock = NSLock()
     private var onMain = false, probes = 0, inquiries = 0
@@ -202,12 +206,14 @@ func checkSetup(in parent: URL) async throws {
                 // Several activations while one filesystem lookup is still
                 // outstanding must leave only the latest refresh to run.
                 let prior = probes.listings
+                expect(checkbox(view, Agent.pi.name) == nil, "Pi starts outside the detected list")
                 do {
                     let gate = DispatchSemaphore(value: 0)
                     probes.holdNextListing(until: gate)
                     defer { gate.signal() }
                     live.changedOutside()
                     try await wait { probes.listings > prior }
+                    try FileManager.default.createDirectory(at: home.appendingPathComponent(".pi/agent"), withIntermediateDirectories: true)
                     for _ in 0..<3 {
                         live.changedOutside()
                         view.layoutSubtreeIfNeeded()
@@ -216,8 +222,10 @@ func checkSetup(in parent: URL) async throws {
                     expect(probes.listings == prior + 1,
                            "activation does not overlap a pending assistant lookup in \(language) (\(probes.listings - prior))")
                 }
-                try await wait { probes.listings >= prior + 2 }
-                try await Task.sleep(for: .milliseconds(100))
+                try await wait {
+                    view.layoutSubtreeIfNeeded()
+                    return probes.listings >= prior + 2 && checkbox(view, Agent.pi.name) != nil
+                }
                 let stillClosed = try await showsOthers(false)
                 expect(probes.listings == prior + 2 && stillClosed,
                        "only the latest pending lookup runs in \(language) (\(probes.listings - prior))")
@@ -226,6 +234,17 @@ func checkSetup(in parent: URL) async throws {
                 // but reading the names of other assistants is independent.
                 // One edit succeeds, the other hits the unwritable test directory.
                 let edit = english ? Agent.kimi : .codex
+                // In one language, a previous activation has already read
+                // the old Codex state and is still blocked on the next app.
+                // Saving should not wait for that obsolete lookup to finish.
+                let stale = DispatchSemaphore(value: 0)
+                defer { stale.signal() }
+                if !english {
+                    let before = probes.listings
+                    probes.holdNextListing(until: stale)
+                    live.changedOutside()
+                    try await wait { probes.listings > before }
+                }
                 let revision = live.outside, previous = probes.listings
                 let gate = DispatchSemaphore(value: 0)
                 do {
@@ -259,6 +278,14 @@ func checkSetup(in parent: URL) async throws {
                 try await wait {
                     view.layoutSubtreeIfNeeded()
                     return live.outside != revision && checkbox(view, edit.name)?.enabled == true
+                }
+                if !english {
+                    stale.signal()
+                    // Queue a barrier behind the released lookup before checking
+                    // that it did not bring the old checked value back.
+                    await live.assistantEdits.listings.waitForCurrentRead()
+                    await Task.yield()
+                    view.layoutSubtreeIfNeeded()
                 }
                 let feedback = words(view)
                 expect(checkbox(view, edit.name)?.checked == false && !agents.connected(edit) &&
