@@ -168,19 +168,14 @@ final class DailyStatus {
         let revision = epoch
         reading = true
         defer { reading = false }
-        let seen = Moment(now), (body, missing) = Clipboard.row(board)
+        let seen = Moment(now), contents = Clipboard.read(board)
+        let change = Clipboard.Change(contents: contents, foreground: foreground, seen: seen,
+                                      count: count, done: written ?? previous)
+        let data = change.encoded()
         // Overwritten while it was read. The next row counts it as missed.
         guard !suspended, epoch == revision, board.changeCount == count else { return }
         lastChange = count
-        var row = body, facts = RecordFacts(.clipboard, seen)
-        facts.missing = missing
-        if let foreground { row["foreground"] = foreground } else { facts.missing.append(MissingPart("foreground", .unknown)) }
-        row.merge(facts.fields.mapValues(\.plain)) { own, _ in own }
-        row["timestamp"] = ISO8601DateFormatter().string(from: now)
-        row["change"] = count
-        let done = written ?? previous
-        if count - done > 1 { row["missed"] = count - done - 1 }
-        guard let data = try? JSONSerialization.data(withJSONObject: row) else { clipError = true; return }
+        guard let data else { clipError = true; return }
         put((data, count), at: now)
     }
 

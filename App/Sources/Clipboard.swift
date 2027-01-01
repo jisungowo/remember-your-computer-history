@@ -21,21 +21,43 @@ enum Clipboard {
         types.contains { type in hidden.contains(where: type.lowercased().contains) }
     }
 
-    /// An emptied clipboard is a change too. A secret is masked as a whole,
-    /// whatever it looks like, and its files are only counted.
-    static func row(_ board: NSPasteboard) -> (body: [String: Any], missing: [MissingPart]) {
+    /// Copy the formats and their values together. Parsing and masking
+    /// this value never consults a pasteboard or the current application.
+    struct Contents: Sendable {
+        let types: [String]
+        let listed: Int
+        let files: [URL]
+        let text: String?
+        let name, address: String
+    }
+
+    static func read(_ board: NSPasteboard) -> Contents? {
         let types = (board.types ?? []).map(\.rawValue)
-        guard !types.isEmpty else { return (["kind": "clipboard.empty"], []) }
-        let hidden = isHidden(types), holdsFiles = types.contains(NSPasteboard.PasteboardType.fileURL.rawValue)
+        guard !types.isEmpty else { return nil }
+        let holdsFiles = types.contains(NSPasteboard.PasteboardType.fileURL.rawValue)
         // The option does not keep everything else out.
         let listed = (board.pasteboardItems ?? []).filter { $0.types.contains(.fileURL) }.count
         let files = holdsFiles ? (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL) : []
-        let whole = files.isEmpty ? board.string(forType: .string) : nil
-        let text = whole.map { hidden && !$0.isEmpty ? Redaction.secret : $0 }
-        // The same secret must not come in under another name.
-        let secret = hidden ? (whole ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let text = files.isEmpty ? board.string(forType: .string) : nil
         // Whoever writes can claim both of these.
         let name = board.string(forType: .init(writer)) ?? "", address = board.string(forType: .init(page)) ?? ""
+        return Contents(types: types, listed: listed, files: files, text: text, name: name, address: address)
+    }
+
+    static func row(_ board: NSPasteboard) -> (body: [String: Any], missing: [MissingPart]) {
+        row(read(board))
+    }
+
+    /// An emptied clipboard is a change too. A secret is masked as a whole,
+    /// whatever it looks like, and its files are only counted.
+    static func row(_ contents: Contents?) -> (body: [String: Any], missing: [MissingPart]) {
+        guard let contents else { return (["kind": "clipboard.empty"], []) }
+        let (types, listed, files) = (contents.types, contents.listed, contents.files)
+        let hidden = isHidden(types), holdsFiles = types.contains(NSPasteboard.PasteboardType.fileURL.rawValue)
+        let text = contents.text.map { hidden && !$0.isEmpty ? Redaction.secret : $0 }
+        // The same secret must not come in under another name.
+        let secret = hidden ? (contents.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let (name, address) = (contents.name, contents.address)
         var body: [String: Any], missing: [MissingPart] = []
         /// Masks, keeps what fits, and says how long it was.
         func cut(_ text: String, _ limit: Int, _ part: String) -> String {
@@ -81,6 +103,25 @@ enum Clipboard {
         if hidden, !address.isEmpty { missing.append(MissingPart("url", .excluded)) }
         else if !address.isEmpty { body["url"] = cut(address, 2048, "url") }
         return (body, missing)
+    }
+
+    struct Change: Sendable {
+        let contents: Contents?
+        let foreground: String?
+        let seen: Moment
+        let count, done: Int
+
+        func encoded() -> Data? {
+            let (body, missing) = Clipboard.row(contents)
+            var row = body, facts = RecordFacts(.clipboard, seen)
+            facts.missing = missing
+            if let foreground { row["foreground"] = foreground } else { facts.missing.append(MissingPart("foreground", .unknown)) }
+            row.merge(facts.fields.mapValues(\.plain)) { own, _ in own }
+            row["timestamp"] = ISO8601DateFormatter().string(from: seen.date)
+            row["change"] = count
+            if count - done > 1 { row["missed"] = count - done - 1 }
+            return try? JSONSerialization.data(withJSONObject: row)
+        }
     }
 
     private static func fingerprint(_ text: String) -> String {
