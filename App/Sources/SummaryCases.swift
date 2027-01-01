@@ -56,9 +56,8 @@ private final class Case {
         for (name, times) in Dictionary(grouping: times, by: { $0.prefix(7) + "0" }) { try write("segments/2026-01-\(name.replacingOccurrences(of: ":", with: "-"))-00Z/events.jsonl", times.map { Self.row($0) }) }
     }
     func ask(_ method: String, _ sent: [String: Any]) async throws -> String {
-        var reply = app.answer(method, try JSONSerialization.data(withJSONObject: sent))
-        if case .later(let work) = reply { reply = await Task.detached(operation: work).value }
-        switch reply { case .ok(let data): return String(decoding: data, as: UTF8.self); case .failed(let text): return "NO " + text; case .later: return "later" }
+        let reply = app.answer(method, try JSONSerialization.data(withJSONObject: sent))
+        return try await Task.detached { try reply.checkedText() }.value
     }
 }
 

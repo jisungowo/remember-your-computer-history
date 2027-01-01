@@ -2,6 +2,35 @@ import AppKit
 import RecorderCapture
 import SwiftUI
 
+/// Helper
+extension Control.Reply {
+    /// The checks use the same completion path as the socket, including
+    /// nested work. A malformed reply must never look like an empty success.
+    func checkedRow() throws -> [String: Any] {
+        switch whole {
+        case .ok(let data):
+            guard let row = Records.row(data) else { throw PrivateFile.invalid }
+            return row
+        case .failed(let text): return ["error": text]
+        case .inspect, .later: throw PrivateFile.invalid
+        }
+    }
+    func checkedText(prefix: String = "NO ") throws -> String {
+        switch whole {
+        case .ok(let data): return String(decoding: data, as: UTF8.self)
+        case .failed(let text): return prefix + text
+        case .inspect, .later: throw PrivateFile.invalid
+        }
+    }
+}
+
+/// Helper
+extension Live {
+    var report: [String: Any] {
+        (try? answer("status", Data()).checkedRow()) ?? [:]
+    }
+}
+
 /// Hidden checks of the installed recorder, run with --check-session in a private temporary folder.
 /// Helper
 @MainActor

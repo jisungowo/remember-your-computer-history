@@ -713,13 +713,8 @@ private func checkWhen(in root: URL, require: (Bool, Int) throws -> Void) async 
     try agent.click(["04T08:01", "04T09:01"].map(at))
     for run in try files.contentsOfDirectory(at: agent.live, includingPropertiesForKeys: nil) { try files.copyItem(at: run, to: front.root.appendingPathComponent(run.lastPathComponent)) }
     func say(_ sent: [String: Any]) async throws -> String {
-        var reply = front.answer("write_summaries", try JSONSerialization.data(withJSONObject: sent))
-        if case .later(let work) = reply { reply = await Task.detached(operation: work).value }
-        switch reply {
-        case .ok(let data): return String(decoding: data, as: UTF8.self)
-        case .failed(let text): return text
-        case .later: return "later"
-        }
+        let reply = front.answer("write_summaries", try JSONSerialization.data(withJSONObject: sent))
+        return try await Task.detached { try reply.checkedText(prefix: "") }.value
     }
     let part: [String: Any] = ["from": "2026-01-04T08:00:00Z", "to": "2026-01-04T08:30:00Z"], agreed = part.merging(["confirmed": true]) { a, _ in a }
     for wrong in [[:], ["all": true, "from": "2026-01-04T08:00:00Z"], ["from": "2026-01-04T08:00:00Z", "to": "2026-01-04T07:00:00Z"], ["to": "2026-01-04T07:00:00Z"]] as [[String: Any]] { try require(try await say(wrong).hasPrefix("Nothing was changed."), #line) }

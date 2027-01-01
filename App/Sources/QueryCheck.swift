@@ -740,8 +740,7 @@ private func overMCP(_ store: Store) throws -> [String] {
         if Assistant.call("mac_history_" + tool, sent, path: service, query: store.query).failed { problems.append("\(tool) does not work beside the app") }
     }
     if server == nil || !reached.isEmpty { problems.append("looking something up asks the app for \(reached)") }
-    var word = live.answer("delete_records", Data(#"{"all":true,"confirmed":true}"#.utf8))
-    if case .later(let work) = word { word = work() }
+    let word = live.answer("delete_records", Data(#"{"all":true,"confirmed":true}"#.utf8)).whole
     if case .ok = word { problems.append("a deletion goes through that nobody was told of") }
     if store.rows().count != 3 { problems.append("records went") }
     for text in [Assistant.instructions, Assistant.body(skill)] where !text.contains("kip history if the user says to avoid it or to use only another source") { problems.append("nothing is said about a user who does not want the history looked at") }

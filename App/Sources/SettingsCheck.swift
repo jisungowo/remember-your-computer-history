@@ -39,12 +39,7 @@ private func open(_ parent: URL, start: Bool = true) throws -> Live {
 @MainActor
 private func ask(_ live: Live, _ method: String, _ sent: [String: Any] = [:], agreed: Bool = false) throws -> [String: Any] {
     func once(_ sent: [String: Any]) throws -> [String: Any] {
-        switch live.answer(method, try JSONSerialization.data(withJSONObject: sent)) {
-        case .ok(let data): return Records.row(data) ?? [:]
-        case .failed(let text): return ["error": text]
-        case .later(let work):
-            switch work() { case .ok(let data): return Records.row(data) ?? [:]; case .failed(let text): return ["error": text]; case .later: return ["error": "later"] }
-        }
+        try live.answer(method, JSONSerialization.data(withJSONObject: sent)).checkedRow()
     }
     let first = try once(sent)
     guard agreed, first["error"] != nil else { return first }
@@ -646,14 +641,28 @@ private func callers(_ parent: URL) async throws -> [String] {
     try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
     var problems = [String]()
     let path = parent.appendingPathComponent("c").path, log = Control.Log(), gate = DispatchSemaphore(value: 0)
-    final class Seen: @unchecked Sendable { var paused = 0, late = 0 }
-    let seen = Seen()
-    guard path.utf8.count < 100, let server = Control.Server(path, log: log, answer: { method, _ in
+    final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var reads = [String](), main = false
+        var paused = 0, late = 0
+        func note(_ kind: String) {
+            lock.withLock {
+                reads.append(kind)
+                main = main || Thread.isMainThread
+            }
+        }
+        var correct: Bool { lock.withLock { !main && reads.sorted() == ["agents", "agents", "agents", "keeper", "keeper"] } }
+    }
+    let seen = Seen(), live = try open(parent.appendingPathComponent("App"))
+    defer { live.finish() }
+    live.keeper = { seen.note("keeper"); return .works }
+    live.agents = { seen.note("agents"); return nil }
+    guard path.utf8.count < 100, let server = Control.Server(path, log: log, answer: { method, body in
         switch method {
         case "delete_records": return .later { gate.wait(); return .ok(Data(#"{"deletedRows":7}"#.utf8)) }
         case "write_summaries": return .later { seen.late += 1; return .ok(Data("{}".utf8)) }
-        case "pause": seen.paused += 1; return .ok(Data("{}".utf8))
-        default: return .ok(Data(#"{"app":"running"}"#.utf8))
+        case "pause": seen.paused += 1; fallthrough
+        default: return live.answer(method, body)
         }
     }) else { return ["no test socket"] }
     /// One that asks and does not wait.
@@ -680,10 +689,15 @@ private func callers(_ parent: URL) async throws -> [String] {
     close(behind)
     // Meanwhile a short one is answered.
     let began = Date()
-    for method in ["status", "pause"] {
+    for method in ["status", "get_settings", "pause"] {
         let answer = await Task.detached { Control.ask(method, path: path) }.value
-        if case .reply = answer {} else { problems.append("\(method) gets no answer") }
+        guard case .reply(let reply) = answer, let result = reply["result"] as? [String: Any] else {
+            problems.append("\(method) gets no answer")
+            continue
+        }
+        if method == "pause" && result["recording"] as? String != "paused" { problems.append("a pause gets a stale answer") }
     }
+    if !seen.correct { problems.append("status and settings inspect the same files twice, or on the main thread") }
     if Date().timeIntervalSince(began) > 2 || seen.paused != 1 { problems.append("a pause waits for a long request") }
     if state("delete_records") != "running" { problems.append("what goes on is said to be \(state("delete_records") ?? "nothing")") }
     gate.signal()

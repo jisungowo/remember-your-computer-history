@@ -89,7 +89,6 @@ extension Summaries {
         let problem: String?
     }
 
-    var candidates: [Candidate] { lookForCandidates()() }
     /// Looks for programs and asks the keychain, so the window does it aside.
     func lookForCandidates() -> @Sendable () -> [Candidate] {
         let all = (SummaryWriter.local + services.map(SummaryWriter.service)).map { one in (one, (one == writer ? first.down : one == backup ? second.down : nil)?.why) }, keys = keys

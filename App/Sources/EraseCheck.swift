@@ -726,12 +726,8 @@ private func asked(_ root: URL) async throws -> [String] {
     live.summaries = summaries
     live.selectDaily()
     func ask(_ method: String, _ sent: [String: Any]) async throws -> [String: Any] {
-        switch live.answer(method, try JSONSerialization.data(withJSONObject: sent)) {
-        case .ok(let data): return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        case .failed(let text): return ["error": text]
-        case .later(let work):
-            switch await Task.detached(operation: work).value { case .ok(let data): return Records.row(data) ?? [:]; case .failed(let text): return ["error": text]; case .later: return ["error": "later"] }
-        }
+        let reply = live.answer(method, try JSONSerialization.data(withJSONObject: sent))
+        return try await Task.detached { try reply.checkedRow() }.value
     }
     var problems = [String]()
     let span: [String: Any] = ["from": "2026-01-01T18:04:00+08:00", "to": "2026-01-01T10:07:00.000Z"]
@@ -814,13 +810,7 @@ private func asked(_ root: URL) async throws -> [String] {
 private func settled(_ root: URL) async throws -> [String] {
     var problems = [String]()
     func ask(_ live: Live, _ sent: [String: Any]) throws -> [String: Any] {
-        switch live.answer("delete_records", try JSONSerialization.data(withJSONObject: sent)) {
-        case .ok(let data): return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        case .failed(let text): return ["error": text]
-        case .later(let work):
-            // Nothing of this needs the main thread.
-            switch work() { case .ok(let data): return Records.row(data) ?? [:]; case .failed(let text): return ["error": text]; case .later: return ["error": "later"] }
-        }
+        try live.answer("delete_records", JSONSerialization.data(withJSONObject: sent)).checkedRow()
     }
     /// The times of the rows about the computer in one session.
     func times(_ live: Live, _ id: UUID?) -> [String] {
@@ -930,7 +920,7 @@ private func twice(_ root: URL) async throws -> [String] {
     live.selectDaily()
     let run = try session(live.root, [], end: "10:16:00")
     func ask(_ more: [String: Any] = [:]) throws -> [String: Any] {
-        switch live.answer("delete_records", try JSONSerialization.data(withJSONObject: ["all": true].merging(more) { $1 })).whole { case .ok(let data): return Records.row(data) ?? [:]; case .failed(let text): return ["error": text]; case .later: return [:] }
+        try live.answer("delete_records", JSONSerialization.data(withJSONObject: ["all": true].merging(more) { $1 })).checkedRow()
     }
     func sure(_ id: Any?) -> [String: Any] { id.map { ["confirmed": true, "preview": $0] } ?? ["confirmed": true] }
     func rows() -> String? { text(run, "clipboard.jsonl") }

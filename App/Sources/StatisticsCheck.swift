@@ -265,9 +265,8 @@ func checkKept(in root: URL) async throws {
     try require(QueryCommand.json(try day.query().answer("statistics", ["since": "2026-01-05T10:00:00Z", "before": "2026-01-05T12:00:00Z"])).contains(#""records_changed_since""#))
 
     func say(_ method: String, _ sent: [String: Any], _ day: Day) async throws -> String {
-        var reply = day.app.answer(method, try JSONSerialization.data(withJSONObject: sent))
-        if case .later(let work) = reply { reply = await Task.detached(operation: work).value }
-        switch reply { case .ok(let data): return String(decoding: data, as: UTF8.self); case .failed(let text): return "NO " + text; case .later: return "later" }
+        let reply = day.app.answer(method, try JSONSerialization.data(withJSONObject: sent))
+        return try await Task.detached { try reply.checkedText() }.value
     }
     func sure(_ sent: [String: Any]) -> [String: Any] { sent.merging(["confirmed": true]) { $1 } }
     let every: [String: Any] = ["all": true], anew: [String: Any] = ["all": true, "by": "records"], hours: [String: Any] = ["since": "2026-01-05T10:00:00Z", "before": "2026-01-05T12:00:00Z"]

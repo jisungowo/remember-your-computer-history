@@ -533,8 +533,7 @@ private func uninstalled(_ folder: URL) throws -> [String] {
     if try live.keepDays != 30 || !live.excludedApps.contains("example.X") || live.heldBack != 1 || query.answer("recent", [:])["matches"] as? Int != 1 { problems.append("after it is installed again: \(live.keepDays ?? 0) days, \(live.heldBack ?? 0) held back") }
     if (live.report["problems"] as? [String])?.contains(where: { $0.contains("30 days") }) != true { problems.append("an AI is not told what waits") }
     func ask(_ sent: String) -> String? {
-        var reply = live.answer("update_settings", Data(sent.utf8))
-        if case .later(let work) = reply { reply = work() }
+        let reply = live.answer("update_settings", Data(sent.utf8)).whole
         if case .failed(let text) = reply { return text } else { return nil }
     }
     if ask(#"{"keepDays":30}"#)?.contains("1 are older") != true || live.heldBack != 1 { problems.append("they go without a word") }

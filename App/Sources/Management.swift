@@ -60,41 +60,46 @@ enum Settings {
 }
 
 extension Live {
+    /// Freeze the app-owned state at the request. Only the immutable JSON
+    /// and the providers needed to finish the answer leave the main actor.
+    private func inspection(_ app: [String: Any], adding read: @escaping @Sendable (inout [String: Any]) -> Void) -> Control.Reply {
+        let snapshot = json(app)
+        guard case .ok(let data) = snapshot else { return snapshot }
+        return .inspect {
+            guard var out = Records.row(data) else { return .failed("The answer could not be written.") }
+            read(&out)
+            return Self.json(out)
+        }
+    }
+
     /// What an Agent needs before it relies on the records.
-    var report: [String: Any] {
+    private func status() -> Control.Reply {
         func stamp(_ time: Date) -> String { ISO8601DateFormatter().string(from: time) }
         // That it answers says that it runs. Whether it records is another thing.
         var out: [String: Any] = ["app": "running", "recording": phase == .recording ? "yes" : phase == .paused ? "paused" : "no",
                                   "eventStreamRootPath": root.path]
+        let run = current.map { root.appendingPathComponent($0.uuidString + "/segments") }
         if let current {
-            let run = root.appendingPathComponent(current.uuidString + "/segments")
-            let names = ((try? FileManager.default.contentsOfDirectory(atPath: run.path)) ?? [])
-                .filter { Erase.segmentStart($0) != nil }
-            if let name = names.max() {
-                out["currentSegmentEventsPath"] = run.path + "/\(name)/events.jsonl"
-                out["currentSegmentMetadataPath"] = run.path + "/\(name)/metadata.json"
-            }
             if let started = runs.first(where: { $0.id == current })?.started { out["startedAt"] = stamp(started) }
         }
         out["keepDays"] = keepDays.map { $0 as Any } ?? NSNull()
         if let resumeAt { out["resumesAt"] = stamp(resumeAt) }
+        let routes = routes
         if active { out["routes"] = routes }
         if !pauseReasons.isEmpty { out["pausedBecause"] = pauseReasons }
-        out.merge(Self.choices(summaries, agents())) { own, _ in own }
+        out.merge(Self.choices(summaries, nil)) { own, _ in own }
         if let unfinished { out["lastDeletionLeft"] = unfinished.left.map { ["place": $0.place, "why": $0.reason.rawValue] } }
         var problems = [String]()
         if !active { problems.append("The app is open and does not record." + idle) }
         if forgetful {
             problems.append(phase == .paused ? "The pause could not be saved. It holds now, but when the app opens again it records." : "Going on could not be saved. When the app opens again it is paused.")
         }
-        let keeper = keeper()
-        if keeper == .failed { problems.append("The part that opens the app again after an unexpected end, and at login, could not be registered. Until that works, somebody has to open the app. Opening it again tries once more.") }
-        if keeper == .forbidden { problems.append("Running in the background is switched off in System Settings, General, Login Items. The app neither starts at login nor comes back after an unexpected end until the user switches it on there.") }
+        let warning = problems.count
         if holding, let keepDays, heldBack != nil || heldUnclear {
             problems.append("Before it was installed again, records were set to be kept for \(keepDays) days. \(heldBack ?? 0) records that were kept are older" + (heldUnclear ? ", and some could not be counted" : "") + ". None is deleted until the user decides: set keepDays to \(keepDays) again to delete them, or to null to keep everything.")
         }
         // What goes on all the same, by the routes as they are.
-        let routes = routes, clipboard = routes["clipboard"] == "recording" ? " The clipboard still is." : ""
+        let clipboard = routes["clipboard"] == "recording" ? " The clipboard still is." : ""
         if needsAccessibility { problems.append("Accessibility permission is missing. Of what happens in applications, only switching between them " + (routes["applications"] == "recording" ? "is recorded." : "can be recorded.") + clipboard) }
         if keyboardStatus == .inputMonitoringDenied { problems.append("Input Monitoring permission is missing. Keys " + (phase == .recording ? "are not" : "cannot be") + " recorded." + clipboard) }
         if routes["interface"] == "unreadable" { problems.append("The window in front cannot be read at the moment: its application does not answer, or only in part. What it shows is missing from the records until it can be read again, which is tried all the time. Everything else is recorded.") }
@@ -115,8 +120,24 @@ extension Live {
             }
             if let backup = summaries.backup, let down = summaries.second.down { out["summaryBackupDown"] = tell(down, backup) }
         }
-        if !problems.isEmpty { out["problems"] = problems }
-        return out
+        let last = requests.list
+        if !last.isEmpty { out["lastRequests"] = last }
+        return inspection(out) { [agents, keeper, problems] out in
+            if let run {
+                let names = ((try? FileManager.default.contentsOfDirectory(atPath: run.path)) ?? [])
+                    .filter { Erase.segmentStart($0) != nil }
+                if let name = names.max() {
+                    out["currentSegmentEventsPath"] = run.path + "/\(name)/events.jsonl"
+                    out["currentSegmentMetadataPath"] = run.path + "/\(name)/metadata.json"
+                }
+            }
+            if let agents = agents()?.forAgent { Self.describe(agents.catalog, in: &out) }
+            var problems = problems
+            let keeper = keeper()
+            if keeper == .failed { problems.insert("The part that opens the app again after an unexpected end, and at login, could not be registered. Until that works, somebody has to open the app. Opening it again tries once more.", at: warning) }
+            if keeper == .forbidden { problems.insert("Running in the background is switched off in System Settings, General, Login Items. The app neither starts at login nor comes back after an unexpected end until the user switches it on there.", at: warning) }
+            if !problems.isEmpty { out["problems"] = problems }
+        }
     }
 
     /// Why nothing is recorded. The note itself is what the window shows.
@@ -206,17 +227,13 @@ extension Live {
         (try? JSONSerialization.data(withJSONObject: sent.filter { !["confirmed", "preview"].contains($0.key) }, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
-    private func status() -> Control.Reply {
-        let last = requests.list
-        return json(last.isEmpty ? report : report.merging(["lastRequests": last]) { own, _ in own })
-    }
-
     private static let unreadableSettings = "The saved settings could not be read, so nothing is recorded and nothing was changed. The user has to choose again in the window of Mac History."
 
-    private func settings() -> Control.Reply {
+    private func settings(includeAgents: Bool = true, notices: [String] = []) -> Control.Reply {
         guard readable else { return .failed(Self.unreadableSettings) }
         var out = Settings.describe(preferences)
         out.merge(DesktopOptions.read(DesktopOptions.defaults(for: root))) { own, _ in own }
+        if !notices.isEmpty { out["tellTheUser"] = notices }
         out["launchAtLogin"] = launch.on()
         out["awayAfterMinutes"] = Statistics.rule(statistics).minutes
         if let summaries {
@@ -225,10 +242,15 @@ extension Live {
             out["summaryLanguage"] = summaries.language.map { $0 as Any } ?? NSNull()
             out["summaryModel"] = summaries.chose.map { summaries.model(of: $0) as Any } ?? NSNull()
             out["summaryBackupModel"] = summaries.backup.map { summaries.model(of: $0) as Any } ?? NSNull()
-            let candidates = summaries.candidates
+        }
+        out.merge(Self.choices(summaries, nil)) { own, _ in own }
+        let find = summaries?.lookForCandidates(), models = summaries?.models ?? [:]
+        return inspection(out) { [agents] out in
+            if includeAgents, let agents = agents()?.forAgent { Self.describe(agents.catalog, in: &out, settings: true) }
+            guard let candidates = find?() else { return }
             out["summaryWriters"] = candidates.map { one -> [String: String] in
                 var fields = ["id": one.writer.id, "name": one.writer.name, "status": one.status.rawValue,
-                              "model": summaries.model(of: one.writer)]
+                              "model": models[one.writer.id] ?? one.writer.usual]
                 fields["problem"] = one.problem.map { Writing.Failure.reason(in: $0, one.writer) ?? "\(one.writer.name) cannot be used" }
                 return fields
             }
@@ -239,8 +261,6 @@ extension Live {
                 return ["id": one.writer.id, "name": service.name, "host": service.host, "model": service.model, "hasKey": one.status == .configured]
             }
         }
-        if let agents = agents()?.forAgent { Self.describe(agents.catalog, in: &out, settings: true) }
-        return json(out.merging(Self.choices(summaries, nil)) { own, _ in own })
     }
 
     /// A preview discloses neither text nor whether the search matches.
@@ -371,8 +391,10 @@ extension Live {
         // Whoever gets the records from now on and did not before.
         let repairing = named && summaries?.unread == true
         let writes = on && (!was || writer != summaries?.writer || repairing), helps = on && backup != nil && (!was || backup != summaries?.backup || repairing)
-        let agents = agents()?.forAgent, joins = (sent["connectAgents"] as? [String] ?? []).compactMap(Agent.init(rawValue:)), leaves = (sent["disconnectAgents"] as? [String] ?? []).compactMap(Agent.init(rawValue:))
-        if !joins.isEmpty || !leaves.isEmpty {
+        let joins = (sent["connectAgents"] as? [String] ?? []).compactMap(Agent.init(rawValue:)), leaves = (sent["disconnectAgents"] as? [String] ?? []).compactMap(Agent.init(rawValue:))
+        let connects = !joins.isEmpty || !leaves.isEmpty
+        let agents = connects ? agents()?.forAgent : nil
+        if connects {
             guard let agents else { return .failed("Nothing was changed. Only the installed app can connect an AI.") }
             guard Set(joins).isDisjoint(with: leaves) else { return .failed("Nothing was changed. The same AI is named both to be connected and disconnected.") }
             let found = agents.found
@@ -484,10 +506,13 @@ extension Live {
             return .failed("Not everything was done. Failed: \(failed.names.joined(separator: ", ")). \(failed.why) Done: \(done.isEmpty ? "nothing" : done.joined(separator: ", ")). Not tried: \(untried.isEmpty ? "nothing" : untried.joined(separator: ", ")). Tell the user. mac_history_get_settings gives all as it is now. Ask again only for what failed or was not tried." + tell.map { " " + $0 }.joined())
         }
         let folder = statistics, ruled = sent["awayAfterMinutes"] != nil
-        guard case .ok(let now) = settings(), ruled || !tell.isEmpty || !joins.isEmpty || !leaves.isEmpty else { return settings() }
-        if !ruled, joins.isEmpty, leaves.isEmpty { return json((Records.row(now) ?? [:]).merging(["tellTheUser": tell]) { own, _ in own }) }
+        // Connection changes replace the catalog below, once the writes are done.
+        guard ruled || connects else { return settings(notices: tell) }
+        let receipt = settings(includeAgents: !connects)
         return .later { [weak self, done] in
-            var report = Agents.Report(), out = Records.row(now) ?? [:], tell = tell
+            let answer = receipt.whole
+            guard case .ok(let now) = answer, var out = Records.row(now) else { return answer }
+            var report = Agents.Report(), tell = tell
             // Looking through all that is kept takes a moment.
             if ruled {
                 let minutes = Statistics.rule(folder).minutes
@@ -495,7 +520,7 @@ extension Live {
                     tell.append("\(others) quarters of an hour of statistics that are kept go by another rule. They stay so until the user has them made again with mac_history_recompute_statistics, which works where the records they were made from are all still there.")
                 }
             }
-            if let agents, !joins.isEmpty || !leaves.isEmpty {
+            if let agents {
                 report += agents.disconnect(leaves)
                 report += agents.connect(joins)
                 Task { @MainActor in self?.changedOutside() }

@@ -115,7 +115,7 @@ private final class Reading {
             switch await Task.detached(operation: { reply.whole }).value {
             case .ok(let data): return String(decoding: data, as: UTF8.self)
             case .failed(let text): last = text
-            case .later: break
+            case .inspect, .later: throw PrivateFile.invalid
             }
         }
         return "refused: " + last

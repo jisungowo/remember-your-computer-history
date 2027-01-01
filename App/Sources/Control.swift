@@ -4,12 +4,19 @@ import Foundation
 /// processes of the same user can connect. Each connection carries one
 /// request and one reply.
 enum Control {
-    enum Reply {
+    enum Reply: Sendable {
         case ok(Data), failed(String)
         /// Takes a while, and is worked out aside from the thread that records.
         indirect case later(@Sendable () -> Reply)
-        /// With all that takes a while.
-        var whole: Reply { if case .later(let work) = self { return work().whole } else { return self } }
+        /// Only reads external state for a reply. It cannot change anything
+        /// and never waits behind a deletion, even for a pause receipt.
+        indirect case inspect(@Sendable () -> Reply)
+        var whole: Reply {
+            switch self {
+            case .inspect(let work), .later(let work): return work().whole
+            case .ok, .failed: return self
+            }
+        }
     }
 
     static var path: String { URL.applicationSupportDirectory.appendingPathComponent("Mac History/control.sock").path }
@@ -106,6 +113,8 @@ enum Control {
             guard bound, listen(fd, 8) == 0 else { close(fd); return nil }
             source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: DispatchQueue(label: "control"))
             let callers = DispatchQueue(label: "control.callers", attributes: .concurrent), long = DispatchQueue(label: "control.long"), places = DispatchSemaphore(value: Self.most)
+            // Bound concurrent catalog / launchd reads independently of mutations.
+            let reports = DispatchQueue(label: "control.reports")
             source.setEventHandler {
                 let peer = accept(fd, nil, nil)
                 guard peer >= 0 else { return }
@@ -122,7 +131,9 @@ enum Control {
                 // The main thread can have been busy. Nobody waits for it any more, so it is not done.
                 let first: Reply? = DispatchQueue.main.sync { Control.isGone(file) ? nil : MainActor.assumeIsolated { answer(method, body) } }
                 guard var reply = first else { log.end(entry, "not done, since nobody waited for it any more"); return }
-                if case .later = reply {
+                if case .inspect = reply {
+                    reply = reports.sync { reply.whole }
+                } else if case .later = reply {
                     let done: Reply? = long.sync {
                         guard !Control.isGone(file) else { return nil }
                         reply = reply.whole
@@ -134,7 +145,7 @@ enum Control {
                 switch reply {
                 case .ok(let data): out = ["result": (try? JSONSerialization.jsonObject(with: data)) ?? [String: Any]()]
                 case .failed(let text): out = ["error": text]
-                case .later: return
+                case .later, .inspect: return
                 }
                 let sent = !Control.isGone(file) && (try? JSONSerialization.data(withJSONObject: out)).flatMap { try? file.write(contentsOf: $0 + Data([10])) } != nil
                 log.end(entry, out["error"] == nil ? "done" : "refused or failed", out["result"] ?? out["error"], missed: !sent || Date().timeIntervalSince(began) > 5)

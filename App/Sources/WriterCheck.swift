@@ -598,7 +598,7 @@ private func checkChange(in root: URL, _ keys: Keys, _ secret: String, _ server:
     try require(server.asked.count == was.0 + 2 && other.asked.count == was.1 + 1 && other.asked.last!.raw.contains("REDACTED_SECRET") && !other.asked.last!.raw.contains(secret), #line)
     for path in try files.subpathsOfDirectory(atPath: two.path) { if let data = try? Data(contentsOf: two.appendingPathComponent(path)) { try require(data.range(of: Data(secret.utf8)) == nil, #line) } }
     try require(SummaryFile.list(third.resources, reading: true).map { $0.head?.writer } == ["Mine (m [REDACTED_SECRET])", "Other (m-1-long)"] && third.isHelped, #line)
-    let candidates = third.candidates
+    let candidates = third.lookForCandidates()()
     try require(candidates.map(\.writer) == SummaryWriter.local + [mine, away] &&
                 candidates.suffix(2).allSatisfy { $0.status == .configured } &&
                 candidates.compactMap(\.problem) == [Writing.Failure.signedOut.why(mine)] &&
@@ -614,12 +614,7 @@ private func checkChange(in root: URL, _ keys: Keys, _ secret: String, _ server:
     app.summaries = second
     second.away = { true }
     func say(_ method: String, _ sent: [String: Any] = [:]) throws -> String {
-        switch app.answer(method, try JSONSerialization.data(withJSONObject: sent)) {
-        case .ok(let data): return String(decoding: data, as: UTF8.self)
-        case .failed(let text): return "NO " + text
-        case .later(let work):
-            switch work() { case .ok(let data): return String(decoding: data, as: UTF8.self); case .failed(let text): return "NO " + text; case .later: return "later" }
-        }
+        try app.answer(method, JSONSerialization.data(withJSONObject: sent)).checkedText()
     }
     func set(_ sent: [String: Any], _ agreed: Bool = false) throws -> String { try say("update_settings", agreed ? sent.merging(["confirmed": true]) { $1 } : sent) }
     let shown = try say("get_settings")
