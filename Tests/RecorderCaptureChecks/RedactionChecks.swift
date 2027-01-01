@@ -7,10 +7,12 @@ import RecorderStore
 /// Spec: privacy.md 承诺和目标
 @MainActor
 func redactionChecks() throws {
+    let letters = "abcdefghijklmnopqrstuvwx"
+    let bearer = "Bearer " + letters.prefix(16) + "1234"
     let cases: [(String, String)] = [
-        ("export OPENAI=sk-abcdefghijklmnopqrstuvwx done", "export OPENAI=[REDACTED_API_KEY] done"),
-        ("id AKIAABCDEFGHIJKLMNOP.", "id [REDACTED_AWS_ACCESS_KEY]."),
-        ("Authorization: Bearer abcdefghijklmnop1234", "Authorization: Bearer [REDACTED_BEARER_TOKEN]"),
+        ("export OPENAI=sk-\(letters) done", "export OPENAI=[REDACTED_API_KEY] done"),
+        ("id AKIA\(letters.prefix(16).uppercased()).", "id [REDACTED_AWS_ACCESS_KEY]."),
+        ("Authorization: " + bearer, "Authorization: Bearer [REDACTED_BEARER_TOKEN]"),
         ("GITHUB_TOKEN=abcd1234 next", "GITHUB_TOKEN=[REDACTED_SECRET] next"),
         (#"{"password": "hunter22", "a": 1}"#, #"{"password": "[REDACTED_SECRET]", "a": 1}"#),
         ("https://x.invalid/?token=abcdef&page=2", "https://x.invalid/?token=[REDACTED_SECRET]&page=2"),
@@ -41,6 +43,29 @@ func redactionChecks() throws {
     for (text, want) in cases {
         try check("redacts \(want)", Redaction.clean(text) == want && Redaction.clean(want) == want)
     }
+    let value = "value12345", suffix = "🚲末尾"
+    for field in ["Password", "PASSWD", "sEcReT", "ToKen", "Api_Key", "API-Key", "Api Key", "ApiKey",
+                  "密码", "密碼", "口令", "パスワード", "비밀번호", "密钥", "令牌"] {
+        let head = "👣" + field + "：", text = head + value + " " + suffix
+        let expected = head + Redaction.secret + " "
+        let selection = NSRange(location: head.utf16.count + 2, length: 3)
+        let after = NSRange(location: text.utf16.count - suffix.utf16.count, length: suffix.utf16.count)
+        let result = Redaction.clean(text, range: after)
+        try check("mask \(field) and preserve the following UTF-16 position",
+                  Redaction.clean(text) == expected + suffix &&
+                  Redaction.clean(text, range: selection)?.text == Redaction.secret &&
+                  result?.text == suffix && result?.location == expected.utf16.count)
+    }
+    for prefix in ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "xoxb-", "xoxp-"] {
+        let example = prefix + String(repeating: "t", count: 25)
+        try check("credential boundary for \(prefix)",
+                  Redaction.clean("中" + example + suffix) == "中[REDACTED_API_KEY]" + suffix &&
+                  Redaction.clean("_" + example) == "_" + example &&
+                  Redaction.clean(example.uppercased()) == example.uppercased())
+    }
+    let authorization = "📝BeArEr " + String(repeating: "a", count: 17)
+    try check("case-insensitive bearer after another script",
+              Redaction.clean(authorization) == "📝BeArEr [REDACTED_BEARER_TOKEN]")
     for text in ["let token: String", "token count 4096", "password\nnot a value", "密码：请输入新的密码",
                  // A setting or a sentence about it.
                  "token=4096", #"max_token="4096""#, #"{"token":"4096"}"#, "max_token=4096.", "令牌：“4096”。", "token: 128000, next", "密码：不能为空", "密码：8-16位字符", "密码为8-16位", "密码是否正确", "密码是什么时候改的", "密码是 admin 给的", "密码：至少 8 位", "密码：和上次一样",
@@ -54,6 +79,9 @@ func redactionChecks() throws {
     try check("a credential selected alone is masked, other selections are kept",
               Redaction.clean("hunter22", in: "password: hunter22 end") == "[REDACTED_SECRET]" &&
               Redaction.clean("end", in: "password: hunter22 end") == "end" && Redaction.clean("gone", in: "other") == "gone")
+    let longNumber = String(repeating: "2", count: 10_000)
+    try check("a long numeric identifier never extends a card immediately before it",
+              Redaction.clean("4111111111111111 " + longNumber) == "[REDACTED_CREDIT_CARD] " + longNumber)
     // Rows are cleaned one by one, so a diff still rebuilds the full tree.
     let rows = ["1 window A", "2 text password: hunter22", "3 text 4111111111111111"]
     try check("line by line", Redaction.clean(rows.joined(separator: "\n")) == rows.map(Redaction.clean).joined(separator: "\n"))
@@ -62,7 +90,7 @@ func redactionChecks() throws {
     let session = local(sink)
     try session.start(at: epoch)
     fixture.text.string = "api_key=abcd-9876-zz"
-    try session.capture(window: fixture.window, target: fixture.text, action: .textInput("Bearer abcdefghijklmnop1234"), at: epoch)
+    try session.capture(window: fixture.window, target: fixture.text, action: .textInput(bearer), at: epoch)
     try session.capture(window: fixture.window, target: fixture.text, at: epoch)
     let stored = sink.events.map { String(describing: $0.body) }.joined()
     try check("captured rows never reach the store with a credential",

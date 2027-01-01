@@ -17,6 +17,28 @@ public enum Redaction {
     private static let spoken: Set<[UInt8]> = Set(["密码", "密碼", "口令", "パスワード", "비밀번호"].map { Array($0.utf8) })
     private static let prefixes = [("sk-", 20), ("ghp_", 20), ("gho_", 20), ("ghu_", 20), ("ghs_", 20),
                                    ("github_pat_", 20), ("xoxb-", 16), ("xoxp-", 16)].map { (Array($0.0.utf8), $0.1) }
+
+    // Look up only patterns that can start at this byte. Preserve the order
+    // of overlapping names. Field matching folds ASCII case, key prefixes do not.
+    private struct Candidates {
+        var fields = [[UInt8]]()
+        var keys = [([UInt8], Int)]()
+    }
+    private static let starts: [Candidates] = {
+        var entries = Array(repeating: Candidates(), count: 256)
+        for name in names {
+            let first = name[0]
+            entries[Int(first)].fields.append(name)
+            if (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(first) {
+                entries[Int(first - 0x20)].fields.append(name)
+            }
+        }
+        for prefix in prefixes { entries[Int(prefix.0[0])].keys.append(prefix) }
+        return entries
+    }()
+    private static let bearerName = Array("bearer".utf8)
+    private static let awsName = Array("AKIA".utf8)
+
     /// A declared type or an empty setting, not a stored value.
     private static let plain: Set<String> = ["string", "optional", "null", "none", "true", "false", "undefined", "required"]
     /// How a sentence goes on after the word, where no password follows.
@@ -99,12 +121,16 @@ public enum Redaction {
                 out.append((range, label))
                 i = range.upperBound
             }
+            let starts = self.starts
             while i < b.count {
+                let byte = Int(b[i])
+                // A UTF-8 continuation byte cannot start any pattern.
+                if byte >= 0x80 && byte < 0xc0 { i += 1; continue }
                 let fresh = i == 0 || !word(b[i - 1])
                 switch b[i] {
                 case UInt8(ascii: "0")...UInt8(ascii: "9"):
                     if fresh, i == 0 || b[i - 1] != UInt8(ascii: "."), let end = cardEnd(b, i) { replace(i..<end, card); continue }
-                case UInt8(ascii: "A") where fresh && matches(b, i, Array("AKIA".utf8), fold: false):
+                case UInt8(ascii: "A") where fresh && matches(b, i, awsName, fold: false):
                     let end = run(b, i) { upper($0) || digit($0) }
                     if end - i == 20, end == b.count || !word(b[end]) { replace(i..<end, aws); continue }
                 case UInt8(ascii: ":"):
@@ -113,16 +139,17 @@ public enum Redaction {
                     if let end = keyBlock(b, i) { replace(i..<end, block); continue }
                 default: break
                 }
-                if fresh, let (_, least) = prefixes.first(where: { matches(b, i, $0.0, fold: false) }) {
+                if fresh, !starts[byte].keys.isEmpty,
+                   let (_, least) = starts[byte].keys.first(where: { matches(b, i, $0.0, fold: false) }) {
                     let end = run(b, i) { word($0) || $0 == UInt8(ascii: "-") }
                     if end - i >= least { replace(i..<end, key); continue }
                 }
-                if fresh, matches(b, i, Array("bearer".utf8), fold: true) {
-                    let start = run(b, i + 6) { blank($0) }
+                if fresh, b[i] | 0x20 == bearerName[0], matches(b, i, bearerName, fold: true) {
+                    let start = run(b, i + bearerName.count) { blank($0) }
                     let end = run(b, start) { word($0) || [45, 46, 126, 43, 47, 61].contains($0) }
-                    if start > i + 6, end - start >= 16 { replace(start..<end, bearer); continue }
+                    if start > i + bearerName.count, end - start >= 16 { replace(start..<end, bearer); continue }
                 }
-                if let value = assigned(b, i) { replace(value, secret); continue }
+                if !starts[byte].fields.isEmpty, let value = assigned(b, i, starts[byte].fields) { replace(value, secret); continue }
                 i += 1
             }
             return out
@@ -130,9 +157,7 @@ public enum Redaction {
     }
 
     /// `name: value`, `NAME=value` or `"name": "value"` on one line.
-    private static func assigned(_ b: UnsafeBufferPointer<UInt8>, _ i: Int) -> Range<Int>? {
-        // First bytes of the names above. Everything else leaves at once.
-        switch b[i] | 0x20 { case 0x61, 0x70, 0x73, 0x74, 0xe3, 0xe4, 0xe5, 0xe9, 0xeb: break; default: return nil }
+    private static func assigned(_ b: UnsafeBufferPointer<UInt8>, _ i: Int, _ names: [[UInt8]]) -> Range<Int>? {
         guard let name = names.first(where: { matches(b, i, $0, fold: true) }) else { return nil }
         var at = i + name.count, copula = false
         if spoken.contains(name), ["是", "为", "為"].contains(where: { matches(b, at, Array($0.utf8), fold: false) }) {
@@ -244,7 +269,7 @@ public enum Redaction {
         var digits = [UInt8](), at = i, found: Int?
         while digits.count <= 19 {
             let end = run(b, at, digit)
-            guard end > at else { break }
+            guard end > at, end - at <= 19 - digits.count else { break }
             digits += b[at..<end].map { $0 - 48 }
             if (13...19).contains(digits.count), end == b.count || !word(b[end]), luhn(digits) { found = end }
             guard end + 1 < b.count, b[end] == 0x20 || b[end] == 0x2d, digit(b[end + 1]) else { break }
