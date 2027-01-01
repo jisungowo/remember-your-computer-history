@@ -65,30 +65,31 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     guard groups().count == 38, let open = groups().first(where: { ($0.hit.fields["clipboard"] ?? 0) > 1200 }) else { at.expect(false, "clipboard: the synthetic list is there"); return at.problems }
     store.selectRecord(open.id)
     store.scrollTo(open.id)
-    try await at.until { at.canSee(open.id) }
-    try await at.pass(0.1)
-    let first = at.depth(open.id)
+    try await at.ready { at.canSee(open.id) }
+    guard at.canSee(open.id), let first = at.depth(open.id) else {
+        at.expect(false, "clipboard: the preview is in view before opening")
+        return at.problems
+    }
     store.toggleCopy(open.id)
-    try await at.pass(0.6)
-    at.expect(first != nil && abs((at.depth(open.id) ?? 9999) - (first ?? 0)) < 1,
-              "clipboard: the beginning stays in place after loading a long copy (\(first ?? -1), \(at.depth(open.id) ?? -1))")
+    guard let position = store.records.opened[open.id] else { throw PrivateFile.invalid }
+    try await at.ready { position.visible == 0..<1200 }
+    at.expect(position.visible == 0..<1200 && abs((at.depth(open.id) ?? 9999) - first) < 1,
+              "clipboard: the beginning stays in place after loading a long copy (\(first), \(at.depth(open.id) ?? -1))")
     // Scroll to another copy before opening it. The first stays open,
     // and nothing moves from under the pointer.
     let order = groups().map(\.id)
     let lower = order[min(order.count - 1, (order.firstIndex(of: open.id) ?? 0) + 2)]
     store.selectRecord(lower)
     store.scrollTo(lower)
-    try await at.until { at.canSee(lower) }
-    try await at.pass(0.3)
+    try await at.ready { at.canSee(lower) }
     let stood = at.depth(lower)
     store.toggleCopy(lower)
-    try await at.pass(0.5)
+    try await at.ready { store.records.opened[lower]?.visible != nil }
     at.expect(at.canSee(lower) && stood != nil && abs((at.depth(lower) ?? 9999) - (stood ?? 0)) < 1 && store.recordOpen(open.id) && store.recordOpen(lower), "clipboard: two are open at once, and the one that was opened stays where it was (\(stood ?? -1), \(at.depth(lower) ?? -1))")
     store.toggleCopy(lower)
     try await at.pass(0.3)
     at.expect(store.recordOpen(open.id) && !store.recordOpen(lower) && at.canSee(lower) &&
               abs((at.depth(lower) ?? 9999) - (stood ?? 0)) < 1, "clipboard: only the clicked copy closes and stays in place")
-    guard let position = store.records.opened[open.id] else { throw PrivateFile.invalid }
     at.y = 500
     try await at.until { position.visible == 0..<1200 }
     at.expect(position.visible == 0..<1200, "clipboard: the first part is visible")
@@ -190,9 +191,10 @@ private func chosenCopyIsShown(_ place: URL) async throws -> [String] {
     for hit in pair {
         store.inspect(.clips, at:hit)
         let scope = RecordScope(store, true)
-        try await at.ready { store.records.pageIndex == 1 && store.source.groups(scope, store.records).contains { $0.id == hit.id } }
+        try await at.ready { store.records.pageIndex == 1 && at.canSee(hit.id) }
         at.expect(groups(scope).contains { $0.id == hit.id && $0.rows.count == (hit.possibleRestore ? 2 : 1) } && store.recordOpen(hit.id), "clipboard: the copy that was chosen is the one that is open")
-        at.expect(store.records.pageIndex == 1 && store.source.groups(scope, store.records).contains { $0.id == hit.id }, "clipboard: on the page where it is")
+        at.expect(store.records.pageIndex == 1 && at.canSee(hit.id) &&
+                  store.source.groups(scope, store.records).contains { $0.id == hit.id }, "clipboard: visible on the page where it is")
     }
     // During a clock change, opening the corresponding activity uses the
     // same date origin as the clipboard, even before the next disk read.
