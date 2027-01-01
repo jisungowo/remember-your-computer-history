@@ -290,9 +290,9 @@ struct Query {
     /// Without its texts, but for the title and what was looked for.
     func describe(_ hit: Hit, in scans: [Scan], ask: Ask, preview: Bool = false) -> [String: Any] {
         let scan = scans[hit.file], line = scan.data[hit.line]
-        guard let row = Record(Data(line), seen: hit.seen) else { return [:] }
+        guard let row = Record(line, seen: hit.seen) else { return [:] }
         var out = row.facts
-        out["ref"] = "\(scan.session.id)/\(scan.session.place(scan.index))@\(Record.name(Data(line))):\(hit.number)"
+        out["ref"] = "\(scan.session.id)/\(scan.session.place(scan.index))@\(Record.name(line)):\(hit.number)"
         if preview {
             out["time"] = Limits.date(hit.seen.from)
             if hit.seen.to > hit.seen.from { out["until"] = Limits.date(hit.seen.to) }
@@ -302,7 +302,8 @@ struct Query {
         }
         out["app"] = row.app
         if row.isClip { out["app_is_only_in_front"] = true }
-        let texts = row.texts.map { ($0.name, Redaction.clean($0.text)) }
+        let original = row.texts
+        let texts = original.map { ($0.name, Redaction.clean($0.text)) }
         if !texts.isEmpty { out["fields"] = Dictionary(texts.map { ($0.0, $0.1.unicodeScalars.count) }, uniquingKeysWith: { a, _ in a }) }
         var untrusted = [String: Any]()
         for (name, text) in texts where name == "title" || name == "url" { untrusted[name] = Self.excerpt(text, at: 0, Self.glimpse).text }
@@ -314,7 +315,7 @@ struct Query {
                     ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType", "com.apple.is-remote-clipboard"].contains($0)
                 }
                 if !old.isEmpty { out["marks"] = (out["marks"] as? [String] ?? []) + old }
-                out["masked"] = zip(row.texts, texts).contains { $0.text != $1.1 }
+                out["masked"] = zip(original, texts).contains { $0.text != $1.1 }
             }
             untrusted["preview"] = Dictionary(texts.map { ($0.0, String($0.1.prefix(320))) }, uniquingKeysWith: { a, _ in a })
         }
@@ -441,7 +442,7 @@ struct Query {
                 guard let row = Record(Data(line)) else { return replay.lose() }
                 guard row.isCovered(session.run) else { return replay.lose(row.body) }
                 let frame = replay.feed(row.body, kind: row.kind)
-                guard Record.name(Data(line)) == tail[1] else { return }
+                guard Record.name(line) == tail[1] else { return }
                 found = (Hit(file: 0, number: number, line: at ..< at + line.count, seen: row.seen, tick: row.tick, action: row.action, app: row.app), row, frame)
             }
         }

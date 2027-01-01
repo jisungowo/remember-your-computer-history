@@ -480,6 +480,9 @@ private func links(_ store: Store) throws -> [String] {
 /// Spec: storage.md 承诺和目标
 @MainActor
 private func references(_ store: Store) throws -> [String] {
+    guard Records.digest(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" else {
+        return ["reference digest changed"]
+    }
     var problems = [String]()
     let rows = [row("one", "00:00:05", tick: 1, ["ax": ["mode": "fullTree", "text": "0 one"]]), row("two", "00:00:06", tick: 2, ["ax": ["mode": "rowEdits", "edits": [["at": 0, "remove": 1, "rows": ["two"]]]]]), row("three", "00:00:07", tick: 3)]
     let states = (1...3).map { ["kind": "system.idle", "timestamp": "2026-01-01T00:00:0\($0)Z", "idle": ["hid": ["any": $0]]] as Row }

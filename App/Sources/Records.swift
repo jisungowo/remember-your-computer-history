@@ -27,7 +27,10 @@ enum Records {
 
     static func row(_ line: Data) -> [String: Any]? { (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] }
 
-    static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+    // Row references are computed for every visible hit. Format each possible
+    // byte once, keeping the exact lowercase, zero-padded representation.
+    private static let hex = (0...255).map { String(format: "%02x", $0) }
+    static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { hex[Int($0)] }.joined() }
 }
 
 /// Every line with its own end, so that joining them gives the same bytes.
