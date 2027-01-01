@@ -111,11 +111,13 @@ private struct AssistantAccess: View {
         live.assistantEdits.busy = true
         looking?.cancel()
         Task {
-            feedback.left = await live.editAssistants { [agents] in work(agents) }.left
+            let report = await live.editAssistants { [agents] in work(agents) }
             // A second client can change a connection while this list is
             // being read. Our own notification must not trigger another scan.
             let revision = live.outside
             await refresh()
+            // Publish the error, retry controls and checked values in one turn.
+            feedback.left = report.left
             live.assistantEdits.readbackVersion = live.outside == revision ? revision + 1 : nil
             if initial {
                 if seen?.chosen == true {

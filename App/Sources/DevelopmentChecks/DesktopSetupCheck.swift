@@ -211,6 +211,8 @@ func checkSetup(in parent: URL) async throws {
                     try await wait { probes.listings > previous }
                     view.layoutSubtreeIfNeeded()
                     let locked = checkbox(view, edit.name)?.enabled == false
+                    expect(!words(view).contains(L("详情", "Details")),
+                           "the result waits until the updated controls are ready")
                     let opened = press(view, button)
                     let displayed = try await showsOthers(true)
                     expect(locked && opened && displayed && live.outside == revision && probes.onlyBackground,
