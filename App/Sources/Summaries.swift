@@ -697,7 +697,11 @@ final class Summaries: ObservableObject {
             guard token == generation, chosen, asked || !held(), !Task.isCancelled else { return false }
             began = Date()
             do {
-                let answer = try await ask(prompt.text.replacingOccurrences(of: SummaryPrompt.place, with: input.earlierPlace), input, now, writer, ticket)
+                let request = try await prepare(prompt.text.replacingOccurrences(of: SummaryPrompt.place, with: input.earlierPlace), input, now)
+                // A manual pause can arrive while the prompt is assembled.
+                // Discard a pending automatic request without failure/backoff.
+                guard token == generation, chosen, asked || !held(), !Task.isCancelled else { return false }
+                let answer = try await send(request, writer, ticket, asked:asked)
                 // Recent records may have been cleared while the model was working.
                 guard token == generation, !Task.isCancelled else { return false }
                 let text = try await Task.detached { [input, notes] in
@@ -732,6 +736,8 @@ final class Summaries: ObservableObject {
                 current = nil
                 filesChanged.send()
                 return true
+            } catch is Postponed {
+                return false
             } catch {
                 guard token == generation, !Task.isCancelled else { return false }
                 log(job, String(describing: error), began, prompt.source, writer, nil)
@@ -744,10 +750,10 @@ final class Summaries: ObservableObject {
         return failed(job, nil, nil)
     }
 
-    private func ask(_ instructions: String, _ input: SummaryInput, _ now: Date, _ writer: SummaryWriter, _ ticket: Ticket) async throws -> Writing.Answer {
+    private func prepare(_ instructions: String, _ input: SummaryInput, _ now: Date) async throws -> Writing.Request {
         let id = UUID()
         var request = Writing.Request(instructions: instructions, input: "", closed: live.path)
-        if writer.opensRecords {
+        if input.writer.opensRecords {
             request.input = await Task.detached { input.text(now:now, id:id) }.value
         } else {
             @Sendable func whole(_ records: SummaryText, _ limit: Int) -> String? {
@@ -760,15 +766,20 @@ final class Summaries: ObservableObject {
             request.input = first
             request.shorter = { input.level == .short ? rest.next().flatMap { whole(records, $0) } : nil }
         }
-        return try await send(request, writer, ticket)
+        return request
     }
 
-    private func send(_ request: Writing.Request, _ writer: SummaryWriter, _ ticket: Ticket) async throws -> Writing.Answer {
+    private struct Postponed: Error {}
+
+    private func send(_ request: Writing.Request, _ writer: SummaryWriter, _ ticket: Ticket, asked: Bool) async throws -> Writing.Answer {
         let saved = choice.saved, keys = keys, model = models[writer.id]
         let allowed: @Sendable () -> Bool = { ticket.isGood && saved() }
         guard allowed() else { throw CancellationError() }
         if let scripted { return try await scripted(request.instructions, request.input) }
-        let send = request, task = Task { try await Writing.send(send, to: writer, model: model, keys: keys, allowed: allowed) }
+        let task = Task {
+            guard !Task.isCancelled, chosen, asked || !held() else { throw Postponed() }
+            return try await Writing.send(request, to:writer, model:model, keys:keys, allowed:allowed)
+        }
         asking = task
         defer { asking = nil }
         return try await task.value
@@ -799,7 +810,9 @@ final class Summaries: ObservableObject {
             ready()
             try check()
             result = "call-failed"
-            let answer = try await send(request, writer, ticket)
+            let answer: Writing.Answer
+            do { answer = try await send(request, writer, ticket, asked:asked) }
+            catch is Postponed { result = "cancelled"; throw CancellationError() }
             try check()
             reply = answer
             result = "invalid-answer"

@@ -159,13 +159,17 @@ extension Summaries {
         let inventory = Inventory(resources)
         let all = due(live:live, inventory:inventory, spans:spans + [asked], held:false, now:now,
                       leftOut:leftOut, empty:empty, activity:activity)
-        // All other eligibility checks are identical. Remove the quarters
-        // already covered by the existing agreement, without reading every
-        // session and rebuilding the inventory a second time.
-        let short = all.short.filter { start in !spans.contains { $0.holds(SummaryLevel.short.window(start)) } }
+        // A long action can be recorded in a later segment. Asking for
+        // adjacent time may reveal a quarter that was already allowed but
+        // undiscovered. Subtract what the ordinary scan actually found.
+        let own = due(live:live, inventory:inventory, spans:spans, held:false, now:now,
+                      leftOut:leftOut, empty:empty, activity:activity)
+        let automatic = Set(own.short), scheduled = Set(own.long.map(\.start))
+        let short = all.short.filter { !automatic.contains($0) }
         let whole = Set(short.map { SummaryLevel.long.start($0) } + all.long.map(\.start)).filter { start in
             let window = SummaryLevel.long.window(start)
-            return !inventory.written.contains(start) && asked.holds(window) && now >= window.upperBound.addingTimeInterval(settling) &&
+            return !scheduled.contains(start) && !inventory.written.contains(start) && asked.holds(window) &&
+                now >= window.upperBound.addingTimeInterval(settling) &&
                 !spans.contains { $0.holds(window) } && !leftOut.contains { $0.covers(.long, window) }
         }
         let ends = short.map { SummaryLevel.short.end($0) } + whole.map { SummaryLevel.long.end($0) }

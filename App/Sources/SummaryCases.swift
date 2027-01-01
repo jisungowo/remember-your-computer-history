@@ -263,6 +263,25 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     await noted.go(notes)
     try require(noted.script.inputs.count == before + 1 && noted.sent.last == "05T10:15" && !noted.script.inputs.last!.contains("EARLIER NOTE"), #line)
 
+    // A pause between the two sides of prompt assembly. A postponed
+    // request is eligible immediately when recording resumes.
+    let (delayed, pending) = try await new("Pause before sending")
+    try delayed.click(["05T10:01"])
+    delayed.now = at("05T10:20")
+    pending.ready = {
+        pending.ready = {}
+        pending.held = {
+            pending.held = { delayed.paused }
+            delayed.paused = true
+            return false
+        }
+    }
+    await delayed.go(pending)
+    try require(delayed.paused && delayed.sent.isEmpty && pending.trouble.isEmpty, #line)
+    delayed.paused = false
+    await delayed.go(pending)
+    try require(delayed.sent == ["05T10:00"], #line)
+
     // The short note is the sole source of an in-flight overview.
     // Deleting it must revoke even a successful model reply.
     let (source, parent) = try await new("Removed child", on:"05T06:00")
@@ -508,9 +527,11 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
         await doubt.run(careful, until: at("05T10:50"))
         let trial = index == 2
         try require(doubt.sent == (trial ? ["05T10:00"] : ["05T10:00", "05T10:15", "05T10:30"]) && given.contains("Save") && given.contains("All the same") != trial, #line)
-        // The same for a query and the window, and nothing is said to be missing.
+        // Query recovery keeps the folder ID even when the metadata disagrees.
         let found = try Query(root: doubt.live, summaries: doubt.place).answer("find", ["text": "All the same"])
-        try require((found["results"] as? [Any])?.count == (trial ? 0 : 3) && found["issues"] == nil && (Query.run(in:about.deletingLastPathComponent())?.isDaily == true) != trial, #line)
+        let recovered = Query.run(in: about.deletingLastPathComponent())
+        try require(recovered?.id == odd && recovered?.isDaily == !trial, #line)
+        try require((found["results"] as? [Any])?.count == (trial ? 0 : 3) && found["issues"] == nil, #line)
         let hour = at("05T10:00") ..< at("05T11:00"), held = doubt.live.appendingPathComponent(odd.uuidString + "/clipboard.jsonl")
         try require(try SummaryRecords.files(doubt.live, hour).contains { $0.path.contains(odd.uuidString) } != trial && SummaryRecords.copy([held], hour, from: doubt.live, to: doubt.place.appendingPathComponent("Copy")).files.isEmpty == trial, #line)
     }
@@ -633,6 +654,24 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     await drag.go(found)
     try require(drag.sent.first == "05T11:00", #line)
     try require(try Summaries.job(.short, SummaryLevel.short.window(at("05T10:00")), live: drag.live, resources: found.resources) != nil, #line)
+
+    // A manual request including an adjacent segment can uncover an
+    // older long action missed by the automatic scan. Preview and write
+    // must agree even after the two-day late-event search has narrowed.
+    let (older, previous) = try await new("Long drag in an old segment", on:"04T08:00")
+    older.now = at("04T08:15")
+    previous.enabled = false
+    try older.write("segments/2026-01-04T09-00-00Z/events.jsonl", [
+        Case.row("04T08:14","Drag",until:2820), Case.row("04T09:02")
+    ])
+    older.now = at("08T10:00")
+    previous.enabled = true
+    await older.go(previous)
+    let preview = await previous.missing(at("04T08:00"), at("04T09:15"))
+    try require(older.sent.isEmpty && preview?.short == [at("04T08:00"),at("04T09:00")] && preview?.long.isEmpty == true, #line)
+    if let preview { previous.fill(preview.from, preview.to) }
+    await older.go(previous)
+    try require(older.sent == ["04T09:00", "04T08:00"], #line)
 
     // What a query holds back or masks, the writer does not get either.
     let (masked, writer) = try await new("Masked", on: nil)
