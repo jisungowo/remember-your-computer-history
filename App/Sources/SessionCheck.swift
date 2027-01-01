@@ -64,6 +64,10 @@ func sessionCheck(_ test: String) async throws {
         try await checkDesktop(in: parent)
         try await checkRefresh(in: parent)
         try await checkSetup(in: parent.appendingPathComponent("Setup"))
+    case "ui":
+        try await checkDesktop(in: parent)
+        try await checkSetup(in: parent.appendingPathComponent("Setup"))
+    case "refresh": try await checkRefresh(in: parent)
     case "settings": try await checkSettings(in: parent)
     case "query": try checkQuery(in: parent)
     case "statistics":

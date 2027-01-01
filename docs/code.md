@@ -99,7 +99,15 @@
 
 在源码根目录运行 `./check.sh`，执行默认的合成检查。除 Swift 6 工具链外，`Tests/spec_index.py` 还需要 Python 3.8 或更新版本。安装应用本身不需要 Python。
 
-开发时可按组复测。例如，`./check.sh desktop` 检查窗口和设置，`./check.sh daily-update install package` 检查升级、安装和本机测试包。组名见 `./check.sh --help`。指定分组只报告这些组的结果。发版前仍跑一次不带参数的完整检查，另用 `App/release.sh` 生成并检验双架构安装包。
+开发时只构建所选组用到的程序。改动小的时候，先按需要选一组，检查不需要重新安装。
+
+| 改了什么 | 先运行 |
+|---|---|
+| 窗口文案、排版、首次设置或设置页 | `./check.sh ui` |
+| 滚动、搜索、返回位置或后台刷新 | `./check.sh refresh` |
+| 采集依赖、网络或输入操作的边界 | `./check.sh audit` |
+
+以上是现有检查的子集。前两组都包含在 `desktop` 里，第三组包含在 `capture` 里。比如，`./check.sh desktop` 检查窗口和设置，`./check.sh daily-update install package` 检查升级、安装和本机测试包。组名见 `./check.sh --help`。指定分组只报告这些组的结果。发版前仍跑一次不带参数的完整检查，另用 `App/release.sh` 生成并检验双架构安装包。
 
 | 检查 | 位置 |
 |---|---|

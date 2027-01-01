@@ -6,15 +6,28 @@ cd "$(dirname "$0")"
 umask 077
 
 groups=(store capture e2e daily-update daily-scope bounds summaries mvp system settings agents query statistics desktop install package)
+# Focused subsets. The default groups already include these checks.
+choices="${groups[*]} ui refresh audit"
 if [[ $# == 1 && "$1" == --help ]]; then
     echo "Run all checks with ./check.sh or select one or more groups from: ${groups[*]}"
+    echo "Focused subsets: ui (window, setup and settings), refresh (live updates and scrolling), audit (capture source boundaries)"
     exit 0
 fi
 if (( $# == 0 )); then set -- "${groups[@]}"; fi
+products=()
 for group in "$@"; do
-    if [[ -z "$group" || "$group" == *[!a-z0-9-]* || " ${groups[*]} " != *" $group "* ]]; then
-        echo "Usage: ./check.sh [${groups[*]}] ..." >&2
+    if [[ -z "$group" || "$group" == *[!a-z0-9-]* || " $choices " != *" $group "* ]]; then
+        echo "Usage: ./check.sh [$choices] ..." >&2
         exit 2
+    fi
+    case "$group" in
+        store) product=recorder-store-checks ;;
+        capture|audit) product=recorder-capture-checks ;;
+        e2e) product=recorder-e2e ;;
+        *) product=MacHistory ;;
+    esac
+    if (( ${#products[@]} == 0 )) || [[ " ${products[*]} " != *" $product "* ]]; then
+        products+=("$product")
     fi
 done
 
@@ -36,7 +49,11 @@ package() (
 echo "== what each check verifies"
 python3 -B Tests/spec_index.py
 echo "== build"
-swift build >&2
+if (( ${#products[@]} == 4 )); then
+    swift build >&2
+else
+    for product in "${products[@]}"; do swift build --product "$product" >&2; done
+fi
 bin="$(swift build --show-bin-path)"
 
 for group in "$@"; do
@@ -44,6 +61,7 @@ for group in "$@"; do
     began=$SECONDS
     case "$group" in
         store|capture) "$bin/recorder-$group-checks" ;;
+        audit) "$bin/recorder-capture-checks" --audit ;;
         e2e) "$bin/recorder-e2e" ;;
         package) package ;;
         *) trial "$group" ;;
