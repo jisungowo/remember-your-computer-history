@@ -147,7 +147,9 @@ private func pendingEditAtLimit(_ item: Fixture, large: String) throws {
     let sink = Sink(), session = local(sink, permissions: { specGranted })
     try session.start(pollingInterval: nil)
     try session.captureOwnAX(window: item.window)
-    try session.watchOwnAXChanges(window: item.window)
+    var prepared = false, settled = false
+    try session.watchOwnAXChanges(window: item.window, valueSampled: { _ in settled = true },
+                                  evidenceSampled: { _ in prepared = true })
     let tap = try session.watchOwnMouse(window: item.window)
     // Expose the large sibling through AX without laying out millions
     // of glyphs during the timer-driven click check.
@@ -158,9 +160,15 @@ private func pendingEditAtLimit(_ item: Fixture, large: String) throws {
     item.window.contentView?.addSubview(extra)
     defer { extra.removeFromSuperview() }
     item.text.insertText("updated", replacementRange: NSRange(location: 0, length: item.text.string.utf16.count))
-    RunLoop.main.run(until: Date().addingTimeInterval(0.18))
+    try waitForFixture("no evidence of the pending edit") { prepared }
+    guard !settled else { throw Failed(label: "the click must overlap an edit") }
     for type in [CGEventType.leftMouseDown, .leftMouseUp] { tap.event(type, try mouseValue(type)) }
-    RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+    // The one-second editor timer can fall due while the 4 MiB click
+    // is being written. Let it run, and still require the exact order.
+    try waitForFixture("editor not settled: \(session.mouseRegistration.summary)", timeout:.seconds(10)) { settled }
+    guard session.mouseRegistration.counts[.written] == 1 else {
+        throw Failed(label:"click not written before the edit: \(session.mouseRegistration.summary)")
+    }
     try check("a large tree cannot consume a pending edit on a different control",
               sink.events.map(\.kind) == ["session.started", "local.interface_snapshot", "mouse.click", "local.editor_value_changed"] &&
               sink.events[2].text?.contains(large) == true &&
