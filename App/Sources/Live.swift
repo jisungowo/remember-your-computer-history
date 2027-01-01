@@ -468,6 +468,12 @@ final class Live: ObservableObject {
             return
         }
         selectDaily()
+        // The run describes what to collect, not how long to keep it.
+        // Applying its scope clears the read error, so check it first.
+        guard readable else {
+            say("无法恢复原范围，未退出旧版。", failed: true)
+            return
+        }
         update.scope.keepDays = keepDays
         apply(update.scope)
         guard (try? configuration()) != nil else {
@@ -633,15 +639,6 @@ final class Live: ObservableObject {
             statusFile?.write("paused")
             if let end = pauseEnd {
                 if end.left(clock) <= 0 { resume() } else if end.shown(clock) != end { pauseEnd = end.shown(clock) }
-            }
-        } else if phase == .recording {
-            let permissions = access.read(false)
-            if !permissions.accessibilityTrusted || permissions.secureInput != false {
-                pause()
-                note = "权限或安全输入状态变化，已暂停。"
-            } else {
-                let warning = session.status.reason == nil ? "" : "部分界面暂不可读，可能有遗漏。"
-                if warning != note { note = warning }
             }
         }
     }

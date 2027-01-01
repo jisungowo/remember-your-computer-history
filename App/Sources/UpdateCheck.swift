@@ -169,6 +169,9 @@ func checkHandover(in parent: URL) async throws {
         let script = Script()
         var began = 0
         guard let request = DailyUpdate.Request(["123", "20", run.id.uuidString, UUID().uuidString.lowercased()]) else { throw PrivateFile.invalid }
+        var saved = try DailyPreferences(run: run)
+        saved.keepDays = 30
+        try saved.save(root)
         let state = await live.succeed(request, idle: false) {
             began += live.active && gone && live.pausedByUser == paused ? 1 : 100
             let next = Summaries(live: live.root, memory: memory, instructions: { ("Write.", "test") }, choice: (saved: { true }, save: { _ in })) { _, input in
@@ -182,6 +185,8 @@ func checkHandover(in parent: URL) async throws {
         let sent = script.inputs.filter { $0.contains("`15min`") }.compactMap { input in [yesterday, today].firstIndex { input.contains("Time range: `" + SummaryInput.stamp($0)) } }
         try require(live.root.path == home.path + "/Mac History/Data.noindex/Records" && !files.fileExists(atPath: root.path))
         try require(began == 1 && state == (paused ? "paused" : "running"))
+        let restored = try DailyPreferences.load(live.root)
+        try require(live.preferences == saved && restored == saved)
         // It says that the update is done. That is no warning.
         try require(live.updateMessage.hasPrefix("更新完成") && !live.updateFailed && !live.warns)
         try require(sent == (paused ? [0] : [1, 0]))
@@ -278,6 +283,21 @@ func checkStaying(in parent: URL) async throws {
     live.instance = { _, _, _ in ({ false }, { true }) }
     live.access = .init(source: .inProcess(bundleIdentifier: "example.none", permissionProvider: { allowed }), read: { _ in allowed }, askForInterface: {}, askForKeys: { true })
     guard let request = DailyUpdate.Request(["123", "20", run.id.uuidString, UUID().uuidString.lowercased()]) else { throw PrivateFile.invalid }
+    // A broken retention setting must not become "keep forever". Leave
+    // both the old writer and the unreadable file alone.
+    let file = live.root.appendingPathComponent(DailyPreferences.filename)
+    let broken = Data("{".utf8)
+    try PrivateFile.create(broken, at:file)
+    let incoming = Live(parent:parent)
+    var askedToQuit = false, started = false
+    incoming.instance = { _, _, _ in ({ false }, { askedToQuit = true; return false }) }
+    incoming.access = live.access
+    let refused = await incoming.succeed(request, idle:false) { started = true }
+    let intact = try PrivateFile.read(file)
+    try require(refused == "error" && incoming.updateFailed && !incoming.readable &&
+                !askedToQuit && !started && !incoming.active && intact == broken)
+    try FileManager.default.removeItem(at:file)
+
     var waited: UInt64 = 0
     live.waitForExit = { waited += $0 }
     var connected = false
