@@ -418,9 +418,8 @@ private struct RecordRow: View, Equatable {
             a.matched?.id == b.matched?.id && a.matched?.field == b.matched?.field && a.group.hit.possibleRestore == b.group.hit.possibleRestore && a.english == b.english
     }
     private func inspect(_ event:Hit) {
-        let q = event.sec / 900
         if store.recordSelection != hit.id { store.selectRecord(hit.id) }
-        store.inspect(.raw, day:event.day, range:q..<q+1, target:event.id)
+        store.inspect(.raw, at:event)
     }
 
     var body: some View {

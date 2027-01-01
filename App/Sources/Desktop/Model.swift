@@ -190,6 +190,7 @@ final class DesktopStore {
     }
     func reload(_ parts: Parts = [.notes, .others, .manual]) {
         // One that is cut short is made up for by the next.
+        updateTime()
         due.formUnion(parts)
         reloadTask?.cancel()
         loading = true
@@ -221,7 +222,7 @@ final class DesktopStore {
                 versions.notes += 1
                 failure = L("无法读取摘要文件。请检查电脑历史的数据目录。","Couldn’t read summaries. Check your data folder.")
             }
-            updateTime(); loading = false
+            loading = false
             suggestionVersion += 1
             if due.contains(.others) { versions.records += 1; versions.statistics += 1 }
             due = []
@@ -287,10 +288,9 @@ final class DesktopStore {
         restoring = false; scrollTo(section.isEmpty ? "top" : section)
     }
     func evidence(_ n:Note,clips:Bool = false) {
-        let d = HistoryDay.offset(n.start), b = HistoryDay.offset(n.end)
-        inspect(clips ? .clips:.raw,day:d,range:nil)
+        inspect(clips ? .clips:.raw,day:offset(n.start),range:nil)
         term = ""
-        setSpan(d,HistoryDay.seconds(n.start),b,HistoryDay.seconds(n.end))
+        setSpan(n.start, n.end)
     }
     var length: Int { scale == .custom ? custom.distance + 1 : scale.days }
     var days: [Int] { Array(max(HistoryDay.oldest, day - length + 1) ... day) }

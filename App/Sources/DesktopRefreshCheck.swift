@@ -262,13 +262,19 @@ private func chosenCopyIsShown(_ place: URL) async throws -> [String] {
     try await at.until { counts(initial) }
     at.expect(counts(initial) && groups(original).allSatisfy { $0.rows.count == 1 }, "clipboard: turning off automatic items removes them from the groups")
     for hit in pair {
-        let calendar = Calendar.current, quarter = (calendar.component(.hour, from: hit.date) * 60 + calendar.component(.minute, from: hit.date)) / 15
-        store.inspect(.clips, day: day, range: quarter..<quarter + 1, target: hit.id)
+        store.inspect(.clips, at:hit)
         try await at.pass()
         let scope = RecordScope(store, true)
         at.expect(groups(scope).contains { $0.id == hit.id && $0.rows.count == (hit.possibleRestore ? 2 : 1) } && store.recordOpen(hit.id), "clipboard: the copy that was chosen is the one that is open")
         at.expect(store.records.pageIndex == 1 && store.source.groups(scope, store.records).contains { $0.id == hit.id }, "clipboard: on the page where it is")
     }
+    // During a clock change, opening the corresponding activity uses the
+    // same date origin as the clipboard, even before the next disk read.
+    store.updateTime(HistoryDay.date(1, relativeTo:store.today))
+    store.inspect(.raw, at:pair[1])
+    at.expect(store.interval.contains(pair[1].date) && store.target == pair[1].id,
+              "clipboard: viewing activity around midnight keeps the time of the chosen copy")
+    store.updateTime()
     return at.problems
 }
 
@@ -348,6 +354,14 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
         func visible() -> Bool { onSecondPage() && (0..<400).contains(at.depth(open.id) ?? -1) }
         try await at.until(visible)
         at.expect(visible() && opened(), "records: returning displays the same field and page")
+        if let parent = store.recordParent(of:open.id) {
+            store.selectRecord(parent.group)
+            let place = store.snapshot()
+            at.expect((at.depth(parent.group) ?? 0) < 0 && place.records.landing?.group == parent.group &&
+                      place.position?.row?.id != parent.group,
+                      "records: with the group heading above the window, save a child that is actually in view")
+            store.selectRecord(open.id)
+        } else { at.expect(false, "records: the open child has a group") }
         // A search result in another quarter evicts both the activity
         // index and this row's page. Returning cannot rely on either cache.
         let original = scope

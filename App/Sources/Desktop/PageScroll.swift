@@ -33,7 +33,13 @@ extension DesktopStore {
             let rows = trackRows ? visibleRows(in: scroll) : []
             // Keep a selected record in place if it is still in view.
             // Merely being selected is not a reason to return to it.
-            let row = rows.first { $0.id == landing } ?? rows.first
+            let row = rows.first { item in
+                guard item.id == landing else { return false }
+                // A container can cover the whole page long after its
+                // header has passed. Keep the visible child in that case.
+                return item.offset >= 0 || !(records.openGroups.contains(item.id) ||
+                    (page == .summary && item.id.hasPrefix("day")))
+            } ?? rows.first
             return ReadingPosition(y: y, row: row)
         }
     }

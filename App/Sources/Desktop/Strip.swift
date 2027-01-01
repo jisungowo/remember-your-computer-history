@@ -32,7 +32,7 @@ struct TimeHead: View {
                             } else {
                                 VStack(spacing: 8) {
                                     DatePicker("", selection:Binding(get:{ HistoryDay.date(store.day) },set:{
-                                        store.day = max(HistoryDay.oldest + store.length - 1,min(0,HistoryDay.offset($0)))
+                                        store.day = max(HistoryDay.oldest + store.length - 1,min(0,store.offset($0)))
                                         calendar = false
                                     }), in:HistoryDay.date(HistoryDay.oldest + store.length - 1)...HistoryDay.date(0),displayedComponents:.date)
                                         .datePickerStyle(.graphical).labelsHidden().environment(\.calendar,HistoryDay.calendar)
@@ -118,8 +118,7 @@ private struct StatisticsRange: View {
                 Button(L("查看统计","View Statistics")) {
                     guard start < end else { return }
                     close()
-                    store.setSpan(HistoryDay.offset(start),HistoryDay.seconds(start),
-                                  HistoryDay.offset(end),HistoryDay.seconds(end))
+                    store.setSpan(start, end)
                 }.disabled(start >= end || start >= Date()).keyboardShortcut(.defaultAction)
             }
         }.padding(16).frame(width:298)

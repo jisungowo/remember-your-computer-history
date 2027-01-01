@@ -50,7 +50,7 @@ extension DesktopStore {
         restoring = true
         byTopic = old.byTopic; openedTopics = old.openedTopics
         page = old.page; custom = old.custom; scale = old.scale
-        day = old.recordDate.map { HistoryDay.offset($0, relativeTo:today) } ?? old.day
+        day = old.recordDate.map(offset) ?? old.day
         range = old.range; exact = old.exact
         focus = old.focus; pointed.id = nil; query = old.query
         target = old.target; term = old.term; records = old.records
@@ -180,6 +180,14 @@ extension DesktopStore {
         leavePage()
         savedPages.removeValue(forKey:p)
         startPage(p,day:d,range:r)
+    }
+    func offset(_ date: Date) -> Int { HistoryDay.offset(date, relativeTo:today) }
+    func setSpan(_ start: Date, _ end: Date) {
+        setSpan(offset(start),HistoryDay.seconds(start),offset(end),HistoryDay.seconds(end))
+    }
+    func inspect(_ page: Page, at hit: Hit) {
+        let q = hit.sec / 900
+        inspect(page,day:offset(hit.date),range:q..<q+1,target:hit.id)
     }
     func inspect(_ p: Page, day d: Int, range r: Range<Int>?, target id: String? = nil) {
         let old = snapshot()

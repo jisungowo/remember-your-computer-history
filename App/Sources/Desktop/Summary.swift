@@ -447,8 +447,8 @@ struct ReaderView:View {
                 let end = segment.addingTimeInterval(600)
                 Button(HistoryDay.short(HistoryDay.offset(segment)) + "  " + HistoryDay.span(segment,end) + Words.summaries.viewRecords) {
                     store.readerSection = "para\(id)"
-                    store.inspect(.raw,day:HistoryDay.offset(segment),range:nil)
-                    store.setSpan(HistoryDay.offset(segment),HistoryDay.seconds(segment),HistoryDay.offset(end),HistoryDay.seconds(end))
+                    store.inspect(.raw,day:store.offset(segment),range:nil)
+                    store.setSpan(segment, end)
                 }.buttonStyle(.link)
             } else if name == "clipboard.jsonl" {
                 Button(Words.summaries.viewClipboard) {
