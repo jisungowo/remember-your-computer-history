@@ -614,35 +614,18 @@ private struct ClipText: View {
         defer { if !Task.isCancelled { busy = false } }
         do {
             if data == nil {
-                let detail = try await store.source.detail(hit.id)
+                let detail = try await store.source.detail(hit.id, clipboard: hit.reusable)
                 try Task.checkCancellation()
                 data = detail
             }
             guard hit.reusable, data?.hit.hidden == false else { return }
-            if start != range.lowerBound {
-                start = range.lowerBound
-                value = ""
-                position.visible = nil
+            guard let full = data?.values["clipboard"], full.unicodeScalars.count == total else {
+                throw DesktopQuery.Failure.invalid
             }
-            let limit = min(range.upperBound, total)
-            var offset = end
-            while offset < limit {
-                let page: String
-                if offset == 0, let cached = data?.values["clipboard"], cached.unicodeScalars.count >= min(Self.step, total) {
-                    page = cached
-                } else {
-                    let detail = try await RecordDetail.read(hit.ref, field: "clipboard", offset: offset)
-                    try Task.checkCancellation()
-                    guard let part = detail.values["clipboard"] else { throw DesktopQuery.Failure.invalid }
-                    page = part
-                }
-                let more = page.unicodeScalars.prefix(limit - offset)
-                guard !more.isEmpty else { throw DesktopQuery.Failure.invalid }
-                value.unicodeScalars.append(contentsOf: more)
-                offset += more.count
-            }
+            start = range.lowerBound
+            value = Query.excerpt(full, at: start, range.count).text
             if position.clipWindow != range { position.clipWindow = range }
-            position.visible = start..<offset
+            position.visible = start..<end
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }

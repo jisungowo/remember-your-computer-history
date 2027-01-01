@@ -244,9 +244,9 @@ struct RecordDetail {
         let source = raw["writer"] as? String ?? ""
         writer = hit.hidden || RecordDetail.redacted(source) ? "" : source
     }
-    static func read(_ query: Query, _ ref: String, field: String? = nil, offset: Int = 0) throws -> RecordDetail {
+    static func read(_ query: Query, _ ref: String, field: String? = nil, offset: Int = 0, entireField: Bool = false) throws -> RecordDetail {
         var session: Session?
-        let answer = try query.show(ref, field: field, offset: offset, entireField: false) { session = Session($0) }
+        let answer = try query.show(ref, field: field, offset: offset, entireField: entireField) { session = Session($0) }
         return try RecordDetail(answer, session: session)
     }
     static func read(_ ref: String, field: String? = nil, offset: Int = 0) async throws -> RecordDetail {
@@ -362,10 +362,17 @@ struct RecordDetail {
         }
         return groups
     }
-    func detail(_ ref: String) async throws -> RecordDetail {
-        if let value = detailCache[ref] { return value }
+    func detail(_ ref: String, clipboard: Bool = false) async throws -> RecordDetail {
+        if let value = detailCache[ref],
+           !clipboard || value.values["clipboard"]?.unicodeScalars.count == value.hit.fields["clipboard"] {
+            return value
+        }
         let ticket = generation, list = stamp
-        let result = try await RecordDetail.read(ref)
+        // The recorder already bounds clipboard entries. Verify the row
+        // once for the expanded view instead of replaying on every click.
+        let result = try await DesktopQuery.read { query in
+            try RecordDetail.read(query, ref, field: clipboard ? "clipboard" : nil, entireField: clipboard)
+        }
         try Task.checkCancellation()
         guard ticket == generation else { throw CancellationError() }
         // An unrelated expiry may have invalidated cached references.

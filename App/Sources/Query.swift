@@ -435,6 +435,7 @@ struct Query {
         var at = 0, number = 0, replay = LiveReplay(), found: (hit: Hit, row: Record, frame: LiveFrame?)?
         for line in Rows(data) {
             number += 1
+            if number.isMultiple(of: 64), cancelled() { throw CancellationError() }
             defer { at += line.count }
             guard line.last == 10, found == nil else { break }
             autoreleasepool {
@@ -457,8 +458,8 @@ struct Query {
         if let field, !texts.contains(where: { $0.name == field }) { throw Problem("field_absent") }
         var untrusted = row.claims, rest = [String: Int](), left = Self.room - Self.size(out) - Self.size(untrusted)
         for (name, text) in texts where field.map({ $0 == name }) ?? !Record.rebuilt.contains(name) {
-            // Copying a single field locally need not replay a whole
-            // session for each 4,000 characters. Keep public pages bounded.
+            // Local copies and expanded clipboard entries need not replay
+            // a session per 4,000 characters. Keep public pages bounded.
             if entireField && field != nil && offset == 0 {
                 untrusted[name] = Redaction.clean(text)
                 continue

@@ -152,7 +152,7 @@ func checkRefresh(in parent: URL) async throws {
 /// Spec: storage.md 删除
 @MainActor
 private func clipboardStays(_ place: URL) async throws -> [String] {
-    let long = (0..<300).map { "第 \($0) 段文字" }.joined(separator: "，")
+    let long = String(repeating: "test 👩🏽‍💻　", count: 495)
     let at = try Reading(place) { day in
         try day.session("10:00", "10:30", clips: (0..<38).map { clip(minute(10, $0 * 10), $0 == 20 ? long : "copied \($0)") })
     }
@@ -178,10 +178,14 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     at.expect(store.recordOpen(open.id) && !store.recordOpen(lower), "clipboard: each is closed by itself")
     guard let position = store.records.opened[open.id] else { throw PrivateFile.invalid }
     at.expect(position.visible == 0..<1200, "clipboard: the first part is visible")
-    position.clipWindow = 0..<2400
-    func opened() -> Bool { store.records.opened[open.id] === position && position.visible == 0..<2400 }
+    position.clipWindow = 0..<4800
+    func opened() -> Bool { store.records.opened[open.id] === position && position.visible == 0..<4800 }
     try await at.until(opened)
-    at.expect(opened(), "clipboard: the next part is visible")
+    at.expect(opened(), "clipboard: more than one query page of Unicode scalars is visible")
+    let full = try await store.source.detail(open.id, clipboard: true).values["clipboard"]
+    let tail = full.map { Query.excerpt($0, at: 3999, 801).text }
+    at.expect(full == long && tail == String(long.unicodeScalars.dropFirst(3999).prefix(801)),
+              "clipboard: crossing a page boundary preserves the original scalars")
     let row = at.top, depth = at.depth(row), height = at.height
     func same() -> Bool { at.top == row && abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 }
 
@@ -202,8 +206,8 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     try await at.comeBack()
     at.expect(groups().count == 44 && groups()[0].rows.count == 2 && store.recordOpen(groups()[0].id), "clipboard: an open one that is copied again stays open")
     at.y = 0
-    try await at.until { groups().first.flatMap { store.records.opened[$0.id] }?.visible == 0..<2400 }
-    at.expect(groups().first.flatMap { store.records.opened[$0.id] }?.visible == 0..<2400, "clipboard: a regrouped row still shows the expanded text")
+    try await at.until { groups().first.flatMap { store.records.opened[$0.id] }?.visible == 0..<4800 }
+    at.expect(groups().first.flatMap { store.records.opened[$0.id] }?.visible == 0..<4800, "clipboard: a regrouped row still shows the expanded text")
     try at.day.session("10:53", "10:54", clips: [clip("10:53:10", "newest")])
     try await at.comeBack()
     at.expect(at.y == 0 && groups().first?.hit.previewText == "newest", "clipboard: at the top the newest is in sight")
