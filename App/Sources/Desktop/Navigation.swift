@@ -51,8 +51,14 @@ extension DesktopStore {
     func snapshot(query: String? = nil) -> Location {
         let landing = reader == nil ? records.selection ?? anchor ?? target : (readerSection.isEmpty ? "top" : readerSection)
         let marker = reader == nil ? pageMarker : readerMarker
+        // Save the parent while the loaded index is still available. A visit
+        // to a different range can evict both the index and its child pages.
+        var saved = records
+        if (query ?? self.query).isEmpty, let landing, let parent = recordParent(of: landing) {
+            saved.landingGroup = parent
+        }
         return Location(page: page, scale: scale, custom: custom, day: day, range: range, exact: exact, focus: focus,
-                 query: query ?? self.query, target: page == .summary && reader == nil ? nil : target, term: term, records: records, toggles: readerToggles,
+                 query: query ?? self.query, target: page == .summary && reader == nil ? nil : target, term: term, records: saved, toggles: readerToggles,
                  parts: openParts, reader:reader, section:readerSection, search:search, anchor: !self.query.isEmpty && query == nil ? search.selection : landing,
                  byTopic:byTopic,openedTopics:openedTopics,readingY: marker?.enclosingScrollView?.contentView.bounds.origin.y)
     }
@@ -130,7 +136,8 @@ extension DesktopStore {
         }
     }
     func scrollTo(_ id: String) {
-        if let parent = recordParent(of: id) { records.landingGroup = parent }
+        if page == .raw, query.isEmpty, !records.openGroups.isEmpty, rowFrames[id] == nil,
+           let parent = recordParent(of: id) { records.landingGroup = parent }
         scrollID = id
         scrollTick += 1
     }

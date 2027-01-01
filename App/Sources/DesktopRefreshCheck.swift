@@ -340,6 +340,23 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
         func visible() -> Bool { onSecondPage() && (0..<400).contains(at.depth(open.id) ?? -1) }
         try await at.until(visible)
         at.expect(visible() && opened(), "records: returning displays the same field and page")
+        // A search result in another quarter evicts both the activity
+        // index and this row's page. Returning cannot rely on either cache.
+        let original = scope
+        store.records.landingGroup = nil
+        store.query = "later"
+        try await at.until { store.results.groups.first != nil }
+        if let other = store.results.groups.first?.hit {
+            store.openHit(other)
+            try await at.until { store.source.activity[original] == nil && store.source.activePages[other.id] != nil }
+            at.expect(store.source.activity[original] == nil && store.source.activePages[other.id] != nil, "records: inspecting a search result evicts the old list")
+            store.back()
+            store.closeSearch()
+            at.expect(store.records.landingGroup != nil, "records: the parent was saved before eviction")
+            try await at.until(visible)
+            try await at.pass(0.32)
+            at.expect(visible() && opened(), "records: returning from a cold range reveals the same page (\(at.depth(open.id) ?? -1))")
+        } else { at.expect(false, "records: the search in the next hour succeeded") }
         store.closeRecord(open.id)
         at.expect(!store.recordOpen(open.id), "records: closing the detail drops its reading position")
         return at.problems

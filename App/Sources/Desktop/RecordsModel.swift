@@ -507,7 +507,8 @@ struct RecordDetail {
             let counts = store.records.counts, before = Dictionary((activity[scope]?.activities ?? []).map { ($0.id, $0.count) }) { $1 }
             let opened = next.activities.compactMap { group -> (group: ActivityGroup, key: RecordScope, count: Int)? in
                 let key = group.scope(scope)
-                guard pages[key] != nil || reopen.contains(key) else { return nil }
+                guard store.records.openGroups.contains(group.id),
+                      pages[key] != nil || reopen.contains(key) || store.records.landingGroup == group.id else { return nil }
                 // The same rows as before stay in sight below the new ones.
                 let grown = before[group.id].map { group.count - $0 } ?? 0
                 return (group, key, (counts[group.id] ?? RecordsState.rawStep) + ((1...160).contains(grown) ? grown : 0))
@@ -595,8 +596,8 @@ extension DesktopStore {
     /// An offscreen child has no scroll destination until its lazy group
     /// is on screen. Only look through already loaded, expanded groups.
     func recordParent(of id: String) -> String? {
-        guard page == .raw, query.isEmpty, target == nil, id != "top", !id.hasPrefix("activity-"),
-              !records.openGroups.isEmpty, rowFrames[id] == nil else { return nil }
+        guard page == .raw, target == nil, id != "top", !id.hasPrefix("activity-"),
+              !records.openGroups.isEmpty else { return nil }
         let scope = RecordScope(self, false)
         let ref = id.hasPrefix("run-") ? String(id.dropFirst(4)) : id
         for group in source.activity[scope]?.activities ?? [] where records.openGroups.contains(group.id) {
@@ -662,8 +663,9 @@ extension DesktopStore {
             scrollTo(group.id)
         } else if copying {
             guard row != nil else { return false }
-            if recordOpen(hit.id), let field = source.activePages[hit.id]?.field {
-                source.copyField(hit, field, store:self)
+            if !scope.clips, let position = records.opened[hit.id] {
+                guard !hit.hidden, !position.field.isEmpty else { return false }
+                source.copyField(hit, position.field, store:self)
             } else if hit.reusable { copyClip(hit) }
             else if let field = hit.previewKey { source.copyField(hit,field,store:self) }
             else { return false }
