@@ -430,7 +430,10 @@ func checkKept(in root: URL) async throws {
     try require(again.isStuck && again.through == nil && torn.figures("10:00", "12:00") == same)
     // A line that says its time and no more is unreadable then, whatever it was. A line that does not even say that can be about any time of the day.
     func damage(_ change: (String) -> String) throws { try PrivateFile.replace(file, with: Data(String(decoding: good, as: UTF8.self).split(separator: "\n").enumerated().map { $0 == 1 ? change(String($1)) : String($1) }.joined(separator: "\n").utf8 + [10])) }
-    try damage { $0.replacingOccurrences(of: #""counts""#, with: #""count""#) }
+    for key in ["since", "files", "rows", "counts"] {
+        try damage { $0.replacingOccurrences(of: "\"\(key)\":", with: "\"missing\":") }
+        try require(torn.figures("10:15", "10:30").why() == ["900 stored_statistics_unreadable"])
+    }
     await run(keeper(torn, "23:00"))
     try require(torn.figures("10:15", "10:30").why() == ["900 stored_statistics_unreadable"] && torn.figures("10:30", "12:00").values == Statistics.figures(torn.live, root, Statistics.whole(Day.at("10:30"), Day.at("12:00"), now: Day.at("23:00"))!, now: Day.at("23:00")).values)
     _ = Erase.run(torn.live, Erase.everything, apply: true)

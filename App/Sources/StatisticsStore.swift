@@ -145,12 +145,25 @@ struct StatisticsStore: Sendable {
     /// Nil where it does not even say what time it is about.
     private static func quarter(_ row: [String: Any]) -> Quarter? {
         guard let begin = (row["start"] as? String).flatMap(Query.date).map(Limits.micros), begin == start(begin) else { return nil }
-        guard let minutes = row["away_after_minutes"] as? Int, let state = state(row, begin) else { return Quarter(start: begin, minutes: 0, state: .damaged) }
+        func damaged() -> Quarter { Quarter(start: begin, minutes: 0, state: .damaged) }
+        guard let minutes = row["away_after_minutes"] as? Int else { return damaged() }
         let basis = row["basis"] as? [String: Any]
-        return Quarter(start: begin, minutes: minutes, state: state, basis: .init(since: (basis?["since"] as? String).flatMap(Query.date).map(Limits.micros) ?? 0, files: basis?["files"] as? [String: Int] ?? [:], rows: basis?["rows"] as? Int ?? 0), counting: row["counting"] as? Int ?? 1)
+        let since = (basis?["since"] as? String).flatMap(Query.date).map(Limits.micros)
+        let files = basis?["files"] as? [String: Int], rows = basis?["rows"] as? Int
+        let state: State
+        if row["deleted"] as? Bool == true {
+            // A deletion marker deliberately has no counts or source files.
+            state = .deleted
+        } else {
+            guard since != nil, files != nil, rows != nil, let line = timeline(row, begin) else { return damaged() }
+            state = .kept(line)
+        }
+        return Quarter(start: begin, minutes: minutes, state: state,
+                       basis: .init(since: since ?? 0, files: files ?? [:], rows: rows ?? 0),
+                       counting: row["counting"] as? Int ?? 1)
     }
-    private static func state(_ row: [String: Any], _ begin: Int64) -> State? {
-        if row["deleted"] as? Bool == true { return .deleted }
+
+    private static func timeline(_ row: [String: Any], _ begin: Int64) -> Timeline? {
         func span(_ from: Any?, _ to: Any?) -> Range<Int64>? {
             guard let from = Sent.number(from), let to = Sent.number(to), (0...900).contains(from), (from...900).contains(to) else { return nil }
             return begin + Int64((from * 1_000_000).rounded()) ..< begin + Int64((to * 1_000_000).rounded())
@@ -162,7 +175,7 @@ struct StatisticsStore: Sendable {
             return out.count == list.count ? out : nil
         }
         func pair(_ one: [Any]) -> Range<Int64>? { one.count == 2 ? span(one[0], one[1]) : nil }
-        guard let basis = row["basis"] as? [String: Any], basis["files"] is [String: Int], basis["rows"] is Int, (basis["since"] as? String).flatMap(Query.date) != nil, let present = every(row["present"], pair), let away = every(row["away"], pair),
+        guard let present = every(row["present"], pair), let away = every(row["away"], pair),
               let shown = every(row["in_front"], { (item: [String: Any]) -> Timeline.Shown? in
                   guard let span = span(item["from"], item["to"]) else { return nil }
                   if let app = item["app"] as? String { return .init(span: span, front: .app(app, site: item["site"] as? String)) }
@@ -178,7 +191,7 @@ struct StatisticsStore: Sendable {
             guard let minute = item["minute"] as? Int64, (0..<15).contains(minute), let acts = item["acts"] as? [String: Int] else { return nil }
             for (name, count) in acts { line.acts[.init(minute: begin + minute * Timeline.minute, app: item["app"] as? String, name: name)] = count }
         }
-        return .kept(line)
+        return line
     }
 }
 
