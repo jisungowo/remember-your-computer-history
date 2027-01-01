@@ -452,6 +452,19 @@ final class DailyStatus {
         let (marked, held) = Clipboard.row(board)
         try require(!String(describing: marked).contains("hunter22") && marked["url"] == nil && gaps(held, "url").first?.reason == .excluded && marked["text"] as? String == "[REDACTED_SECRET]",
                     "no other part of a marked copy holds its secret")
+        // A file and ordinary text can be representations of the same copy.
+        let mixed = file("file:///tmp/example-document")
+        mixed.setString("sampleValue", forType: .string)
+        mixed.setString("", forType: .init(concealed))
+        mixed.setString("sampleValue", forType: .init(Clipboard.writer))
+        mixed.setString("", forType: .init("org.nspasteboard.sampleValue"))
+        board.clearContents()
+        guard board.writeObjects([mixed]) else { throw PrivateFile.invalid }
+        let (both, absent) = Clipboard.row(board)
+        try require(both["kind"] as? String == "clipboard.files" && both["count"] as? Int == 1 &&
+                    gaps(absent, "paths").first?.reason == .excluded && both["paths"] == nil && both["digest"] == nil &&
+                    !String(describing: both).contains("sampleValue"),
+                    "a marked file cannot repeat its accompanying text in the source or format")
         board.clearContents()
         for (type, value) in [(NSPasteboard.PasteboardType.string.rawValue, "hunter22"), (concealed, ""), (Clipboard.writer, "com.example.Passwords")] { board.setString(value, forType: .init(type)) }
         try require(Clipboard.row(board).body["writer"] as? String == "com.example.Passwords", "its writer stays")

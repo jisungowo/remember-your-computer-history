@@ -30,6 +30,31 @@ enum Clipboard {
         let files: [URL]
         let text: String?
         let name, address: String
+        // nil means a marked representation could not be checked.
+        let concealed: [String]?
+    }
+
+    /// A writer can repeat a protected value in a format name or source.
+    /// Check each text representation even when the file list takes precedence.
+    private static func protectedValues(_ items: [NSPasteboardItem], types: [String], files: [URL], text: String?) -> [String]? {
+        guard isHidden(types) else { return [] }
+        var values = Set<String>()
+        func add(_ raw: String) {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty { values.insert(value) }
+        }
+        if let text { add(text) }
+        let strings = items.filter { $0.types.contains(.string) }
+        if strings.isEmpty && text == nil && types.contains(NSPasteboard.PasteboardType.string.rawValue) { return nil }
+        for item in strings {
+            guard let value = item.string(forType: .string) else { return nil }
+            add(value)
+        }
+        for file in files {
+            add(file.path)
+            add(file.absoluteString)
+        }
+        return Array(values)
     }
 
     static func read(_ board: NSPasteboard) -> Contents? {
@@ -37,12 +62,15 @@ enum Clipboard {
         guard !types.isEmpty else { return nil }
         let holdsFiles = types.contains(NSPasteboard.PasteboardType.fileURL.rawValue)
         // The option does not keep everything else out.
-        let listed = (board.pasteboardItems ?? []).filter { $0.types.contains(.fileURL) }.count
+        let items = board.pasteboardItems ?? []
+        let listed = items.filter { $0.types.contains(.fileURL) }.count
         let files = holdsFiles ? (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL) : []
         let text = files.isEmpty ? board.string(forType: .string) : nil
         // Whoever writes can claim both of these.
         let name = board.string(forType: .init(writer)) ?? "", address = board.string(forType: .init(page)) ?? ""
-        return Contents(types: types, listed: listed, files: files, text: text, name: name, address: address)
+        let concealed = protectedValues(items, types: types, files: files, text: text)
+        return Contents(types: types, listed: listed, files: files, text: text, name: name, address: address,
+                        concealed: concealed)
     }
 
     static func row(_ board: NSPasteboard) -> (body: [String: Any], missing: [MissingPart]) {
@@ -56,13 +84,12 @@ enum Clipboard {
         let (types, listed, files) = (contents.types, contents.listed, contents.files)
         let hidden = isHidden(types), holdsFiles = types.contains(NSPasteboard.PasteboardType.fileURL.rawValue)
         let text = contents.text.map { hidden && !$0.isEmpty ? Redaction.secret : $0 }
-        // The same secret must not come in under another name.
-        let secret = hidden ? (contents.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let (name, address) = (contents.name, contents.address)
         var body: [String: Any], missing: [MissingPart] = []
         /// Masks, keeps what fits, and says how long it was.
         func cut(_ text: String, _ limit: Int, _ part: String) -> String {
-            let clean = secret.isEmpty || !text.contains(secret) ? Redaction.clean(text) : Redaction.secret
+            let protected = contents.concealed?.contains { text.contains($0) } ?? true
+            let clean = protected ? Redaction.secret : Redaction.clean(text)
             guard clean.utf8.count > limit else { return clean }
             missing.append(MissingPart(part, .overLimit, length: text.count))
             return shortened(clean, limit)
