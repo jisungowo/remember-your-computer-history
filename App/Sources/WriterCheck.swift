@@ -301,9 +301,6 @@ private func checkAssistants(in folder: URL, _ require: (Bool, Int) throws -> Vo
         let program = folder.appendingPathComponent(cli.command), writer = SummaryWriter.assistant(cli)
         let encoded = try JSONEncoder().encode(writer)
         try require(try JSONDecoder().decode(SummaryWriter.self, from: encoded) == writer && writer.id == cli.agent.rawValue && !writer.opensRecords, #line)
-        let old = Summaries.Agreed(enabled: false, writer: .codex, hasWriter: false)
-        let asked = SummaryOption.Asked(writer, .writer, from: old)
-        try require(asked?.next.enabled == true && [writer.name, writer.company, "剪贴板", "可能另收费"].allSatisfy { asked?.message.contains($0) == true }, #line)
         let around = cli.environment(["HOME": "/fake", "GITHUB_TOKEN": "xx", "COPILOT_GITHUB_TOKEN": "xx", "GH_TOKEN": "xx",
                                       "COPILOT_PROVIDER_API_KEY": "xx", "CURSOR_API_KEY": "xx", "XAI_API_KEY": "xx",
                                       "GROK_MODELS_BASE_URL": "xx", "GEMINI_API_KEY": "xx", "NODE_OPTIONS": "xx"])
@@ -516,7 +513,7 @@ private func checkChange(in root: URL, _ keys: Keys, _ secret: String, _ server:
     try require(first.chose == nil && !first.enabled && first.services.isEmpty, #line)
     let service = ModelService(name: "Mine", url: server.url, model: "m-1"), mine = SummaryWriter.service(service), asked = server.asked.count
     try require(keys.save("previous", for: server.url), #line)
-    guard let use = SummaryOption.Asked(mine, .writer, from: first.agreed, key: (secret, server.url)) else { throw PrivateFile.invalid }
+    let use = WriterAsk(mine, for: first, key: secret)
     try require(use.message.contains(service.host) && !use.message.contains(secret) && use.apply(to: first, confirmed: false) != nil, #line)
     try require(keys.read(server.url) == "previous" && first.chose == nil && !first.enabled && server.asked.count == asked, #line)
     try require(use.apply(to: first, confirmed: true) == nil && keys.read(server.url) == secret && first.enabled && first.chose == mine && !first.choose(mine, mine), #line)

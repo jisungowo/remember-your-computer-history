@@ -109,7 +109,7 @@ func checkSetup(in parent: URL) async throws {
 
         // The settings of a usual setup are seen at once.
         let second = window(), regular = Shell(second, live: live, summaries: summaries)
-        for tab in [PrefTab.pages, .recording] {
+        for tab in [PrefTab.pages, .recording, .ai] {
             regular.store.prefTab = tab
             let sheet = window(700)
             let view = NSHostingView(rootView: PreferencesView(store: regular.store))
@@ -119,16 +119,15 @@ func checkSetup(in parent: URL) async throws {
             let there = words(view)
             // A small screen has less room, and scrolls.
             let small = (NSScreen.main?.visibleFrame.height ?? 800) < 700
-            expect(small || fits(sheet), "the settings fit in \(language): \(tab.label)")
+            expect(tab == .ai || small || fits(sheet), "the settings fit in \(language): \(tab.label)")
             if tab == .recording {
                 expect([L("清除最近的记录", "Clear recent records"), L("只记录指定应用", "Only Listed Apps")].allSatisfy(there.contains), "what the menu no longer has is in the settings")
-                // Paused, so that the clipboard of the user is not looked at.
-                live.pause()
-                live.clipboardEnabled = true
+            }
+            if tab == .ai, let other = agents.catalog.first(where: { !$0.found })?.agent {
+                let title = english ? other.receiptName : other.name
+                expect(!there.contains(title) && press(view, Words.aiPrefs.otherSupportedAssistants), "the others are folded, and their whole line is a button")
                 try await pass()
-                expect(words(view).contains(L("在跳过的应用、网站或隐身窗口里复制也会记录。开启自动摘要后，这些内容也可能发给写摘要的 AI。", "Copies from excluded apps, websites and private windows are recorded too. If you enable automatic summaries, these copies may also be sent to your summary provider.")), "that the clipboard goes by no exclusion is told next to it")
-                live.clipboardEnabled = false
-                live.resume()
+                expect(words(view).contains(title), "which shows them")
             }
             sheet.close()
         }

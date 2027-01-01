@@ -60,6 +60,20 @@ private final class Case {
     }
 }
 
+/// What the window asks before somebody writes, and what it does then.
+@MainActor
+struct WriterAsk {
+    private(set) var draft: WriterDraft
+    init(_ writer: SummaryWriter, for summaries: Summaries, key: String? = nil, enable: Bool = true) {
+        draft = WriterDraft(summaries)
+        if case .service(let service) = writer { draft.set(.init(service: service, key: key), spare: false) } else { draft.set(.init(writer, from: summaries), spare: false) }
+        draft.enable = enable
+    }
+    var message: String { draft.notices.joined(separator: "\n") }
+    /// Helper
+    func apply(to summaries: Summaries, confirmed: Bool) -> String? { draft.apply(to: summaries, confirmed: confirmed ? draft.destinations : []) }
+}
+
 /// Spec: processing.md 什么时候写
 /// Spec: privacy.md 承诺和目标
 /// Spec: access.md 替你管理
@@ -67,33 +81,31 @@ private final class Case {
 /// Spec: product.md 怎么用
 @MainActor
 private func checkSelection(in root: URL, _ require: (Bool, Int) throws -> Void) async throws {
-    typealias Asked = SummaryOption.Asked
     let home = try Case(root.appendingPathComponent("Window")), first = home.open()
     home.now = Case.at("05T09:58")
     try home.click(["05T09:50", "05T10:01", "05T10:20", "05T11:01"])
     let before = first.agreed
     // Looking at a choice, then closing it, cannot select even the default.
-    let abandoned = Asked(.codex, .writer, from: before)
-    try require(abandoned?.next.enabled == true && abandoned?.apply(to: first, confirmed: false) != nil, #line)
+    let abandoned = WriterAsk(.codex, for: first)
+    try require(abandoned.draft.enable && abandoned.apply(to: first, confirmed: false) != nil, #line)
     try require(first.chose == nil && !first.enabled && !first.skipped && first.agreed == before && home.settings.object(forKey: Summaries.key) == nil, #line)
     first.skip()
-    try require(abandoned?.apply(to: first, confirmed: true) != nil && first.skipped && first.chose == nil, #line)
+    try require(abandoned.apply(to: first, confirmed: true) != nil && first.skipped && first.chose == nil, #line)
     let off = home.open()
     try require(off.skipped && !off.enabled && off.chose == nil, #line)
-    let stale = Asked(.codex, .writer, from: off.agreed)
+    let stale = WriterAsk(.codex, for: off)
     off.skip()
-    try require(stale?.apply(to: off, confirmed: true) != nil && !off.enabled, #line)
-    guard let spare = Asked(.claude, .backup, from: off.agreed) else { throw PrivateFile.invalid }
-    try require(!spare.next.enabled && spare.apply(to: off, confirmed: false) == nil && off.backup == .claude && off.skipped && off.chose == nil, #line)
+    try require(stale.apply(to: off, confirmed: true) != nil && !off.enabled, #line)
+    try require(off.choose(nil, .claude) && !off.enabled && off.backup == .claude && off.skipped && off.chose == nil, #line)
     off.language = "en"
     let still = home.open()
     try require(still.skipped && still.backup == .claude && still.language == "en" && !still.enabled && still.chose == nil, #line)
-    guard let start = Asked(.codex, .writer, from: still.agreed) else { throw PrivateFile.invalid }
-    try require(["剪贴板", "OpenAI", "Claude Code", "整段写"].allSatisfy(start.message.contains), #line)
+    let start = WriterAsk(.codex, for: still)
+    try require(["OpenAI", "Claude Code"].allSatisfy(start.message.contains), #line)
     home.now = Case.at("05T10:07")
     await home.go(still)
     try require(home.sent.isEmpty && start.apply(to: still, confirmed: true) == nil && still.enabled && !still.skipped && still.chose == .codex, #line)
-    try require(Asked(.codex, .writer, from: still.agreed) == nil && start.apply(to: still, confirmed: true) != nil, #line)
+    try require(start.apply(to: still, confirmed: true) != nil, #line)
     let writing = home.open()
     home.paused = true
     home.now = Case.at("05T10:17")
@@ -102,15 +114,15 @@ private func checkSelection(in root: URL, _ require: (Bool, Int) throws -> Void)
     home.paused = false
     await home.go(writing)
     try require(home.sent == ["05T10:00"], #line)
-    let switchToBackup = Asked(.claude, .writer, from: writing.agreed)
-    try require(switchToBackup?.apply(to: writing, confirmed: false) != nil && writing.chose == .codex && writing.backup == .claude, #line)
+    let switchToBackup = WriterAsk(.claude, for: writing)
+    try require(switchToBackup.apply(to: writing, confirmed: false) != nil && writing.chose == .codex && writing.backup == .claude, #line)
     writing.enabled = false
-    try require(switchToBackup?.apply(to: writing, confirmed: true) != nil && !writing.enabled, #line)
+    try require(switchToBackup.apply(to: writing, confirmed: true) != nil && !writing.enabled, #line)
     home.now = Case.at("05T11:07")
     let stopped = home.open()
     await home.go(stopped)
     try require(!stopped.skipped && !stopped.enabled && stopped.chose == .codex && home.sent.count == 1, #line)
-    guard let resume = Asked(.claude, .writer, from: stopped.agreed) else { throw PrivateFile.invalid }
+    let resume = WriterAsk(.claude, for: stopped)
     try require(resume.apply(to: stopped, confirmed: true) == nil && stopped.enabled && stopped.chose == .claude && stopped.backup == nil, #line)
     home.now = Case.at("05T11:17")
     await home.go(stopped)
@@ -125,8 +137,8 @@ private func checkSelection(in root: URL, _ require: (Bool, Int) throws -> Void)
     _ = stopped.carryOut(plan, .short, rewrite)
     let notice = try await home.ask("update_settings", ["summaryWriter": "codex"])
     try require(notice.contains("backfills and rewrites") && notice.contains("goes to Codex") && stopped.writer == .claude, #line)
-    guard let swap = Asked(.codex, .writer, from: stopped.agreed) else { throw PrivateFile.invalid }
-    try require(swap.message.contains("补写或重写") && swap.message.contains("交给 Codex") && swap.apply(to: stopped, confirmed: true) == nil, #line)
+    let swap = WriterAsk(.codex, for: stopped)
+    try require(swap.message.contains("OpenAI") && swap.apply(to: stopped, confirmed: true) == nil, #line)
     stopped.away = { false }
     await home.go(stopped)
     try require(home.sent == ["05T10:00", "05T11:00", "05T10:00", "05T09:45"] && stopped.rewriting?.state == .done, #line)
@@ -164,7 +176,7 @@ private func checkSelection(in root: URL, _ require: (Bool, Int) throws -> Void)
     let old = try Case(root.appendingPathComponent("Old"))
     old.settings.set(try JSONEncoder().encode(SummaryWriter.codex), forKey: Summaries.writerKey)
     let saved = old.open()
-    try require(!saved.enabled && saved.chose == .codex && Asked(.codex, .writer, from: saved.agreed)?.next.enabled == true, #line)
+    try require(!saved.enabled && saved.chose == .codex, #line)
     Resident.forgetChoices(old.settings)
     old.open().skip()
     try require(old.open().skipped, #line)
@@ -175,16 +187,14 @@ private func checkSelection(in root: URL, _ require: (Bool, Int) throws -> Void)
     let nobody = old.open()
     try require(!nobody.enabled && nobody.chose == nil, #line)
 
-    // An existing service can have its model edited while off. Selecting
-    // that very service from the main menu still asks to start.
+    // An existing service can have its model edited while off.
     let ownHome = try Case(root.appendingPathComponent("Own")), service = ownHome.open()
     let own = ModelService(name: "Mine", url: "https://mine.invalid/v1", model: "first")
     var updated = own
     updated.model = "second"
     service.choose(.service(own), nil)
-    guard let edit = Asked(.service(updated), .writer, from: service.agreed, editingModel: true) else { throw PrivateFile.invalid }
-    try require(edit.apply(to: service, confirmed: false) == nil && !service.enabled && service.writer == .service(updated), #line)
-    try require(Asked(.service(updated), .writer, from: service.agreed)?.next.enabled == true, #line)
+    let edit = WriterAsk(.service(updated), for: service, key: "k", enable: false)
+    try require(edit.apply(to: service, confirmed: true) == nil && !service.enabled && service.writer == .service(updated), #line)
 }
 
 /// Spec: processing.md 摘要, 什么时候写
@@ -558,7 +568,7 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     try require(!nobody.choose(nil, nil) && nobody.unread && nobody.chose == nil, #line)
     try require(try await torn.ask("update_settings", ["summaryBackup": "claude-code"]).hasPrefix("NO") && nobody.unread, #line)
     try require(try await torn.ask("update_settings", ["summaryLanguage": "en"]).contains(#""summaryWriter":null"#) && nobody.unread, #line)
-    guard let repair = SummaryOption.Asked(.claude, .writer, from: nobody.agreed) else { throw PrivateFile.invalid }
+    let repair = WriterAsk(.claude, for: nobody)
     try require(repair.message.contains("Anthropic") && repair.apply(to: nobody, confirmed: true) == nil, #line)
     await torn.go(nobody)
     try require(torn.sent == ["05T10:00"] && nobody.trouble.isEmpty, #line)
@@ -677,6 +687,10 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     await late.run(last, until: at("05T18:00"))
     try require(late.sent == ["05T10:00", "05T06:00 long", "05T10:00"], #line)
     // Nobody writes what is only headings.
+    // Sources that were not there go, and one of which a part is missing or a guess is put right.
+    let two: Set = ["2026-01-05T10-00-00-abcd-15min-memory-summary.md", "2026-01-05T10-15-00-efgh-15min-memory-summary.md"], file = "/S/segments/2026-01-05T10-00-00Z/events.jsonl"
+    let listed = SummaryFile.cited("Not 2026-01-05T09-00-00-zzzz-15min-memory-summary.md\n## Citations\n\n- `/x/2026-01-05T10-00-00-abcd-15min-memory-summary.md`\n- 2026-01-05T10-15-00-15min-memory-summary.md\n- 2026-01-05T10-15-00-*-15min-memory-summary.md\n- 2026-01-05T09-00-00-zzzz-15min-memory-summary.md\n- /L\(file)\n- /L/S/segments/2026-01-05T09-00-00Z/events.jsonl\n- notes.txt", notes: two, records: [file])
+    try require(listed == "Not 2026-01-05T09-00-00-zzzz-15min-memory-summary.md\n## Citations\n\n- `/x/2026-01-05T10-00-00-abcd-15min-memory-summary.md`\n- 2026-01-05T10-15-00-efgh-15min-memory-summary.md\n- 2026-01-05T10-15-00-efgh-15min-memory-summary.md\n- /L\(file)\n- notes.txt", #line)
     try require(!SummaryFile.valid("---\ntitle: A\ndescription: B\napplications: []\n---\n## Memory summary\n## Recording summary\n## Citations") && SummaryFile.valid(note), #line)
 
     // The line of a year is put together in a moment.

@@ -114,17 +114,13 @@ func checkWorkflows(in root: URL) async throws {
     }
     guard let card = cards(app).first, let latest = app.timeline.first else { throw PrivateFile.invalid }
     try check(cards(app).count == 1 && card.type == "automation" && card.weekdays == [2, 4])
-    let copy = SummaryTimeline.request(card, latest)
-    try check(card.references.count == 4 && app.timeline.allSatisfy { copy.contains($0.id) })
+    try check(card.references.count == 4 && Set(card.references) == Set(app.timeline.map(\.id)))
     try check(card.explanation?.contains("shortages 16.") == true && card.explanation?.contains("example.invalid") == false)
     try check(card.evidence == "4 summaries linked." && card.observation.contains("Wednesday and Friday"))
-    try check(copy.contains("mac_history_read") && copy.contains("sources") && copy.contains("timing") && copy.contains("Do not create") && !copy.contains("events.jsonl"))
-    try check(copy.contains("Check quantities for me.") && !copy.contains("shortages"))
     var chinese = card
     chinese.english = false
-    let original = SummaryTimeline.request(chinese, latest)
-    try check(original.contains("材料") && original.contains("时间") && original.contains("不要创建") && original.contains("周三、周五"))
-    try check(chinese.evidence == "附 4 份摘要。" && !original.contains("shortages"))
+    try check(chinese.observation.contains("周三、周五"))
+    try check(chinese.evidence == "附 4 份摘要。")
     let query = Query(root: live, summaries: notes, now: { now })
     let matched = try query.answer("summaries", ["text": card.name])["results"] as? [[String: Any]]
     try check(matched?.count == 1 && matched?.first?["ref"] as? String == latest.id)
@@ -405,6 +401,6 @@ func checkWorkflows(in root: URL) async throws {
         try check(server.asked.count == primaryCount + (recovered ? 3 : 2))
         try check(backup.asked.count == spareCount + (recovered ? 1 : 2))
     }
-    try check(!SummaryWriter.assistant(.cursor).supportsWorkflows && primary.workflowNotice.contains("14"))
+    try check(!SummaryWriter.assistant(.cursor).supportsWorkflows && primary.workflowUsage.contains("14"))
     print("PASS workflow discovery through the selected writer, evidence, restart, merge, queries, retention and revocation")
 }

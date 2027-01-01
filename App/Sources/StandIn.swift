@@ -47,9 +47,10 @@ enum StandIn {
             beat()
         }
         func beat() { if let (file, value) = told { write(file, value.merging(["updatedAt": ISO8601DateFormatter().string(from: Date())]) { _, new in new }) } }
-        func answer(_ step: String, _ state: String, _ previous: String? = nil, build own: Int? = nil) {
+        func answer(_ step: String, _ state: String, _ previous: String? = nil, build own: Int? = nil, stayed: Bool = false) {
             var value: [String: Any] = ["state": state, "pid": Int(getpid()), "appBuild": own ?? build]
             value["previousRunID"] = previous
+            if stayed { value["stayed"] = true }
             write(place.updates.appendingPathComponent(step + ".json"), value)
         }
         switch given.first {
@@ -58,6 +59,7 @@ enum StandIn {
             guard given.count == (recording ? 5 : 4), let old = Int32(given[1]), let step = given.last else { exit(2) }
             let previous = recording ? given[3] : nil
             if behaviour == "refuses" { answer(step, "error", previous); exit(0) }
+            if behaviour == "sees it stay" { answer(step, "error", previous, stayed: true); exit(0) }
             kill(old, SIGTERM)
             while kill(old, 0) == 0 { usleep(20_000) }
             DataFolder.move(in: place.base)

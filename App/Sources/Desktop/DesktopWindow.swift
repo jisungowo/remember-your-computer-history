@@ -188,7 +188,7 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
         if !store.query.isEmpty || store.finding { store.closeSearch() }
         else if store.page == .ai && store.composer.editing { store.finishQuestion() }
         else if !store.history.isEmpty { store.back() }
-        else if store.records.selection != nil { store.records.deselect() }
+        else if let id = store.records.selection { store.records.opened.remove(id); store.records.selection = nil }
         else if store.range != nil || store.focus != nil { store.range = nil; store.focus = nil }
         else { return e }
         return nil

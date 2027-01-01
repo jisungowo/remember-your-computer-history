@@ -13,6 +13,9 @@ func sessionCheck(_ test: String) async throws {
         try checkUpdate(in: parent)
         try checkMove(in: parent)
         try await checkHandover(in: parent.appendingPathComponent("Handover"))
+        try await checkStaying(in: parent.appendingPathComponent("Staying"))
+        try await checkQuit()
+    case "quit-sheet", "quit-alert": try await openSomething(alert: test == "quit-alert")
     case "daily-scope": try checkDailyScope(parent: parent)
     case "bounds": try await checkBounds(in: parent)
     case "summaries": try await checkSummaries(in: parent)
@@ -36,6 +39,8 @@ func sessionCheck(_ test: String) async throws {
     case "query": try checkQuery(in: parent)
     case "statistics":
         try await checkStatistics(in: parent)
+        try checkAway(in: parent.appendingPathComponent("Away"))
+        try await checkRecount(in: parent.appendingPathComponent("Recount"))
         try await checkKept(in: parent.appendingPathComponent("Kept"))
         try await checkFigures(in: parent.appendingPathComponent("Figures"))
     case "install": try checkInstall(in: parent)
@@ -224,15 +229,15 @@ private func checkAccess(_ parent: URL) async throws {
     try require(asked.isEmpty && icon() == fine && !started.needsAccessibility && started.routes["interface"] == "recording" && started.current == session, "and once it is back all is well again")
     // The window in front does not answer, or there is none.
     func health() -> [String: Any] { session.flatMap { try? Data(contentsOf: started.root.appendingPathComponent($0.uuidString + "/health.json")) }.flatMap(Records.row) ?? [:] }
-    for (why, name, state, limited) in [(Unread.failing, "unreadable", "limited", true), (.noWindow, "noWindow", "running", false)] {
+    for (why, name, state, told) in [(Unread.failing, "unreadable", "limited", true), (.noWindow, "noWindow", "running", false)] {
         unread = why
         try await wait { (health()["routes"] as? [String: String])?["interface"] == name }
-        try require(started.routes["interface"] == name && started.routes["mouse"] == "recording" && started.routes["typing"] == "recording" && health()["state"] as? String == state && started.limited == limited &&
-                    ((started.report["problems"] as? [String])?.contains { $0.contains("cannot be read") } == true) == limited && !started.note.isEmpty && icon() == fine && asked.isEmpty,
-                    "\(name) is told as it is, and the other routes go on")
+        try require(started.routes["interface"] == name && started.routes["mouse"] == "recording" && started.routes["typing"] == "recording" && health()["state"] as? String == state && !started.limited &&
+                    ((started.report["problems"] as? [String])?.contains { $0.contains("cannot be read") } == true) == told && started.note.isEmpty && icon() == fine && asked.isEmpty,
+                    "\(name) is told to an Agent as it is, not to the user, and the other routes go on")
     }
     unread = nil
-    try await wait { started.note.isEmpty }
+    try await wait { (health()["routes"] as? [String: String])?["interface"] == "recording" }
     try require(started.routes["interface"] == "recording" && health()["state"] as? String == "running" && started.note.isEmpty, "and no longer than it lasts")
     started.finish()
     // Only the start of the app asks.

@@ -278,6 +278,7 @@ final class PressPins: @unchecked Sendable {
     private let secure: () -> Bool
     private let ready: @MainActor () -> Void
     private let report: @MainActor (PinCheck) -> Void
+    private let pasting: @MainActor () -> Void
     private let lock = NSLock()
     private var entries: [UInt64: Entry] = [:]
     private var order: [UInt64] = []
@@ -315,7 +316,8 @@ final class PressPins: @unchecked Sendable {
     private let known: KnownPages
 
     init(policy: Policy, inline: Bool = false, known: KnownPages = KnownPages(), ready: @escaping @MainActor () -> Void,
-         report: @escaping @MainActor (PinCheck) -> Void, secure: (() -> Bool)? = nil) {
+         report: @escaping @MainActor (PinCheck) -> Void, pasting: @escaping @MainActor () -> Void = {}, secure: (() -> Bool)? = nil) {
+        self.pasting = pasting
         self.policy = policy
         self.known = known
         self.secure = secure ?? (inline ? { false } : { Self.secureInput })
@@ -448,6 +450,8 @@ final class PressPins: @unchecked Sendable {
     /// Without an application the event was seen in the whole session.
     func receive(_ type: CGEventType, _ event: CGEvent, app: AppInfo?) {
         if type == .keyDown {
+            // A tool can put its text there, paste it and put back what was there, all in a moment.
+            if event.getIntegerValueField(.keyboardEventKeycode) == 9, event.flags.contains(.maskCommand) { onMain { [pasting] in pasting() } }
             if let app { receive(Key(event), app: app) }
         } else if type == .scrollWheel { receive(Wheel(event), app: app) } else { receive(Sample(event, type: type), app: app) }
     }

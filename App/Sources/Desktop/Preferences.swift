@@ -177,8 +177,11 @@ struct PreferencesView: View {
             }
         }.padding(18).frame(width:SettingsSize.width)
         .background { Button("") { store.dialog = nil }.keyboardShortcut(.cancelAction).opacity(0) }
-        .onAppear { keeper = live.keeper() }
-        .onChange(of: live.outside) { keeper = live.keeper() }
+        // Asking launchd takes a moment.
+        .task(id: live.outside) {
+            let ask = live.keeper
+            keeper = await Task.detached { ask() }.value
+        }
     }
 
     private var general: some View {
@@ -205,23 +208,14 @@ struct PreferencesView: View {
             Toggle(name,isOn:Binding(get:{enabled},set:change)).labelsHidden().toggleStyle(.switch).controlSize(.small)
         }
     }
-    /// What the two switches do not say by themselves.
-    private var clipboardNote: String {
-        live.clipboardEnabled ? L("在跳过的应用、网站或隐身窗口里复制也会记录。开启自动摘要后，这些内容也可能发给写摘要的 AI。","Copies from excluded apps, websites and private windows are recorded too. If you enable automatic summaries, these copies may also be sent to your summary provider.")
-            : L("复制的内容如果显示在屏幕上，仍会随界面记下。","Copied text that shows on screen is still recorded with the window.")
-    }
-
     @ViewBuilder private var recording: some View {
         if live.readable {
-            VStack(alignment:.leading,spacing:Look.compact) {
-                Box {
-                    toggle(Words.prefs.computerActivity,live.computer) { value in
-                        live.edit { $0.computer = value }
-                    }
-                    Line()
-                    toggle(Words.common.clipboard,live.clipboardEnabled) { value in live.edit { $0.clipboard = value } }
+            Box {
+                toggle(Words.prefs.computerActivity,live.computer) { value in
+                    live.edit { $0.computer = value }
                 }
-                Text(clipboardNote).font(Look.meta).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).padding(.horizontal,Look.inset)
+                Line()
+                toggle(Words.common.clipboard,live.clipboardEnabled) { value in live.edit { $0.clipboard = value } }
             }
             Box {
                 SettingRow(title:live.everyApp ? L("跳过的应用","Excluded Apps") : L("只记录指定应用","Only Listed Apps"),
@@ -271,7 +265,7 @@ struct PreferencesView: View {
                     }
                     Button(Words.common.cancel,role:.cancel) {}
                 } message: {
-                    Text(L("将覆盖无法读取的设置。电脑操作与剪贴板保持关闭，原始记录永久保留。请核对跳过名单后再开启。","Replaces the unreadable settings. Both recording switches stay off and existing records are kept. Check exclusions before turning recording on."))
+                    Text(L("跳过名单会恢复默认，记录不会删。重设后要自己打开记录。","Exclusions go back to the default and your records are kept. Turn recording on again afterwards."))
                 }
         }
         if !live.updateMessage.isEmpty {

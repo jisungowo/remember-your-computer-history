@@ -14,9 +14,6 @@ struct AwayRule: Codable, Equatable, Hashable, Sendable {
     var text: String {
         "Somebody counts as present from every input (a key, a click, scrolling, moving the pointer) until \(minutes) minutes after it, and as away beyond that, or while the Mac is locked, asleep, its screen is off or another account has it. Reading or watching for longer without any input counts as away. The timer behind this cannot tell a person from a program, so what an AI or another program does on this Mac can count as presence; it is left out only where it can be told apart. That a locked, dark or switched Mac means away is an estimate that nobody uses this account then. An application has the time that its window was in front while somebody was present."
     }
-    var said: String {
-        "按操作估计：每次按键、点击、滚动或移动指针以后的 \(minutes) 分钟算在，再久没有操作就算离开；锁屏、熄屏、睡眠、切换用户按没在用这个账户算，也算离开。看视频、长时间阅读没有操作，会算成离开。计时分不出人和程序，AI 或别的程序在操作时，可能算成你在。应用的时间是你在的时候它的窗口在最前面多久。"
-    }
 }
 
 /// Ranges of time, in order and apart from each other.
@@ -118,7 +115,7 @@ struct Timeline: Equatable, Sendable {
 enum Statistics {
     /// Told apart, so that nobody takes one for the other: a copy is the
     /// command, and what the clipboard did has a name of its own.
-    static let clipboard = "clipboard", missed = "clipboard_missed", unrecorded = "unrecorded", posted = "sent_by_programs"
+    static let clipboard = "clipboard", missed = "clipboard_missed", unrecorded = "unrecorded", posted = "sent_by_programs", pasted = "paste_by_programs"
 
     /// What came of a time, and what it was made from.
     struct Made: Sendable {
@@ -339,7 +336,8 @@ enum Statistics {
             guard row.kind.hasPrefix("mouse.") || row.kind.hasPrefix("keyboard.") else { return }
             let program = ((row.body["input"] as? [String: Any])?["sourceProcess"] as? NSNumber)?.int64Value ?? 0
             if program == 0 { facts.inputs.append(row.seen.from ..< row.seen.to) } else { act(row.seen.from, row.app, posted) }
-            let name = ["input": "typing", "submit": "return"][row.action] ?? row.action
+            // A tool that puts in text by pasting it is no paste of the user.
+            let name = program != 0 && row.action == "paste" ? pasted : ["input": "typing", "submit": "return"][row.action] ?? row.action
             act(row.seen.from, row.app, name)
             if name == "typing" { act(row.seen.from, row.app, "typed_characters", (row.texts.first { $0.name == "input" }?.text ?? "").count) }
         }

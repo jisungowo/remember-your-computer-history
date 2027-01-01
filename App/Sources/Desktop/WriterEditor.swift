@@ -116,8 +116,8 @@ struct WriterServiceEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Look.section) {
             Text(spare ? Words.provider.backupAi : Words.provider.primaryAi).font(Look.readingTitle)
-            Text(L("密钥只存在这台 Mac 的钥匙串里，只发给这个服务。",
-                   "Your key stays in this Mac’s Keychain and is sent only to this service."))
+            Text(L("密钥存在这台 Mac 的钥匙串里。",
+                   "Your key is stored in this Mac’s Keychain."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
                 GridRow {

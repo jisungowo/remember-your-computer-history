@@ -42,10 +42,17 @@ func lightChecks(_ app: FixtureApplication) throws {
         }
         settle(1.5)
         let typing = Counted.asked
+        var pastes = 0
+        session.pasting = { pastes += 1 }
+        send(.keyDown, try specKey(8, "c", .maskCommand))
+        send(.keyDown, try specKey(9, "v"))
+        let none = pastes
+        send(.keyDown, try specKey(9, "v", .maskCommand))
         try session.stop()
         let edits = sink.events.filter { $0.body["editor"] != nil }
         try check("a window is gone through once (\(whole)), and typing asks nothing of its other parts (\(typing))", whole >= 150 && typing == 0)
+        try check("a paste is told at once, before the clipboard is another again", none == 0 && pastes == 1)
         try check("what was typed and what the field holds are recorded all the same",
-                  sink.typed == ["ab"] && edits.last?.body["editor"]?["value"] == .string("one ab"))
+                  sink.typed == ["abv"] || sink.typed == ["ab", "v"] && edits.last?.body["editor"]?["value"] == .string("one ab"))
     }
 }

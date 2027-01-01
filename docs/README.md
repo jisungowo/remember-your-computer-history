@@ -22,6 +22,5 @@
 
 | 文档 | 内容 |
 |---|---|
-| [contributing.md](contributing.md) | 参与开发的细则：文档怎么分、spec 怎么写、代码、测试、提交 |
 | [code.md](code.md) | 代码怎么分工、放在哪里 |
 | [decisions/](decisions/README.md) | 技术取舍和理由 |

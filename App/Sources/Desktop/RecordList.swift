@@ -171,7 +171,7 @@ private struct RecordList: View {
     private func turn(_ diff:Int) {
         store.records.pendingQuarter = nil
         store.records.pageIndex = max(0,index + diff)
-        store.records.selection = "page"; store.records.expanded = false
+        store.records.selection = "page"
         store.scrollTo("top")
     }
     private func pager(_ next:Bool,pages:Int? = nil) -> some View {
@@ -374,18 +374,31 @@ private struct RecordRows:View {
                 }.font(.callout).padding(.horizontal,Look.inset).frame(height:29).background(Color.primary.opacity(0.025))
             }
             let preview = group.rows.lazy.compactMap { source.previews[$0.groupKey] }.first ?? ""
-            RecordRow(store:store,group:group,preview:preview,clips:clips).destination(group.id,store)
+            RecordRow(store:store,group:group,preview:preview,clips:clips).equatable().destination(group.id,store)
         }
     }
 }
 
-private struct RecordRow: View {
-    @ObservedObject var store: DesktopStore
+/// 和 SummaryRow 一样，只在自己用到的几项变了时重画。
+private struct RecordRow: View, Equatable {
+    let store: DesktopStore
     let group: RecordGroup, preview: String, clips: Bool
+    private let selected: Bool, open: Bool, term: String, matched: Hit?, english: Bool
     private var hit: Hit { group.hit }
-    private var selected: Bool { store.recordSelection == group.id }
-    private var open: Bool { group.isRun ? store.records.unfolded.contains(group.id) : store.recordOpen(hit.id) }
-    private var term: String { store.target == hit.id ? store.term : "" }
+    init(store: DesktopStore, group: RecordGroup, preview: String, clips: Bool) {
+        (self.store, self.group, self.preview, self.clips) = (store, group, preview, clips)
+        let hit = group.hit
+        selected = store.recordSelection == group.id
+        let open = group.isRun ? store.records.unfolded.contains(group.id) : store.recordOpen(hit.id), term = store.target == hit.id ? store.term : ""
+        (self.open, self.term) = (open, term)
+        matched = store.records.match.flatMap { $0.id == hit.id && open && !term.isEmpty ? $0 : nil }
+        english = isEnglish
+    }
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.group.id == b.group.id && a.group.hit.id == b.group.hit.id && a.group.rows.count == b.group.rows.count && a.group.rows.last?.id == b.group.rows.last?.id &&
+            a.preview == b.preview && a.clips == b.clips && a.selected == b.selected && a.open == b.open && a.term == b.term &&
+            a.matched?.id == b.matched?.id && a.matched?.field == b.matched?.field && a.hit.possibleRestore == b.hit.possibleRestore && a.english == b.english
+    }
     private func inspect(_ event:Hit) {
         let q = event.sec / 900
         if store.recordSelection != hit.id { store.selectRecord(hit.id) }
@@ -393,48 +406,51 @@ private struct RecordRow: View {
     }
 
     var body: some View {
+        Group { if clips { clip } else { raw } }.contextMenu {
+            if hit.reusable { Button(hit.copyLabel) { store.copyClip(hit) } }
+            if clips && !hit.hidden { Button(Words.history.showActivityAtThisTime) { inspect(hit) } }
+            if group.isRun { Button(open ? Words.history.collapseRecords : Words.history.expandRecords) { store.toggleRun(group) } }
+            else { Button(Words.history.copyReference) { store.copy(hit.ref,Words.history.referenceCopied) } }
+        }
+    }
+
+    private var raw: some View {
         VStack(alignment:.leading,spacing:0) {
             Hover { over in
-                HStack(spacing:4) {
-                    Button {
-                        if group.isRun { store.toggleRun(group) }
-                        else { store.selectRecord(hit.id,toggle:true) }
-                    } label: {
-                        Group {
-                            if clips { clipHeader } else { rawHeader }
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                        .accessibilityValue(open ? Words.history.expanded : Words.history.collapsed)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    if clips { ClipCopy(store:store,clip:hit,active:over || selected) }
-                }.padding(.leading,Look.inset).padding(.trailing,clips ? Look.inset-3 : Look.inset)
-                    .padding(.vertical,clips ? Look.compact : 5).background(rowTint(selected,over))
-            }.contextMenu {
-                if hit.reusable { Button(hit.copyLabel) { store.copyClip(hit) } }
-                if clips && !hit.hidden { Button(Words.history.showActivityAtThisTime) { inspect(hit) } }
-                if group.isRun { Button(open ? Words.history.collapseRecords : Words.history.expandRecords) { store.toggleRun(group) } }
-                else { Button(Words.history.copyReference) { store.copy(hit.ref,Words.history.referenceCopied) } }
+                Button {
+                    if group.isRun { store.toggleRun(group) }
+                    else { store.selectRecord(hit.id,toggle:true) }
+                } label: { rawHeader.contentShape(Rectangle()) }.buttonStyle(.plain)
+                    .accessibilityValue(open ? Words.history.expanded : Words.history.collapsed)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .padding(.horizontal,Look.inset).padding(.vertical,5).background(rowTint(selected,over))
             }
             if open && !group.isRun {
-                RecordInspector(store:store,hit:hit,term:term,clips:clips).id("detail-" + hit.id)
-                if clips && !hit.hidden {
-                    HStack(spacing:10) {
-                        if group.rows.count > 1 {
-                            Menu(Words.history.allGrouprowscountEntries(groupRowsCount: "\(group.rows.count)")) {
-                                ForEach(group.rows) { event in
-                                    Button(HistoryDay.clocks(event.sec) + "　" + App.name(event.app)) { inspect(event) }
-                                }
-                            }.controlSize(.small).fixedSize().help(Words.history.showActivityForEachClipboardEntry)
-                        }
-                        Spacer()
-                        Button(Words.history.showActivityAtThisTime) { inspect(hit) }.buttonStyle(.link)
-                    }.font(.callout).padding(.horizontal, Look.inset).padding(.bottom,9)
-                }
+                RecordInspector(store:store,hit:hit,term:term).id("detail-" + hit.id)
             }
         }
     }
 
-    private var clipHeader: some View {
+    /// 点开时文字留在原处，往下长开。打开后点文字是选字，点箭头才收起。
+    private var clip: some View {
+        let toggle = { store.selectRecord(hit.id,toggle:true) }
+        return Hover { over in
+            HStack(alignment:.top,spacing:4) {
+                if open { clipLine } else {
+                    Button(action:toggle) { clipLine.contentShape(Rectangle()) }.buttonStyle(.plain)
+                        .accessibilityValue(Words.history.collapsed).accessibilityAddTraits(selected ? .isSelected : [])
+                }
+                ClipCopy(store:store,clip:hit,active:over || selected)
+                Button(action:toggle) {
+                    Image(systemName:open ? "chevron.down" : "chevron.right").font(.system(size:9,weight:.medium))
+                        .foregroundStyle(.secondary).frame(width:18,height:24).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(open ? Words.history.collapse : L("展开","Expand"))
+            }.padding(.leading,Look.inset).padding(.trailing,Look.inset-6)
+                .padding(.vertical,Look.compact).background(rowTint(selected,over || open))
+        }
+    }
+
+    private var clipLine: some View {
         HStack(alignment:.top,spacing:8) {
             if hit.hidden {
                 Image(systemName:"lock").foregroundStyle(.secondary).frame(width:17,height:17)
@@ -443,36 +459,16 @@ private struct RecordRow: View {
                 Icon(app:hit.app,size:17).padding(.top,1).help(hit.app.isEmpty ? Words.history.unknownApp2 :
                     Words.history.appWasActiveADifferentApp(app: "\(app)"))
             }
-            VStack(alignment:.leading,spacing:3) {
-                if open {
-                    HStack(spacing:7) {
-                        Text(hit.hidden ? Words.history.hiddenContent : hit.app.isEmpty ? Words.history.unknownApp2 : Words.history.activeApp + App.name(hit.app)).lineLimit(1)
-                        if !hit.secondaryLabel.isEmpty { Text(hit.secondaryLabel) }
-                        if hit.truncated { Text(Words.history.partial) }
-                        if group.rows.count > 1 { Text(Words.history.grouprowscount(groupRowsCount: "\(group.rows.count)")) }
-                    }.font(.callout).foregroundStyle(.secondary)
-                } else if hit.file && !preview.isEmpty && hit.count <= 1 {
-                    let file = preview as NSString
-                    HStack(spacing:5) {
-                        Image(systemName:"doc").foregroundStyle(.secondary).font(.caption)
-                        marked(file.lastPathComponent,term).lineLimit(1).truncationMode(.middle)
-                    }
-                    marked(file.deletingLastPathComponent,term).font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                } else {
-                    marked(preview.isEmpty ? hit.placeholder : preview,term)
-                        .foregroundStyle(preview.isEmpty ? Color.secondary : .primary)
-                        .lineLimit(2).truncationMode(hit.file ? .middle : .tail)
-                }
+            Group {
+                if open { ClipText(store:store,group:group,preview:preview,term:term,match:matched,inspect:inspect) }
+                else { ClipPreview(hit:hit,text:preview,term:term) }
             }.frame(maxWidth:.infinity, alignment:.leading)
             VStack(alignment:.trailing,spacing:3) {
-                Text(open ? HistoryDay.clocks(hit.sec) : HistoryDay.clock(hit.sec)).font(.callout).monospacedDigit().help(HistoryDay.clocks(hit.sec))
-                if !open {
-                    if !hit.secondaryLabel.isEmpty { Text(hit.secondaryLabel) }
-                    else if group.rows.count > 1 { Text(Words.history.grouprowscount2(groupRowsCount: "\(group.rows.count)")) }
-                    else if hit.truncated { Text(Words.history.partial) }
-                    else if !hit.file && hit.reusable && (hit.fields["clipboard"] ?? 0) >= 28 { Text(hit.countText) }
-                }
+                Text(HistoryDay.clock(hit.sec)).font(.callout).monospacedDigit().help(HistoryDay.clocks(hit.sec))
+                if !hit.secondaryLabel.isEmpty { Text(hit.secondaryLabel) }
+                else if group.rows.count > 1 { Text(Words.history.grouprowscount2(groupRowsCount: "\(group.rows.count)")) }
+                else if hit.truncated { Text(Words.history.partial) }
+                else if !hit.file && hit.reusable && (hit.fields["clipboard"] ?? 0) >= 28 { Text(hit.countText) }
             }.fixedSize().font(.caption).foregroundStyle(.secondary)
         }.frame(minHeight:21)
     }
@@ -481,7 +477,7 @@ private struct RecordRow: View {
         HStack(spacing:8) {
             Text(HistoryDay.clocks(hit.sec)).font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize()
             if group.isRun {
-                let name = hit.action == "scroll" ? Words.history.scroll : Words.history.snapshot
+                let name = hit.action == "scroll" ? Words.history.scroll : hit.action == "shortcut" ? hit.label : Words.history.snapshot
                 Text(name).font(.callout.weight(.medium)).frame(width:isEnglish ? 90 : 62,alignment:.leading)
                 let first = group.rows.last ?? hit
                 let span = HistoryDay.clocks(first.sec) + "–" + HistoryDay.clocks(hit.sec)
@@ -492,11 +488,10 @@ private struct RecordRow: View {
                 Text(open ? Words.history.collapse : Words.history.grouprowscountRecords(groupRowsCount: "\(group.rows.count)")).font(.caption).foregroundStyle(.secondary).fixedSize()
             } else {
                 Text(hit.label).font(.callout).lineLimit(1).frame(width:isEnglish ? 90 : 62,alignment:.leading)
-                let matched = store.records.match.flatMap { $0.id == hit.id && open && !term.isEmpty ? $0 : nil }
                 let context = matched.map { result in
                     let field = Hit.names[result.field] ?? Words.history.text
                     return Words.history.matchInField(field: "\(field)")
-                } ?? (preview.isEmpty ? hit.rawFallback : preview)
+                } ?? (preview.isEmpty ? hit.rawFallback : hit.isClipboard ? preview.split(whereSeparator:\.isWhitespace).joined(separator:" ") : preview)
                 let passive = preview.isEmpty || hit.previewKey == "screen"
                 marked(context,term).font(.callout).lineLimit(1)
                     .truncationMode(hit.file ? .middle : .tail)
@@ -507,5 +502,114 @@ private struct RecordRow: View {
             Image(systemName:open ? "chevron.down" : "chevron.right").font(.system(size:9,weight:.medium))
                 .foregroundStyle(.secondary).frame(width:10)
         }.frame(minHeight:17)
+    }
+}
+
+/// The beginning of what was copied, or all of a path.
+private struct ClipPreview: View {
+    let hit: Hit, text: String, term: String
+    var whole = false
+    var body: some View {
+        if hit.file && !text.isEmpty && hit.count <= 1 {
+            let file = text as NSString
+            VStack(alignment:.leading,spacing:3) {
+                HStack(alignment:.firstTextBaseline,spacing:5) {
+                    Image(systemName:"doc").foregroundStyle(.secondary).font(.caption)
+                    marked(file.lastPathComponent,term).lineLimit(whole ? nil : 1).truncationMode(.middle)
+                }
+                marked(file.deletingLastPathComponent,term).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(whole ? nil : 1).truncationMode(.middle)
+            }
+        } else {
+            marked(text.isEmpty ? hit.placeholder : text,term)
+                .foregroundStyle(text.isEmpty ? Color.secondary : .primary)
+                .lineLimit(whole ? nil : 2).truncationMode(hit.file ? .middle : .tail)
+        }
+    }
+}
+
+/// An open copy: its text where the beginning was, and one line below.
+private struct ClipText: View {
+    let store: DesktopStore
+    let group: RecordGroup, preview: String, term: String, match: Hit?
+    let inspect: (Hit) -> Void
+    @State private var data: RecordDetail?
+    /// From `start` on, in Unicode scalars as `show` counts them.
+    @State private var value = ""
+    @State private var start = 0
+    @State private var busy = false
+    @State private var error = ""
+    @State private var source = false
+    private static let step = 1200
+    private var hit: Hit { group.hit }
+    private var total: Int { (data?.hit ?? hit).fields["clipboard"] ?? 0 }
+    private var end: Int { start + value.unicodeScalars.count }
+    private var text: String { value.isEmpty ? preview : start == 0 ? String(value.drop(while:\.isNewline)) : value }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:7) {
+            ClipPreview(hit:hit,text:text,term:term,whole:true).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            if hit.reusable && total > Self.step {
+                HStack(spacing:16) {
+                    if end < total && !value.isEmpty { Button(Words.history.showMore) { Task { await read(end) } }.disabled(busy) }
+                    if start > 0 { Button(Words.details.start) { value = ""; Task { await read(0) } }.disabled(busy) }
+                    Button(Words.history.collapse) { store.closeRecord(hit.id) }
+                }.buttonStyle(.link)
+            }
+            if !error.isEmpty {
+                HStack {
+                    Text(error).foregroundStyle(.secondary)
+                    Button(Words.provider.retry) { Task { if value.isEmpty { await open() } else { await read(end) } } }.buttonStyle(.link)
+                }.font(.callout)
+            }
+            if !hit.hidden {
+                HStack(spacing:10) {
+                    Text(hit.app.isEmpty ? Words.history.unknownApp2 : Words.history.activeApp + App.name(hit.app)).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength:4)
+                    Button(Words.history.showActivityAtThisTime) { inspect(hit) }.buttonStyle(.link).fixedSize()
+                    Menu {
+                        Toggle(Words.details.source,isOn:$source)
+                        Button(Words.details.copyReference) { store.copy(hit.ref,Words.history.referenceCopied) }
+                        if group.rows.count > 1 {
+                            Menu(Words.history.allGrouprowscountEntries(groupRowsCount: "\(group.rows.count)")) {
+                                ForEach(group.rows) { event in
+                                    Button(HistoryDay.clocks(event.sec) + "　" + App.name(event.app)) { inspect(event) }
+                                }
+                            }
+                        }
+                    } label: { Image(systemName:"ellipsis.circle") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(L("更多","More"))
+                }.font(.callout)
+                if source { RecordSourceInfo(hit:hit,data:data,field:"clipboard").font(.caption) }
+            }
+        }
+        .task { await open() }
+        .onDisappear { store.source.activeFields[hit.id] = nil }
+    }
+    private func open() async {
+        store.source.activeFields[hit.id] = "clipboard"
+        do { data = try await store.source.detail(hit.id) } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+            return
+        }
+        guard !Task.isCancelled, hit.reusable, value.isEmpty else { return }
+        // A match far into a long text is shown with what stands around it.
+        let at = match.flatMap { $0.field == "clipboard" ? $0.offset : nil } ?? 0
+        await read(at < Self.step - 64 ? 0 : at - 64)
+    }
+    private func read(_ offset: Int) async {
+        guard !busy else { return }
+        busy = true; error = ""
+        defer { busy = false }
+        do {
+            let found: String
+            if offset == 0, let cached = data?.values["clipboard"], cached.unicodeScalars.count >= min(Self.step,total) { found = cached }
+            else {
+                guard let part = try await RecordDetail.read(hit.ref,field:"clipboard",offset:offset).values["clipboard"] else { throw DesktopQuery.Failure.invalid }
+                found = part
+            }
+            let more = String(found.unicodeScalars.prefix(Self.step))
+            if value.isEmpty { (start, value) = (offset, more) } else { value += more }
+        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }

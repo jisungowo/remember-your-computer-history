@@ -8,7 +8,6 @@ struct StackChart: View {
     @State private var pointer: Int?
     @State private var pinned: Int?
     @State private var drag: ClosedRange<Int>?
-    @State private var showingDetails = false
     private let tall: CGFloat = 83
     private let axis: CGFloat = 39
 
@@ -130,61 +129,7 @@ struct StackChart: View {
             Spacer(minLength:2)
             if loading { ProgressView().controlSize(.mini).accessibilityLabel(Words.statistics.loadingDetails) }
             else if failed { Text(Words.statistics.someDetailsUnavailable).font(.caption).foregroundStyle(.secondary) }
-            if let period {
-                Button { showingDetails.toggle() } label: {
-                    Image(systemName:"info.circle").frame(width:20,height:19).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(.secondary)
-                    .accessibilityLabel(Words.statistics.howUsageIsEstimated)
-                    .help(Words.statistics.howUsageIsEstimated)
-                    .popover(isPresented:$showingDetails,arrowEdge:.bottom) { details(period).lineLimit(nil) }
-            }
         }.font(.callout).lineLimit(1).frame(height:19)
-    }
-
-    private func gapLabel(_ gap:StatGap) -> String {
-        let a = gap.span.lowerBound, b = gap.span.upperBound
-        let cross = HistoryDay.offset(a) != HistoryDay.offset(b)
-        var label = day && !cross ? "" : HistoryDay.short(HistoryDay.offset(a))+" "
-        label += HistoryDay.clocks(HistoryDay.seconds(a)) + "–"
-        if cross { label += HistoryDay.short(HistoryDay.offset(b))+" " }
-        return label + HistoryDay.clocks(HistoryDay.seconds(b))
-    }
-
-    func details(_ p: StatPeriod) -> some View {
-        VStack(alignment:.leading,spacing:7) {
-            Text(Words.statistics.howUsageIsEstimated2).font(.headline)
-            Text(HistoryDay.stamp(p.span.lowerBound)+" – "+HistoryDay.stamp(p.span.upperBound)).monospacedDigit().foregroundStyle(.secondary)
-            Text(Words.statistics.awayTimeStartsAfterPruleMin(pRule: "\(p.rule)"))
-            Text(Words.statistics.readingOrWatchingVideosCanCount)
-            Text(Words.statistics.appsCountOnlyWhileInFront)
-            if let start = p.provisionalFrom {
-                let when = HistoryDay.offset(start) == 0 ? HistoryDay.clocks(HistoryDay.seconds(start)) : HistoryDay.stamp(start)
-                Text(Words.statistics.usageSinceWhenMayChange(when: "\(when)"))
-            }
-            if p.differentRules { Text(Words.statistics.somePeriodsUseAnEarlierTimeout) }
-            if p.unknown > 0 { Text(Words.statistics.usagetimepunknownOfUnknownActivityIsExcluded(usagetimePUnknown: "\(usageTime(p.unknown))")) }
-            if p.unrecorded > 0 { Text(Words.statistics.excludedAppsAndWebsitesWereIn(usagetimePUnrecorded: "\(usageTime(p.unrecorded))")) }
-            if p.unnamed > 0 { Text(Words.statistics.theFrontmostAppWasUnknownFor(usagetimePUnnamed: "\(usageTime(p.unnamed))")) }
-            if p.changed { Text(Words.statistics.someRecordsWereDeletedAfterThese) }
-            if p.unreadable > 0 { Text(Words.statistics.unreadableFilesPunreadableMayLowerTotals(pUnreadable: "\(p.unreadable)")) }
-            if p.unreadClips > 0 { Text(Words.statistics.clipboardChangesWithoutReadableContentPunreadclips(pUnreadclips: "\(p.unreadClips)")) }
-            if p.brief > 0 { Text(Words.statistics.briefInterruptionsTotalUsagetimepbriefAndAre(usagetimePBrief: "\(usageTime(p.brief))")) }
-            if !p.gaps.isEmpty {
-                Divider()
-                Text(p.omittedGaps > 0 ? Words.statistics.incompleteRecordsLastPgapscountPeriods(pGapsCount: "\(p.gaps.count)") : Words.statistics.incompleteRecords).fontWeight(.medium)
-                ScrollView {
-                    LazyVStack(spacing:5) {
-                        ForEach(Array(p.gaps.enumerated()),id:\.offset) { _,gap in
-                            HStack(spacing:4) {
-                                Text(gapLabel(gap)).monospacedDigit()
-                                Spacer(minLength:2)
-                                Text(gap.title).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }.frame(height:min(126,CGFloat(p.gaps.count)*30))
-            }
-        }.frame(width:340,alignment:.leading).padding(14).font(.callout).fixedSize(horizontal:false,vertical:true)
     }
 
     private func grid(_ g:inout GraphicsContext,width:CGFloat,top:Int) {

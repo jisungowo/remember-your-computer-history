@@ -344,6 +344,7 @@ struct Installer {
         let arguments = [writer == nil ? "--update-idle" : "--continue-update", String(pid), String(old.build)] + (writer.map { [$0.run] } ?? []) + [step]
         guard open(arguments, false), try wait(patience, { FileManager.default.fileExists(atPath: receipt.path) }) else { throw InstallProblem("新版没有回应。") }
         guard let answer = Records.row(try PrivateFile.read(receipt)), answer["appBuild"] as? Int == new.build, let own = answer["pid"] as? Int, own != Int(pid), let state = answer["state"] as? String else { throw InstallProblem("新版的回应不对。") }
+        if state == "error", answer["stayed"] as? Bool == true { throw InstallProblem("原来的版本没有退出。它的窗口里可能开着设置或提示，请先关掉，再装一次。") }
         guard let writer else {
             guard state == "idle", opened()[Int32(own)] != nil else { throw InstallProblem("新版没能接手。") }
             return

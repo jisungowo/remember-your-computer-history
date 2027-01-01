@@ -31,9 +31,6 @@ enum SummaryWriter: Codable, Hashable, Sendable {
     /// Ask mode still permits file reads in Cursor. A normal summary
     /// can use it but the additional, input-only passes cannot.
     var supportsWorkflows: Bool { self != .assistant(.cursor) }
-    var workflowNotice: String {
-        supportsWorkflows ? "长摘要写完后，同一个 AI 还会分两步寻找建议。先从短摘要提取任务，再结合此前 14 天内相关的摘要片段判断是否值得推荐，可能额外占用额度或产生费用。" : ""
-    }
     var workflowUsage: String {
         supportsWorkflows ? "For each long summary this same writer may perform two additional steps, extracting tasks and reviewing them against relevant summary excerpts from the preceding 14 days. This can consume quota or incur additional charges." : ""
     }
@@ -44,22 +41,6 @@ enum SummaryWriter: Codable, Hashable, Sendable {
         case .codex, .claude: return "\(name) on this Mac reads the raw records of that time and the summaries before, and sends them to \(company) with the account of the user, which uses up its quota. " + files
         case .assistant: return "\(name) on this Mac sends the raw records of that time and the summaries before to \(company) and its model provider using the signed-in account. This uses its quota, can incur extra charges and may leave session history in that client." + (self == .assistant(.copilot) ? " With a Microsoft 365 model, Microsoft receives the input and the organization is billed." : "") + (opensFiles ? " " + files : "")
         case .service(let service): return "the raw records of that time and the summaries before are sent to \(service.name) (\(company), model \(service.model)) with the key of the user, which can cost money there."
-        }
-    }
-    /// The same for the user.
-    var consequence: String { notice + workflowNotice }
-    private var notice: String {
-        switch self {
-        case .codex, .claude: return "有活动的每 15 分钟和每 6 小时，本机的 \(name) 会读这段时间的原始记录和之前的摘要，用你的账号发给 \(company)，占用你的 \(name) 额度。原始记录包括剪贴板，在排除的应用和隐身窗口里复制的也在内。写的时候它可能打开这段时间用到的本机文件，读到的内容也会发给它。文件在桌面、文稿这些位置时，macOS 会先问你。"
-        case .assistant: return "有活动的每 15 分钟和每 6 小时，本机的 \(name) 会用已登录的账号，把这段时间的原始记录和之前的摘要发给 \(company) 及所用模型的提供方。原始记录包括剪贴板，在排除的应用和隐身窗口里复制的也在内。会占用账号额度，按套餐和模型可能另收费。助手可能保留会话。" + (self == .assistant(.copilot) ? "选用 Microsoft 365 模型时，记录交给 Microsoft，计入组织额度。" : "") + (opensFiles ? "它还可能只读打开本机文件，内容也会发出去。" : "")
-        case .service(let service): return "有活动的每 15 分钟和每 6 小时，这段时间的原始记录和之前的摘要会发给 \(service.name)（\(company)，模型 \(service.model)），用你填的密钥，费用由你和它结算。原始记录包括剪贴板，在排除的应用和隐身窗口里复制的也在内。它读不到本机文件。"
-        }
-    }
-    var charge: String {
-        switch self {
-        case .service: return "费用由你和它结算"
-        case .assistant: return "占用你的 \(name) 额度，可能另收费"
-        case .codex, .claude: return "占用你的 \(name) 额度"
         }
     }
     /// It looks through the files of records itself. The others get them as text.
@@ -108,11 +89,11 @@ extension Summaries {
         let problem: String?
     }
 
-    var candidates: [Candidate] {
-        (SummaryWriter.local + services.map(SummaryWriter.service)).map { one in
-            let down = one == writer ? first.down : one == backup ? second.down : nil
-            return Candidate(writer: one, status: one.setup(keys), problem: down?.why)
-        }
+    var candidates: [Candidate] { lookForCandidates()() }
+    /// Looks for programs and asks the keychain, so the window does it aside.
+    func lookForCandidates() -> @Sendable () -> [Candidate] {
+        let all = (SummaryWriter.local + services.map(SummaryWriter.service)).map { one in (one, (one == writer ? first.down : one == backup ? second.down : nil)?.why) }, keys = keys
+        return { all.map { Candidate(writer: $0.0, status: $0.0.setup(keys), problem: $0.1) } }
     }
 }
 

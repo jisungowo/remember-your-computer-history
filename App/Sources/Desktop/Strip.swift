@@ -256,12 +256,8 @@ private struct ActivityStrip:View {
         let list = points(day,days:days)
         let ready:StatsRequest? = period == nil ? nil : request
         let bounds = day && store.range != nil ? store.seconds(store.day) : nil
-        let hovered = day && store.page == .summary ? (store.hover ?? store.target).flatMap { id in
-            store.notes.first { $0.id == id || id.hasSuffix("/" + $0.id) }
-        } : nil
         let now = day && store.day == 0 ? HistoryDay.seconds(period?.span.upperBound ?? store.now) : nil
-        StripPlot(points:list,measure:.duration,day:day,now:now,bounds:bounds,hovered:hovered,
-                  probe:nil) { i in
+        PointedStrip(store:store,pointed:store.pointed,points:list,day:day,now:now,bounds:bounds) { i in
             if day { store.locateTime(i) } else { store.locateDay(days[i]) }
         }.id(request.span)
         .task(id:ready) {
@@ -273,6 +269,19 @@ private struct ActivityStrip:View {
             }
             await source.breakdown(needed,for:ready)
         }
+    }
+}
+
+private struct PointedStrip:View {
+    let store:DesktopStore
+    @ObservedObject var pointed:Pointed
+    let points:[StripPoint], day:Bool, now:Int?, bounds:Range<Int>?
+    let press:(Int)->Void
+    var body:some View {
+        let hovered = day && store.page == .summary ? (pointed.id ?? store.target).flatMap { id in
+            store.notes.first { $0.id == id || id.hasSuffix("/" + $0.id) }
+        } : nil
+        StripPlot(points:points,measure:.duration,day:day,now:now,bounds:bounds,hovered:hovered,probe:nil,press:press)
     }
 }
 

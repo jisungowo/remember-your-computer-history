@@ -116,7 +116,7 @@ struct PermissionPanel: View {
             Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:32,height:32)
                 .onDrag { NSItemProvider(object:Bundle.main.bundleURL as NSURL) }
                 .accessibilityHidden(true)
-            Text(L("列表里没有这个应用？把图标拖进去。","Not in the list? Drag this icon into it."))
+            Text(L("列表里没有这个应用？把左侧图标拖进去。","Not in the list? Drag the icon on the left into it."))
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -124,6 +124,8 @@ struct PermissionPanel: View {
         VStack(spacing:Look.section) {
             if next != nil {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:64,height:64).accessibilityHidden(true)
+                Text(L("记录只以明文形式存在这台 Mac 上。","Your history is stored only on this Mac, in plain text.")).font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal:false,vertical:true)
                 Text(ax && keyboard ? L("权限都开好了","You’re all set") : L("请开启两项系统权限","Two permissions to turn on"))
                     .font(.title2.bold()).multilineTextAlignment(.center)
             }
@@ -140,7 +142,6 @@ struct PermissionPanel: View {
                         Button(Words.common.continue,action:next).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     } else { Button(L("以后再说","Not Now"),action:next) }
                 }.controlSize(.large)
-                Text(L("记录只存在这台 Mac 上，不加密。","Your history stays on this Mac and isn’t encrypted.")).font(.callout).foregroundStyle(.secondary)
             }
         }.onAppear(perform:check)
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in check() }

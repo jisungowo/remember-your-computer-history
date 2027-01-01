@@ -262,6 +262,8 @@ public final class CaptureSession {
     private var retry: (after: ContinuousClock.Instant, reason: CaptureDegradation?)?
 
     public private(set) var status: CaptureStatus
+    /// Something is about to be pasted, so what is on the clipboard now counts.
+    public var pasting: (@MainActor () -> Void)?
 
     public init(configuration: CaptureConfiguration, sink: EventSink, source: CaptureSource = .system) {
         notifications.settlesTextSelection = configuration.settlesBursts
@@ -1506,7 +1508,7 @@ public final class CaptureSession {
             self.mouseRegistration.recordPin(check)
             // Nobody else has seen it.
             if check == .outOfScope { try? self.suppress(at: .now) }
-        }, secure: { if case .system = source { return nil } else { return secured } }())
+        }, pasting: { [weak self] in self?.pasting?() }, secure: { if case .system = source { return nil } else { return secured } }())
     }
 
     private func stopPins() {

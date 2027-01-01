@@ -103,6 +103,13 @@ struct Record {
         return ((part("keyboard")["modifiers"] as? [String] ?? []) + [key]).joined(separator: "+")
     }
 
+    /// Rows with the same one can be told as one, see `Query.folded`.
+    var fold: Int? {
+        if isClip { return (body["digest"] as? String).flatMap { $0.isEmpty ? nil : [kind, $0].hashValue } }
+        guard action == "shortcut", let command else { return nil }
+        return [command, app ?? "", "\(Self.integer(part("window")["windowID"]) ?? 0)", part("window")["title"] as? String ?? ""].hashValue
+    }
+
     /// Whether the session said that it records such a row at all. One that
     /// was off and left rows all the same contradicts itself.
     func isCovered(_ run: Live.Run) -> Bool {

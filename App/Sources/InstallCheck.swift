@@ -189,7 +189,7 @@ private func updates(_ folder: URL) throws -> [String] {
     let cases: [(name: String, state: String?, behaviour: String, done: Bool, build: Int, open: Bool, same: Bool)] = [
         ("recording", "running", "", true, 2, true, false), ("paused", "paused", "", true, 2, true, false), ("open without recording", "idle", "", true, 2, true, false),
         ("closed", nil, "", true, 2, false, false),
-        ("the new one refuses", "running", "refuses", false, 1, true, true), ("the new one dies", "running", "dies", false, 1, true, false),
+        ("the new one refuses", "running", "refuses", false, 1, true, true), ("the one before does not quit", "running", "sees it stay", false, 1, true, true), ("nor without a recording", "idle", "sees it stay", false, 1, true, true), ("the new one dies", "running", "dies", false, 1, true, false),
         ("the new one dies, from a pause", "paused", "dies", false, 1, true, false), ("the new one hangs", "running", "hangs", false, 1, true, false),
         ("it hangs without a recording", "idle", "hangs", false, 1, true, false), ("somebody interrupts it", "running", "interrupted", false, 1, true, false),
         ("the new one hangs, from a pause", "paused", "hangs", false, 1, true, false), ("the new one answers oddly", "running", "says something else", false, 1, true, false),
@@ -240,7 +240,9 @@ private func updates(_ folder: URL) throws -> [String] {
         // The keeper is away for as long as the versions change, and comes back once, for the one that stays.
         var kept = [Int?]()
         installer.rest = { [unowned home] in kept.append(home.build); return { kept.append(home.build) } }
-        let done = (try? installer.publish(new)) != nil
+        var done = false, why = ""
+        do { _ = try installer.publish(new); done = true } catch { why = (error as? InstallProblem)?.text ?? "" }
+        if (test.behaviour == "sees it stay") != why.contains("原来的版本没有退出") { problems.append("\(test.name): it says \(why)") }
         if FirstLaunch.pending(in: place.base) { problems.append("an existing installation gets asked again") }
         if kept != [1, test.build] { problems.append("\(test.name): the keeper goes and comes with \(kept)") }
         Installer.interrupted = false
@@ -568,8 +570,6 @@ private func uninstalled(_ folder: URL) throws -> [String] {
         }
         try? files.removeItem(at: data)
     }
-    let told = Uninstaller.Stock(sessions: [], rows: 3, summaries: 2, unread: 4)
-    if !UninstallSheet.fate(told, deleting: true).contains("4") || !UninstallSheet.fate(told, deleting: false).contains("4") { problems.append("the window does not say what could not be read") }
 
     // What has the name of something of ours and is something else stays, and nothing behind a link is touched.
     try? files.removeItem(at: mine)

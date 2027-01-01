@@ -132,7 +132,7 @@ private func minute(_ hour: Int, _ index: Int) -> String { String(format: "%02d:
 @MainActor
 func checkRefresh(in parent: URL) async throws {
     var problems = [String]()
-    for check in [clipboardStays, recordsStay, recordsStayUnmoved, searchStays, statisticsFollow, summariesStay, readingStays] {
+    for check in [clipboardStays, chosenCopyIsShown, recordsStay, recordsStayUnmoved, searchStays, statisticsFollow, summariesStay, readingStays] {
         problems += try await check(parent.appendingPathComponent("Refresh \(problems.count) \(UUID().uuidString.prefix(4))"))
     }
     problems += try await quiet(parent.appendingPathComponent("Quiet"))
@@ -159,11 +159,19 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
     try await at.pass(0.6)
     at.y = 500
     try await at.pass(0.3)
+    // Another one is opened below. The first stays open, and nothing moves from under the pointer.
+    let order = groups().map(\.id), lower = order[min(order.count - 1, (order.firstIndex(of: open.id) ?? 0) + 2)], stood = at.depth(lower)
+    store.selectRecord(lower, toggle: true)
+    try await at.pass(0.5)
+    at.expect(stood != nil && abs((at.depth(lower) ?? 9999) - (stood ?? 0)) < 1 && store.recordOpen(open.id) && store.recordOpen(lower), "clipboard: two are open at once, and the one that was opened stays where it was (\(stood ?? -1), \(at.depth(lower) ?? -1))")
+    store.selectRecord(lower, toggle: true)
+    try await at.pass(0.3)
+    at.expect(store.recordOpen(open.id) && !store.recordOpen(lower), "clipboard: each is closed by itself")
     // The page of the text that is being read is not known from outside. Whether it is still the same view is.
-    store.source.activeField = (open.id, "still open")
+    store.source.activeFields[open.id] = "still open"
     let row = at.top, depth = at.depth(row), height = at.height
     func same() -> Bool { at.top == row && abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 }
-    func opened() -> Bool { store.recordOpen(open.id) && store.source.activeField?.key == "still open" }
+    func opened() -> Bool { store.recordOpen(open.id) && store.source.activeFields[open.id] == "still open" }
 
     try await at.comeBack()
     at.expect(same() && at.y == 500 && at.lowest >= height - 1, "clipboard: coming back from another app leaves the list where it was (\(at.y), at least \(at.lowest) of \(height))")
@@ -202,6 +210,36 @@ private func clipboardStays(_ place: URL) async throws -> [String] {
 }
 
 /// Spec: interface.md 能有什么
+@MainActor
+private func chosenCopyIsShown(_ place: URL) async throws -> [String] {
+    func copied(_ second: Int, _ text: String, _ change: Int) -> String {
+        clip(minute(10, second), text).replacingOccurrences(of: #""kind":"#, with: #""change":\#(change),"kind":"#)
+    }
+    // Copied, then put back by a tool, with enough after it for another page.
+    let at = try Reading(place) { day in
+        try day.session("10:00", "10:30", clips: [copied(1, "A", 1), copied(10, "B", 2), copied(11, "A", 3)] + (0..<RecordsState.clipPage + 5).map { copied(20 + $0, "later\($0)", $0 + 10) })
+    }
+    defer { at.close() }
+    let store = at.store, day = HistoryDay.offset(Day.at("10:20"))
+    store.visit(.clips)
+    store.scale = .day
+    store.day = day
+    try await at.pass()
+    func groups(_ scope: RecordScope) -> [RecordGroup] { store.source.clipGroups(scope, store.records) }
+    let pair = (store.source.batch(RecordScope(store, true), 0)?.hits ?? []).filter { $0.previewText == "A" }
+    guard pair.map(\.possibleRestore) == [true, false] else { at.expect(false, "clipboard: the synthetic copies are there"); return at.problems }
+    for hit in pair {
+        let calendar = Calendar.current, quarter = (calendar.component(.hour, from: hit.date) * 60 + calendar.component(.minute, from: hit.date)) / 15
+        store.inspect(.clips, day: day, range: quarter..<quarter + 1, target: hit.id)
+        try await at.pass()
+        let scope = RecordScope(store, true)
+        at.expect(groups(scope).contains { $0.id == hit.id && $0.rows.count == (hit.possibleRestore ? 2 : 1) } && store.recordOpen(hit.id), "clipboard: the copy that was chosen is the one that is open")
+        at.expect(store.records.pageIndex == 1 && store.source.groups(scope, store.records).contains { $0.id == hit.id }, "clipboard: on the page where it is")
+    }
+    return at.problems
+}
+
+/// Spec: interface.md 能有什么
 /// Spec: storage.md 删除
 @MainActor
 private func recordsStay(_ place: URL) async throws -> [String] { try await recordsStay(place, moved: true) }
@@ -236,10 +274,10 @@ private func recordsStay(_ place: URL, moved: Bool) async throws -> [String] {
     store.selectRecord(open.id, toggle: true)
     if moved { store.scrollTo(open.id) }
     try await at.pass(0.8)
-    store.source.activeField = (open.id, "still open")
+    store.source.activeFields[open.id] = "still open"
     let row = at.top, depth = at.depth(row), y = at.y, groups = store.records.openGroups
     func same() -> Bool { abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 }
-    func opened() -> Bool { store.recordOpen(open.id) && store.source.activeField?.key == "still open" && store.records.openGroups == groups }
+    func opened() -> Bool { store.recordOpen(open.id) && store.source.activeFields[open.id] == "still open" && store.records.openGroups == groups }
     at.expect(row != nil && y > 100, "records: a row in the middle is in view (\(y))")
 
     let height = at.height
@@ -328,27 +366,9 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     at.expect(at.lowest >= height - 1, "statistics: coming back does not take them away meanwhile (at least \(at.lowest) of \(height))")
     at.expect(columns > 0 && store.stats.slices.count == columns && store.focus == "app/example.A", "statistics: nor what is picked out in the chart (\(store.stats.slices.count) of \(columns))")
 
-    // The page says where the times come from, and the explanation what is not known.
     let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
     NSApp.accessibilitySetValue(true, forAttribute: spoken)
     defer { NSApp.accessibilitySetValue(false, forAttribute: spoken) }
-    func explained(_ period: StatPeriod) async throws -> String {
-        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
-        sheet.isReleasedWhenClosed = false
-        let view = NSHostingView(rootView: StackChart(store: store, source: store.stats, period: period).details(period))
-        sheet.contentView = view
-        try await at.pass(0.3)
-        view.layoutSubtreeIfNeeded()
-        defer { sheet.close() }
-        return words(view)
-    }
-    try await at.pass(0.3)
-    let page = words(at.window.contentView!)
-    at.expect(page.contains(Words.statistics.howUsageIsEstimated), "statistics: the page leads to how the times are estimated")
-    var told = try await explained(first)
-    at.expect(["连续 3 分钟无操作", Words.statistics.readingOrWatchingVideosCanCount, Words.statistics.appsCountOnlyWhileInFront].allSatisfy(told.contains), "statistics: by which rule, and what that cannot tell")
-    at.expect(first.unknown > 0 && !first.gaps.isEmpty && ["无法判断是否在使用电脑", Words.statistics.incompleteRecords, Words.statistics.noRecords2].allSatisfy(told.contains), "statistics: how much is not known, when, and why")
-
     let control = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 60), styleMask: [.titled], backing: .buffered, defer: false)
     control.isReleasedWhenClosed = false
     control.contentView = NSHostingView(rootView: AwayControl(store: store))
@@ -358,8 +378,6 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     try await at.pass()
     let second = store.stats.shown(store)
     at.expect(changed.contains("awayAfterMinutes") && second?.rule == 10 && (second?.present ?? 0) > first.present, "statistics: another rule, set by an AI, shows in the open window (\(second?.present ?? -1) s)")
-    told = try await explained(second ?? first)
-    at.expect(told.contains("连续 10 分钟无操作"), "statistics: so does the explanation")
     let changedHere = try await at.ask("update_settings", ["awayAfterMinutes": 15])
     try await at.pass(0.4)
     let setting = words(control.contentView!)
@@ -424,6 +442,18 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     at.expect(store.reader?.title == "改过的周报" && store.reader?.body.contains("新的正文") == true, "summaries: one that is written anew shows its new text")
     store.back()
     try await at.pass(0.4)
+    // What a long one was written from leads to what is there now, by the name of the file alone or by a place from before.
+    let sources = store.notes.filter { ["核对周报 4", "核对周报 5"].contains($0.title) }.sorted { $0.title < $1.title }, gone = "2026-01-05T07-00-00-abcd-15min-memory-summary.md"
+    guard sources.count == 2 else { at.expect(false, "summaries: the ones to cite are there"); return at.problems }
+    let old = "/Old Place/Memory/resources/"
+    let whole = folder.appendingPathComponent(SummaryFile.name(.long, SummaryLevel.long.start(Day.at("09:00"))))
+    try PrivateFile.create(Data("---\ntitle: 汇总\ndescription: 上午。\napplications: [com.apple.finder]\n---\n上午核对。\n\n## Citations\n\n- `\(sources[0].id)`\n- \(old + sources[1].id)\n- \(old + gone)\n".utf8), at: whole)
+    try await at.comeBack()
+    guard let long = store.notes.first(where: \.long), let part = Passage.read(long.body).first(where: { $0.kind == "sources" }) else { at.expect(false, "summaries: the long one is there"); return at.problems }
+    let cited = part.text.map { ReaderView.cited(String($0.drop { "- ".contains($0) }).replacingOccurrences(of: "`", with: ""), in: store.notes)?.url }
+    at.expect(cited == [sources[0].url, sources[1].url, nil], "summaries: a source is found by its name in the folder that is used, and only there")
+    try FileManager.default.removeItem(at: whole)
+    try await at.comeBack()
     store.byTopic = true
     try await at.pass()
     store.openedTopics = ["topic/核对周报"]

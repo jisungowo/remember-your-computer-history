@@ -31,9 +31,9 @@ struct Hit: Identifiable {
     var reusable: Bool { isClipboard && !hidden && (fields["clipboard"] ?? 0) > 0 }
     var copyLabel: String { truncated ? Words.events.copySavedPart : file ? Words.events.copyPath : Words.events.copy }
     var groupKey: String {
-        // 原文摘要不含来源和临时标识，不用它们合并不同类型或受限项。
+        // 原文摘要不含来源，不用它合并不同类型或受限项。
         guard reusable, !digest.isEmpty else { return ref }
-        return "\(day)/\(kind)/\(temporary)/\(restored)/\(truncated)/\(digest)"
+        return "\(day)/\(kind)/\(truncated)/\(digest)"
     }
 
     init?(_ row:[String:Any]) {
@@ -97,7 +97,6 @@ struct Hit: Identifiable {
     var placeholder: String {
         if hidden { return Words.history.hiddenContent }
         if kind == "clipboard.empty" { return Words.events.clipboardCleared }
-        if kind == "clipboard.other" { return Words.events.unsupportedFormat }
         if !reusable { return Words.events.noTextSaved }
         return file ? Words.events.filePath : Words.events.clipboardText
     }
@@ -135,7 +134,8 @@ struct RecordsState {
     // 时间条只提出定位请求，不改变范围、分组和可见性筛选。
     var pendingQuarter: Int?
     var selection: String?
-    var expanded = false
+    /// Those that are open, each until it is closed itself.
+    var opened = Set<String>()
     var kinds = Set<String>(), apps = Set<String>()
     var kind:String {
         get { kinds.count == 1 ? kinds.first! : "" }
@@ -158,7 +158,7 @@ struct RecordsState {
         includeUnavailable = pref.bool(forKey:"clips.unavailable")
         combine = !pref.bool(forKey:"clips.separate")
     }
-    mutating func deselect() { pendingQuarter = nil; selection = nil; expanded = false }
+    mutating func deselect() { pendingQuarter = nil; selection = nil; opened.removeAll() }
     mutating func resetRaw() { deselect(); match = nil; pageIndex = 0; unfolded.removeAll(); openGroups.removeAll(); counts.removeAll() }
 }
 
@@ -278,7 +278,8 @@ struct RecordDetail {
     private var grouped:(options:ClipOptions,items:[RecordGroup])?
     private var detailCache = [String:RecordDetail]()
     private var copyTask: Task<Void,Never>?
-    var activeField: (ref:String, key:String)?
+    /// What is shown of each that is open.
+    var activeFields = [String:String]()
 
     func batch(_ scope: RecordScope, _ page: Int) -> RecordBatch? {
         guard let list = pages[scope], list.indices.contains(page) else { return nil }
@@ -289,14 +290,14 @@ struct RecordDetail {
         let options = ClipOptions(key:scope,automatic:state.includeTemporary,unavailable:state.includeUnavailable,combine:state.combine)
         if let grouped, grouped.options == options { return grouped.items }
         var result = [RecordGroup](), indexes = [String:Int]()
-        for hit in page.hits {
+        for hit in Self.settled(page.hits) {
             if hit.id != scope.target {
                 if !state.includeTemporary && hit.automatic { continue }
                 if !state.includeUnavailable && !hit.reusable { continue }
             }
             if state.combine, let i = indexes[hit.groupKey] {
                 result[i].rows.append(hit)
-                if hit.id == scope.target { result[i].hit = hit }
+                if hit.id == scope.target || result[i].hit.id != scope.target && result[i].hit.possibleRestore && !hit.possibleRestore { result[i].hit = hit }
             } else {
                 indexes[hit.groupKey] = result.count
                 result.append(RecordGroup(hit:hit,rows:[hit]))
@@ -304,6 +305,14 @@ struct RecordDetail {
         }
         grouped = (options,result)
         return result
+    }
+    /// 工具用完剪贴板再放回去的旧内容，不排在它之前那条的上面。
+    static func settled(_ hits:[Hit]) -> [Hit] {
+        var hits = hits, i = 0
+        while i + 1 < hits.count {
+            if hits[i].possibleRestore { hits.swapAt(i,i+1); i += 2 } else { i += 1 }
+        }
+        return hits
     }
     func groups(_ scope:RecordScope, _ state:RecordsState) -> [RecordGroup] {
         if scope.clips {
@@ -332,6 +341,9 @@ struct RecordDetail {
             if scope.kinds.isEmpty && ["snapshot","scroll"].contains(hit.action) {
                 while j < hits.count && hits[j].app == hit.app && hits[j].title == hit.title &&
                       hits[j].action == hit.action && abs(hit.date.timeIntervalSince(hits[j].date)) <= 75 { j += 1 }
+            } else if hit.action == "shortcut", hit.previewText != nil {
+                while j < hits.count && hits[j].app == hit.app && hits[j].title == hit.title && hits[j].action == hit.action &&
+                      hits[j].previewText == hit.previewText && abs(hits[j-1].date.timeIntervalSince(hits[j].date)) <= 2 { j += 1 }
             }
             let span = Array(hits[i..<j])
             let run = RecordGroup(hit:hit,rows:span,opened:span.first { state.unfolded.contains("run-" + $0.id) }?.id)
@@ -382,7 +394,7 @@ struct RecordDetail {
         stamp = UUID()
         copyTask?.cancel()
         copyTask = nil
-        activeField = nil
+        activeFields = [:]
         loading = nil
         message = ""
         generation = UUID()
@@ -416,9 +428,11 @@ struct RecordDetail {
     private func follow(_ scope: RecordScope, in store: DesktopStore) {
         let all = clipGroups(scope, store.records)
         if let row = store.place?.rows.lazy.compactMap({ row in all.firstIndex { $0.id == row.id } }).first { store.records.pageIndex = row / RecordsState.clipPage }
-        guard let id = store.records.selection, !all.contains(where: { $0.id == id }),
-              let group = all.first(where: { $0.rows.contains { $0.id == id } }) else { return }
-        store.records.selection = group.id
+        for id in store.records.opened.union([store.records.selection].compactMap { $0 }) where !all.contains(where: { $0.id == id }) {
+            guard let group = all.first(where: { $0.rows.contains { $0.id == id } }) else { continue }
+            if store.records.opened.remove(id) != nil { store.records.opened.insert(group.id) }
+            if store.records.selection == id { store.records.selection = group.id }
+        }
     }
     private func activate(_ scope: RecordScope, _ version: Int) {
         if version != self.version {
@@ -615,13 +629,17 @@ extension DesktopStore {
         scrollTo(id)
     }
     var recordSelection: String? { records.selection ?? target }
-    func recordOpen(_ ref:String) -> Bool {
-        records.selection != nil ? (records.selection == ref && records.expanded) : target == ref
-    }
+    func recordOpen(_ ref:String) -> Bool { records.opened.contains(ref) }
     func selectRecord(_ ref:String, toggle:Bool = false) {
         records.pendingQuarter = nil
-        let open = toggle && !recordOpen(ref)
-        records.selection = ref; records.expanded = open
+        records.selection = ref
+        if toggle, records.opened.remove(ref) == nil { records.opened.insert(ref) }
+    }
+    /// From the end of a long text back to where it begins.
+    func closeRecord(_ ref:String) {
+        records.selection = ref
+        records.opened.remove(ref)
+        scrollTo(ref)
     }
     func toggleRun(_ group:RecordGroup) {
         if !records.unfolded.insert(group.id).inserted { records.unfolded.remove(group.id) }
@@ -665,8 +683,8 @@ extension DesktopStore {
             scrollTo(group.id)
         } else if copying {
             guard row != nil else { return false }
-            if recordOpen(hit.id), let current = source.activeField, current.ref == hit.id {
-                source.copyField(hit, current.key, store:self)
+            if recordOpen(hit.id), let field = source.activeFields[hit.id] {
+                source.copyField(hit, field, store:self)
             } else if hit.reusable { copyClip(hit) }
             else if let field = hit.previewKey { source.copyField(hit,field,store:self) }
             else { return false }
@@ -700,6 +718,10 @@ extension Hit {
                 }
             }
             return String((!short.isEmpty ? short : !control.isEmpty ? control : rows.first ?? "").prefix(220))
+        }
+        if field == "clipboard" {
+            let start = String(text.prefix(320)).drop(while:\.isNewline)
+            if start.contains(where: { !$0.isWhitespace }) { return String(start) }
         }
         let compact = String(text.prefix(320)).split(whereSeparator:\.isWhitespace).joined(separator:" ")
         if compact.isEmpty {

@@ -15,7 +15,7 @@ extension Live {
     var recordingTitle: String {
         switch phase {
         case .recording:
-            if !computer && !clipboardEnabled { return routes["system"] == "failed" ? L("系统状态写入失败","System status write failed") : L("仅记录系统状态","Recording system status only") }
+            if !computer && !clipboardEnabled { return L("未在记录","Recording off") }
             if limited { return L("部分记录受限","Limited recording") }
             return L("正在记录","Recording")
         case .paused:

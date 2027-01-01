@@ -166,6 +166,32 @@ enum SummaryRecords {
 final class SummaryActivity: @unchecked Sendable {
     private let lock = NSLock()
     private var known = [String: (size: Int64, changed: timespec, windows: Set<Date>)]()
+    /// Whether nobody was at the computer in a window that is over.
+    private var empty = [Date: Bool]()
+
+    /// Those of these windows in which nobody was at the computer from end to
+    /// end, as the statistics tell it: by what they keep of that time, and else
+    /// by the rule that counts now. A screen can change without anybody there.
+    /// What is not known is no absence.
+    func away(_ live: URL, _ starts: [Date]) -> Set<Date> {
+        let new = lock.withLock { starts.filter { empty[$0] == nil } }.sorted()
+        if let first = new.first, let last = new.last {
+            let store = StatisticsStore(folder: live.deletingLastPathComponent().appendingPathComponent("Statistics")), rule = Statistics.rule(store.folder)
+            var told = [Date: Bool]()
+            for one in (try? store.quarters(Limits.micros(first) ..< Limits.micros(last) + StatisticsStore.quarter)) ?? [] { if let line = one.line { told[Limits.date(one.start)] = Self.isAway(line, one.span) } }
+            // The rest a day at most at a time, so that no window is read by itself.
+            for day in Dictionary(grouping: new.filter { told[$0] == nil }, by: { StatisticsStore.floor(Limits.micros($0), StatisticsStore.day) }).values {
+                let spans = day.map { Limits.micros($0) ..< Limits.micros($0) + StatisticsStore.quarter }, line = Statistics.timeline(live, spans[0].lowerBound ..< spans[spans.count - 1].upperBound, rule: rule)
+                for (start, span) in zip(day, spans) { told[start] = Self.isAway(line, span) }
+            }
+            lock.withLock { for start in new { empty[start] = told[start] ?? false } }
+        }
+        return lock.withLock { Set(starts.filter { empty[$0] == true }) }
+    }
+    /// A few seconds of which nothing is known, as between two versions, do not count.
+    private static func isAway(_ line: Timeline, _ span: Range<Int64>) -> Bool {
+        Spans.both(line.present, [span]).isEmpty && Spans.total(Spans.without([span], line.away)) < 10_000_000
+    }
 
     /// Nothing for a file that cannot be read. It is asked again.
     func windows(_ file: URL) -> Set<Date> {

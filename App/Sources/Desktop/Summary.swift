@@ -85,7 +85,6 @@ private struct SummaryClock:View {
 struct SummaryBlock: View {
     @ObservedObject var store: DesktopStore
     @ObservedObject private var summaries: Summaries
-    @State private var showingTopicHelp = false
     init(store:DesktopStore) { self.store = store; summaries = store.summaries }
     var body: some View {
         // 按主题先在整个时段内找匹配，再决定哪些明细折叠。
@@ -94,7 +93,7 @@ struct SummaryBlock: View {
             HStack(spacing:8) {
                 Picker(Words.summaries.groupSummaries,selection:Binding(get:{ store.byTopic },set:{ value in
                     store.byTopic = value
-                    store.anchor = nil; store.hover = nil; store.target = nil
+                    store.anchor = nil; store.pointed.id = nil; store.target = nil
                     store.scrollTo("top")
                 })) {
                     Text(Words.summaries.byTime).tag(false)
@@ -106,14 +105,6 @@ struct SummaryBlock: View {
                         Text(Words.summaries.mostSummaries).tag(true)
                         Text(Words.summaries.mostRecent).tag(false)
                     }.labelsHidden().pickerStyle(.menu).fixedSize()
-                    Button { showingTopicHelp = true } label: { Image(systemName:"info.circle") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .accessibilityLabel(Words.summaries.howAreTopicsGrouped)
-                        .help(Words.summaries.howAreTopicsGrouped)
-                        .popover(isPresented:$showingTopicHelp) {
-                            Text(Words.summaries.topicsComeFromRepeatedPhrasesIn)
-                                .lineSpacing(3).fixedSize(horizontal:false,vertical:true).padding(13).frame(width:265)
-                        }
                 }
                 if summaries.enabled && !store.byTopic && !store.notes.isEmpty {
                     Button(Words.summaries.earlierSummaries) {store.dialog = .backfill}
@@ -172,12 +163,12 @@ struct SummaryBlock: View {
                     SummaryHeader(store:store,note:n,day:day,key:n.id,count:details.count)
                         .padding(.top,i == 0 ? 3 : Look.inset)
                 }
-                SummaryRow(store:store,n:n)
+                SummaryRow(store:store,n:n).equatable()
                 if !details.isEmpty && store.openParts.contains(n.id) {
                     SummaryChildren {
                         ForEach(details) { short in
                             if short.id != details.first?.id { Line(left:62) }
-                            SummaryRow(store:store,n:short)
+                            SummaryRow(store:store,n:short).equatable()
                         }
                     }
                 }
@@ -265,15 +256,30 @@ struct SummaryChildren<Content:View>:View {
     }
 }
 
-struct SummaryRow:View {
-    @ObservedObject var store:DesktopStore
+/// 不观察整个 store，只在自己用到的几项变了时重画。一页有几十到几百行。
+struct SummaryRow:View,Equatable {
+    let store:DesktopStore
     let n:Note
-    var topicKey:String? = nil
+    let topicKey:String?
+    private let expanded:Bool, targeted:Bool, dated:Bool, english:Bool
+    /// 要滚到这一行时才有。
+    private let landing:Int?
     @State private var truncated = false
     private var rowID:String { topicKey ?? n.id }
     private var key:String { "intro/" + rowID }
-    private var expanded:Bool { store.openParts.contains(key) }
-    private var dated:Bool { topicKey != nil && store.scale != .day }
+    init(store:DesktopStore,n:Note,topicKey:String? = nil) {
+        let id = topicKey ?? n.id
+        (self.store,self.n,self.topicKey) = (store,n,topicKey)
+        expanded = store.openParts.contains("intro/" + id)
+        targeted = store.target == id
+        dated = topicKey != nil && store.scale != .day
+        english = isEnglish
+        landing = store.scrollID == id ? store.scrollTick : nil
+    }
+    nonisolated static func == (a:Self,b:Self) -> Bool {
+        a.n == b.n && a.topicKey == b.topicKey && a.expanded == b.expanded && a.targeted == b.targeted &&
+            a.dated == b.dated && a.english == b.english && a.landing == b.landing
+    }
     private var clockWidth:CGFloat { n.long ? 0 : dated ? 73 : 52 }
 
     private var intro:some View {
@@ -299,7 +305,6 @@ struct SummaryRow:View {
     }
 
     var body:some View {
-        let targeted = store.target == rowID
         Hover { over in
             VStack(alignment:.leading,spacing:0) {
                 Button {
@@ -328,7 +333,7 @@ struct SummaryRow:View {
             }.padding(.bottom,store.tuning.rowPadding)
                 .background(targeted ? Color.accentColor.opacity(0.13) : fill(false,over),in:RoundedRectangle(cornerRadius:8))
         }.onHover { over in
-            if over { store.hover = n.id } else if store.hover == n.id { store.hover = nil }
+            if over { store.pointed.id = n.id } else if store.pointed.id == n.id { store.pointed.id = nil }
         }.contextMenu {
             Button(Words.summaries.readSummary) { store.anchor = rowID; store.openNote(n) }
             Button(Words.mainUI.viewRecords) { store.anchor = rowID; store.evidence(n) }
@@ -436,10 +441,15 @@ struct ReaderView:View {
             }
         }.destination("para\(p.id)",store)
     }
+    /// 引用里可能只有文件名，也可能是数据搬家以前的路径。文件名不会重复，按它在现有的摘要里找。
+    static func cited(_ path:String,in notes:[Note]) -> Note? {
+        let name = URL(fileURLWithPath:path).lastPathComponent
+        return notes.first { $0.url.lastPathComponent == name }
+    }
     @ViewBuilder private func citation(_ line:String,_ id:Int) -> some View {
-        let path = String(line.drop(while:{ $0 == "-" || $0 == " " })).replacingOccurrences(of:"\u{60}",with:"")
-        let url = URL(fileURLWithPath:path), name = url.lastPathComponent
-        let prior = store.notes.first { $0.url.path == path }
+        let written = String(line.drop(while:{ $0 == "-" || $0 == " " })).replacingOccurrences(of:"\u{60}",with:"")
+        let url = URL(fileURLWithPath:written), name = url.lastPathComponent
+        let prior = Self.cited(written,in:store.notes), path = prior?.url.path ?? written
         let folder = url.deletingLastPathComponent().lastPathComponent
         let segment = DesktopQuery.date(String(folder.prefix(11)) + folder.dropFirst(11).replacingOccurrences(of:"-",with:":"))
         HStack {
@@ -453,7 +463,7 @@ struct ReaderView:View {
                     store.readerSection = "para\(id)"
                     store.inspect(.raw,day:HistoryDay.offset(segment),range:nil)
                     store.setSpan(HistoryDay.offset(segment),HistoryDay.seconds(segment),HistoryDay.offset(end),HistoryDay.seconds(end))
-                }.buttonStyle(.link).help(Words.summaries.viewActivityForThisTimePeriod)
+                }.buttonStyle(.link)
             } else if name == "clipboard.jsonl" {
                 Button(Words.summaries.viewClipboard) {
                     store.readerSection = "para\(id)"; store.evidence(note,clips:true)

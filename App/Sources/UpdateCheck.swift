@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import RecorderCapture
 import RecorderStore
@@ -256,4 +257,84 @@ func checkMove(in parent: URL) throws {
     }
     try require(DataFolder.of(parent.appendingPathComponent("Nobody")).lastPathComponent == DataFolder.name)
     print("PASS records, summaries, statistics and prompts are as many after the move, also when it is broken off, and stay while somebody writes")
+}
+
+/// The version before is asked to quit and does not. It goes on, and the
+/// installer is told why.
+/// Spec: runtime.md 更新
+@MainActor
+func checkStaying(in parent: URL) async throws {
+    func require(_ ok: Bool, _ line: Int = #line) throws { if !ok { print("Staying check failed", line); throw PrivateFile.invalid } }
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let live = Live(parent: parent), allowed = CapturePermissions(accessibilityTrusted: true, secureInput: false, inputMonitoring: true)
+    try DailyUpdate.makeRoot(live.root)
+    let run = Live.Run(id: UUID(), started: Date().addingTimeInterval(-60), label: "Synthetic", bundle: DailyScope.bundle, content: true, actions: true, mvp: true, scope: ["example.none"], textClipboard: false, keyboardCommands: true, keyboardText: true)
+    let folder = live.root.appendingPathComponent(run.id.uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    try PrivateFile.create(JSONEncoder().encode(run), at: folder.appendingPathComponent("run.json"))
+    DailyStatus(folder).write("running", force: true)
+    let lock = try PrivateFile.lock(live.root)
+    defer { close(lock) }
+    live.instance = { _, _, _ in ({ false }, { true }) }
+    live.access = .init(source: .inProcess(bundleIdentifier: "example.none", permissionProvider: { allowed }), read: { _ in allowed }, askForInterface: {}, askForKeys: { true })
+    guard let request = DailyUpdate.Request(["123", "20", run.id.uuidString, UUID().uuidString.lowercased()]) else { throw PrivateFile.invalid }
+    var connected = false
+    let state = await live.succeed(request, idle: false) { connected = true }
+    let receipt = parent.appendingPathComponent("receipt.json")
+    try request.acknowledge(to: receipt, state: state, build: 21, stayed: live.stayed)
+    let told = Records.row(try PrivateFile.read(receipt))
+    try require(state == "error" && !connected && !live.active && told?["stayed"] as? Bool == true)
+    print("PASS a version that does not quit goes on, and the installer is told that it stayed")
+}
+
+/// Another process of ours has a sheet, or an alert, open and is asked to quit
+/// as an update, the system or a user does it.
+/// Spec: runtime.md 更新
+@MainActor
+func checkQuit() async throws {
+    for name in ["quit-sheet", "quit-alert"] {
+        var template = Array("/private/tmp/ch-trial-XXXXXXXX".utf8CString)
+        guard let made = mkdtemp(&template) else { throw PrivateFile.invalid }
+        let folder = URL(fileURLWithPath: String(cString: made)), process = Process(), ready = folder.appendingPathComponent("open")
+        defer { if process.isRunning { process.terminate() }; try? FileManager.default.removeItem(at: folder) }
+        process.executableURL = Bundle.main.executableURL
+        process.arguments = ["--check-session", name]
+        process.currentDirectoryURL = folder
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: ready.path) { try await Task.sleep(nanoseconds: 50_000_000) }
+        guard FileManager.default.fileExists(atPath: ready.path), let other = NSRunningApplication(processIdentifier: process.processIdentifier), other.terminate() else { print("FAIL \(name) did not open"); throw PrivateFile.invalid }
+        for _ in 0..<100 where process.isRunning { try await Task.sleep(nanoseconds: 50_000_000) }
+        guard !process.isRunning, process.terminationStatus == 0 else { print("FAIL \(name): asked to quit, it stays"); throw PrivateFile.invalid }
+    }
+    print("PASS the app quits when it is asked to, also with a sheet or an alert open")
+}
+
+/// Helper
+@MainActor
+func openSomething(alert: Bool) async throws {
+    Quit.listen()
+    let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+    window.alphaValue = 0
+    window.isReleasedWhenClosed = false
+    window.orderFrontRegardless()
+    let ready = URL.currentDirectory().appendingPathComponent("open")
+    if alert {
+        let box = NSAlert()
+        box.window.alphaValue = 0
+        let timer = Timer(timeInterval: 0.3, repeats: false) { _ in try? Data().write(to: ready) }
+        RunLoop.main.add(timer, forMode: .common)
+        box.runModal()
+    } else {
+        // One on top of the other, as the settings with an editor.
+        let sheets = (0..<2).map { _ in NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: false) }
+        window.beginSheet(sheets[0]) { _ in }
+        sheets[0].beginSheet(sheets[1]) { _ in }
+        guard window.attachedSheet != nil, sheets[0].attachedSheet != nil else { throw PrivateFile.invalid }
+        try Data().write(to: ready)
+    }
+    try await Task.sleep(nanoseconds: 30_000_000_000)
+    throw PrivateFile.invalid
 }

@@ -33,6 +33,13 @@ enum Scale: String, CaseIterable { case day = "日", week = "7 天", month = "30
     }
     var days: Int { self == .day || self == .custom ? 1 : self == .week ? 7 : 30 }
 }
+/// The summary under the pointer. Apart from the rest, since it changes with
+/// every row that passes and only the strip above shows it.
+@MainActor
+final class Pointed: ObservableObject {
+    @Published private(set) var note: String?
+    var id: String? { get { note } set { if note != newValue { note = newValue } } }
+}
 @MainActor
 final class DesktopStore: ObservableObject {
     weak var shell: Shell?
@@ -87,7 +94,7 @@ final class DesktopStore: ObservableObject {
     @Published var visibleStatFocus: String?
     @Published var expandedApps = false
     @Published var expandedSites = false
-    @Published var hover: String?
+    let pointed = Pointed()
     @Published var finding = false
     func closeSearch() {
         finding = false
@@ -229,7 +236,7 @@ final class DesktopStore: ObservableObject {
         history.append(place)
         restoring = true
         finding = false; term = query.isEmpty ? term : query; query = ""
-        reader = note; readerSection = section; readerToggles = []; page = .summary; hover = nil
+        reader = note; readerSection = section; readerToggles = []; page = .summary; pointed.id = nil
         target = note.id; records = RecordsState(defaults); anchor = nil
         restoring = false; scrollTo(section.isEmpty ? "top" : section)
     }

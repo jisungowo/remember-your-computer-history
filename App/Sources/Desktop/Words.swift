@@ -61,7 +61,7 @@ enum Words {
         static var `save`: String { isEnglish ? "Save" : "保存" }
         static func `shortenTo`(count: Int) -> String { isEnglish ? (count == 1 ? "Keep records for \(count.formatted(.number.locale(interfaceLocale))) day" : "Keep records for \(count.formatted(.number.locale(interfaceLocale))) days") : "缩短到 \(count.formatted(.number.locale(interfaceLocale))) 天" }
         static func `applyDays`(count: Int) -> String { isEnglish ? (count == 1 ? "Keep \(count.formatted(.number.locale(interfaceLocale))) day" : "Keep \(count.formatted(.number.locale(interfaceLocale))) days") : "改为 \(count.formatted(.number.locale(interfaceLocale))) 天" }
-        static var `keepSummaries`: String { isEnglish ? "Older records will be deleted daily. Your summaries and saved stats will be kept." : "以后每天清理。摘要和已保存的统计仍会保留。" }
+        static var `keepSummaries`: String { isEnglish ? "Your summaries and stats will be kept." : "摘要和统计会保留。" }
         static var `about`: String { isEnglish ? "About" : "关于" }
         static var `uninstall`: String { isEnglish ? "Uninstall" : "卸载电脑历史" }
     }
@@ -95,22 +95,6 @@ enum Words {
         static func `clearHighlightForFocuslabel`(focusLabel: String) -> String { isEnglish ? "Clear highlight for \(focusLabel)" : "取消高亮 \(focusLabel)" }
         static var `loadingDetails`: String { isEnglish ? "Loading details" : "正在读取明细" }
         static var `someDetailsUnavailable`: String { isEnglish ? "Some details unavailable" : "部分明细不可用" }
-        static var `howUsageIsEstimated`: String { isEnglish ? "How usage is estimated" : "查看用时估算规则" }
-        static var `howUsageIsEstimated2`: String { isEnglish ? "How usage is estimated" : "如何估算用时" }
-        static func `awayTimeStartsAfterPruleMin`(pRule: String) -> String { isEnglish ? "Away time starts after \(pRule) min of inactivity, or when the Mac locks, sleeps, switches users or turns off the display." : "连续 \(pRule) 分钟无操作、锁屏、熄屏、睡眠或切换用户后，算作离开。" }
-        static var `readingOrWatchingVideosCanCount`: String { isEnglish ? "Reading or watching videos can count as time away. Automated input can count as activity." : "长时间阅读或看视频可能算作离开，程序操作也可能计入用时。" }
-        static var `appsCountOnlyWhileInFront`: String { isEnglish ? "Apps count only while in front and in use. Website time is included in browser time." : "应用只计你在电脑前时的前台用时，网站用时包含在浏览器中。" }
-        static func `usageSinceWhenMayChange`(when: String) -> String { isEnglish ? "Usage since \(when) may change." : "\(when) 起的用时还可能调整。" }
-        static var `somePeriodsUseAnEarlierTimeout`: String { isEnglish ? "Some periods use an earlier timeout setting." : "部分时段沿用原来的离开时间设置。" }
-        static func `usagetimepunknownOfUnknownActivityIsExcluded`(usagetimePUnknown: String) -> String { isEnglish ? "\(usagetimePUnknown) of unknown activity is excluded from both active and away time." : "有 \(usagetimePUnknown) 无法判断是否在使用电脑，不计入使用或离开时间。" }
-        static func `excludedAppsAndWebsitesWereIn`(usagetimePUnrecorded: String) -> String { isEnglish ? "Excluded apps and websites were in front for \(usagetimePUnrecorded)." : "有 \(usagetimePUnrecorded) 的前台活动不在记录范围内。" }
-        static func `theFrontmostAppWasUnknownFor`(usagetimePUnnamed: String) -> String { isEnglish ? "The frontmost app was unknown for \(usagetimePUnnamed)." : "有 \(usagetimePUnnamed) 无法确定前台应用。" }
-        static var `someRecordsWereDeletedAfterThese`: String { isEnglish ? "Some records were deleted after these statistics were saved." : "部分原始记录已删除，统计仍保留。" }
-        static func `unreadableFilesPunreadableMayLowerTotals`(pUnreadable: String) -> String { isEnglish ? "Unreadable files (\(pUnreadable)) may lower totals." : "未能读取 \(pUnreadable) 个文件，统计结果可能偏低。" }
-        static func `clipboardChangesWithoutReadableContentPunreadclips`(pUnreadclips: String) -> String { isEnglish ? "Clipboard changes without readable content: \(pUnreadclips)" : "剪贴板有 \(pUnreadclips) 次变化未读到内容。" }
-        static func `briefInterruptionsTotalUsagetimepbriefAndAre`(usagetimePBrief: String) -> String { isEnglish ? "Brief interruptions total \(usagetimePBrief) and are omitted below." : "未列出的短暂中断共 \(usagetimePBrief)。" }
-        static func `incompleteRecordsLastPgapscountPeriods`(pGapsCount: String) -> String { isEnglish ? "Incomplete records (last \(pGapsCount) periods)" : "记录不全的时段（最近 \(pGapsCount) 段）" }
-        static var `incompleteRecords`: String { isEnglish ? "Incomplete records" : "记录不全的时段" }
         static func `valueMin`(value: String) -> String { isEnglish ? "\(value) min" : "\(value) 分" }
         static var `min`: String { isEnglish ? "7.5 min" : "7.5 分" }
         static func `valueHr`(value: String) -> String { isEnglish ? "\(value) hr" : "\(value) 小时" }
@@ -157,8 +141,6 @@ enum Words {
         static var `sortTopics`: String { isEnglish ? "Sort topics" : "主题排序" }
         static var `mostSummaries`: String { isEnglish ? "Most summaries" : "摘要最多" }
         static var `mostRecent`: String { isEnglish ? "Most recent" : "最近出现" }
-        static var `howAreTopicsGrouped`: String { isEnglish ? "How are topics grouped?" : "主题是怎么分的？" }
-        static var `topicsComeFromRepeatedPhrasesIn`: String { isEnglish ? "Topics come from repeated phrases in titles and headings. A summary can appear in up to two topics. Within each topic, a recap and the summaries it includes count as one." : "按标题和小标题中重复的词组归类。一份摘要最多出现在两个主题中。同一主题下，汇总和它包含的短摘要只计一份。" }
         static var `loadingSummaries`: String { isEnglish ? "Loading summaries…" : "正在读取摘要…" }
         static var `pressRToTryAgain`: String { isEnglish ? "Press ⌘R to try again." : "请按 ⌘R 重试。" }
         static var `automaticSummariesAreOff`: String { isEnglish ? "Automatic summaries are off" : "未开启自动摘要" }
@@ -180,7 +162,6 @@ enum Words {
         static var `introduction`: String { isEnglish ? "Introduction" : "简介" }
         static func `byWriter`(writer: String) -> String { isEnglish ? "By \(writer)" : "由 \(writer) 整理" }
         static var `viewRecords`: String { isEnglish ? "  View Records" : "  查看原始记录" }
-        static var `viewActivityForThisTimePeriod`: String { isEnglish ? "View activity for this time period" : "查看这个文件对应时段内的所有记录" }
         static var `viewClipboard`: String { isEnglish ? "View clipboard" : "同期剪贴板" }
         static var `viewClipboardEntriesForThisTime`: String { isEnglish ? "View clipboard entries for this time period" : "查看摘要时段内的剪贴板记录" }
         static var `copyFilePath`: String { isEnglish ? "Copy file path" : "复制文件路径" }
@@ -222,14 +203,11 @@ enum Words {
     enum aiPrefs {
         static var `missingApiKey`: String { isEnglish ? "Missing API key" : "缺少密钥" }
         static var `defaultLabel`: String { isEnglish ? "Default" : "默认" }
-        static var `allowSearch`: String { isEnglish ? "Search access" : "可以查记录的 AI" }
-        static var `aboutHistoryAccess`: String { isEnglish ? "About access" : "接入说明" }
-        static var `searchPrivacy`: String { isEnglish ? "What an assistant finds goes into the chat, and to its model provider if it runs in the cloud." : "AI 查到的内容会进入对话。用云端模型时，也会发给模型提供方。" }
-        static var `accessChanges`: String { isEnglish ? "Ticking an assistant adds a search tool and, for some, a short reminder to its settings. Unticking removes them." : "勾选后，会在它的设置里加上查询工具，有的还会加一句提示。取消勾选就去掉。" }
+        static var `allowSearch`: String { isEnglish ? "View Mac History" : "查看电脑历史" }
         static var `empty`: String { isEnglish ? "No supported assistants found on this Mac" : "这台 Mac 上没找到支持的 AI" }
         static var `otherSupportedAssistants`: String { isEnglish ? "Other Supported Assistants" : "其他支持的 AI" }
         static var `unverifiedConnection`: String { isEnglish ? "Couldn’t verify connection" : "无法确认连接" }
-        static var `summaries`: String { isEnglish ? "Summaries" : "写摘要的 AI" }
+        static var `summaries`: String { isEnglish ? "Write Summaries" : "写摘要" }
         static var `primary`: String { isEnglish ? "Primary" : "首选 AI" }
         static var `backup`: String { isEnglish ? "Backup" : "备用 AI" }
         static var `systemDefault`: String { isEnglish ? "System Default" : "跟随系统" }
@@ -240,7 +218,6 @@ enum Words {
         static func `apiDisclosure`(wDestination: String, wModellabel: String, wName: String) -> String { isEnglish ? "\(wName) (\(wModellabel)) will send your activity to \(wDestination), which bills you by usage." : "\(wName)（\(wModellabel)）会把内容发给 \(wDestination)，按用量计费。" }
         static func `providerDisclosure`(wDestination: String, wModellabel: String, wName: String) -> String { isEnglish ? "\(wName) (\(wModellabel)) will use your account to send your activity to \(wDestination) and its model provider. This counts toward your usage limit and may cost extra." : "\(wName)（\(wModellabel)）会用你的账号把内容发给 \(wDestination) 和模型提供方，占用账号额度，可能另外收费。" }
         static func `accountDisclosure`(wDestination: String, wModellabel: String, wName: String) -> String { isEnglish ? "\(wName) (\(wModellabel)) will use your account to send your activity to \(wDestination). This counts toward your usage limit." : "\(wName)（\(wModellabel)）会用你的账号把内容发给 \(wDestination)，占用账号额度。" }
-        static var `sharedData`: String { isEnglish ? "It receives your activity, including what you copy in excluded apps, and earlier summaries. Codex, Claude Code and Cursor may also read local files you used and send what they read to their model providers." : "它会收到原始记录和之前的摘要，包括在跳过的应用里复制的内容。Codex、Claude Code 和 Cursor 还可能打开你当时用的本机文件，并发送读到的内容。" }
         static func `modelFor`(writerName: String) -> String { isEnglish ? "Model for \(writerName)" : "\(writerName) 使用的模型" }
         static var `useDefault`: String { isEnglish ? "Use Default" : "使用默认模型" }
         static var `ok`: String { isEnglish ? "OK" : "好" }
@@ -248,8 +225,6 @@ enum Words {
         static var `backupModel`: String { isEnglish ? "Backup Model" : "备用模型" }
         static func `switchAI`(name: String) -> String { isEnglish ? "Switch to \(name) for summaries?" : "换成 \(name) 写摘要？" }
         static func `startAI`(name: String) -> String { isEnglish ? "Let \(name) write summaries?" : "让 \(name) 自动写摘要？" }
-        static var `whatIsSent`: String { isEnglish ? "What is sent" : "会发送什么" }
-        static var `extraUse`: String { isEnglish ? "After a recap, writers other than Cursor may look for skills or automations to suggest. This may use additional quota." : "汇总后，除 Cursor 外的写摘要 AI 还可能查找适合做成技能或自动化的事，额外占用额度。" }
     }
     enum exclusions {
         static var `apps`: String { isEnglish ? "Apps" : "应用" }
@@ -301,7 +276,7 @@ enum Words {
         static var `noClipboardItemsInThisPeriod`: String { isEnglish ? "No clipboard items in this period" : "这段时间没有剪贴板记录" }
         static var `groupDuplicatesFromTheSameDay`: String { isEnglish ? "Group duplicates from the same day" : "合并同一天的重复内容" }
         static var `showTemporaryAndRestoredItems`: String { isEnglish ? "Show temporary and restored items" : "显示临时写入和恢复的内容" }
-        static var `dictationAndTextExpandersCanBriefly`: String { isEnglish ? "Dictation and text expanders can briefly use the clipboard and then restore it." : "语音输入、文本扩展等工具可能先借用剪贴板，再恢复原内容。" }
+        static var `dictationAndTextExpandersCanBriefly`: String { isEnglish ? "Such as text that dictation puts there for a moment." : "比如听写工具临时写入的内容。" }
         static var `showItemsWithoutSavedText`: String { isEnglish ? "Show items without saved text" : "显示没有正文的记录" }
         static var `includesClearedHiddenAndUnsavedItems`: String { isEnglish ? "Includes cleared, hidden and unsaved items." : "包括已清空、已隐藏和未保存正文的记录。" }
         static var `someRecordsCouldnTBeLoaded`: String { isEnglish ? "Some records couldn’t be loaded." : "部分记录未能读取，以下内容可能不完整。" }
@@ -319,13 +294,11 @@ enum Words {
         static var `copyReference`: String { isEnglish ? "Copy reference" : "复制记录引用" }
         static var `referenceCopied`: String { isEnglish ? "Reference copied" : "已复制记录引用" }
         static func `allGrouprowscountEntries`(groupRowsCount: String) -> String { isEnglish ? "All \(groupRowsCount) entries" : "全部 \(groupRowsCount) 次写入" }
-        static var `showActivityForEachClipboardEntry`: String { isEnglish ? "Show activity for each clipboard entry" : "按写入时间查看当时的原始记录" }
         static var `unknownApp2`: String { isEnglish ? "Unknown app" : "前台应用未知" }
-        static func `appWasActiveADifferentApp`(app: String) -> String { isEnglish ? "\(app) was active. A different app may have written this item." : "当时在用 \(app)，不一定是写入剪贴板的应用" }
+        static func `appWasActiveADifferentApp`(app: String) -> String { isEnglish ? "\(app) was active" : "当时在用 \(app)" }
         static var `hiddenContent`: String { isEnglish ? "Hidden content" : "已隐藏的内容" }
         static var `activeApp`: String { isEnglish ? "Active app · " : "当时在用 " }
         static var `partial`: String { isEnglish ? "Partial" : "部分内容" }
-        static func `grouprowscount`(groupRowsCount: String) -> String { isEnglish ? "×\(groupRowsCount)" : "共 \(groupRowsCount) 次" }
         static func `grouprowscount2`(groupRowsCount: String) -> String { isEnglish ? "×\(groupRowsCount)" : "\(groupRowsCount) 次" }
         static var `scroll`: String { isEnglish ? "Scroll" : "滚动" }
         static var `snapshot`: String { isEnglish ? "Snapshot" : "界面快照" }
@@ -338,7 +311,6 @@ enum Words {
         static var `actions`: String { isEnglish ? "Actions" : "操作" }
     }
     enum details {
-        static var `onlyTheActionAndTimeWere`: String { isEnglish ? "Only the action and time were recorded." : "这条记录只保留了操作和时间。" }
         static func `countChars`(count: Int) -> String { isEnglish ? (count == 1 ? "\(count.formatted(.number.locale(interfaceLocale))) char" : "\(count.formatted(.number.locale(interfaceLocale))) chars") : "\(count.formatted(.number.locale(interfaceLocale))) 字" }
         static var `copyEntireFieldC`: String { isEnglish ? "Copy entire field  ⌘C" : "复制这一项的全部内容  ⌘C" }
         static var `copyAll`: String { isEnglish ? "Copy all" : "复制全部内容" }
@@ -346,25 +318,15 @@ enum Words {
         static func `hitnameskeyShownfieldskey`(hitNamesKey: String, shownFieldsKey: String) -> String { isEnglish ? "\(hitNamesKey) · \(shownFieldsKey)" : "\(hitNamesKey)　\(shownFieldsKey) 字" }
         static var `showAllFields`: String { isEnglish ? "Show all fields" : "查看这条记录的所有字段" }
         static var `hideIndentation`: String { isEnglish ? "Hide indentation" : "收起行首缩进" }
-        static var `copiesKeepTheOriginalIndentation`: String { isEnglish ? "Copies keep the original indentation." : "只改变显示方式。复制整项时保留原始缩进。" }
         static var `textFieldCleared`: String { isEnglish ? "Text field cleared" : "编辑框已清空" }
         static var `emptyField`: String { isEnglish ? "Empty field" : "此项为空" }
         static var `previous`: String { isEnglish ? "Previous" : "上一段" }
         static func `startEndTotal`(end: String, start: String, total: String) -> String { isEnglish ? "\(start)–\(end) / \(total)" : "\(start)–\(end) / \(total) 字" }
         static var `next`: String { isEnglish ? "Next" : "下一段" }
         static var `start`: String { isEnglish ? "Start" : "开头" }
-        static var `textVisibleOnTheScreenAt`: String { isEnglish ? "Text visible on the screen at that time." : "仅列出当时确认在屏幕上显示的界面文字。" }
-        static var `reconstructedFromSnapshotsAndMayInclude`: String { isEnglish ? "Reconstructed from snapshots and may include off-screen text." : "由历次快照还原，可能包含当时在屏幕外的内容。" }
-        static var `onlyNewAndChangedLinesWere`: String { isEnglish ? "Only new and changed lines were saved." : "本次只记录了新增或替换的行。" }
-        static var `theTextFieldDoesNotShow`: String { isEnglish ? "The text field does not show who wrote it or whether it was sent." : "仅记录编辑框内容，无法确认作者或是否已发送。" }
-        static var `submittedTextMayDifferFromThe`: String { isEnglish ? "Submitted text may differ from the recorded input." : "按键和上屏文字可能与最终提交的内容不同。" }
-        static var `theKeystrokeWasRecordedTheApp`: String { isEnglish ? "The keystroke was recorded. The app’s response is unknown." : "记录了按键，应用是否执行了操作未知。" }
-        static var `onlyPartOfTheOriginalContent`: String { isEnglish ? "Only part of the original content was saved." : "记录只保留了部分内容。" }
         static var `source`: String { isEnglish ? "Source" : "记录来源" }
         static var `copyReference`: String { isEnglish ? "Copy reference" : "复制引用" }
-        static var `clipboardSourceUnknownOnlyTheActive`: String { isEnglish ? "Clipboard source unknown. Only the active app is shown." : "未注明写入来源，前台应用仅供参考。" }
         static var `clipboardSource`: String { isEnglish ? "Clipboard source · " : "标记的写入来源为 " }
-        static func `missedClipboardChangesHitmissed`(hitMissed: String) -> String { isEnglish ? "Missed clipboard changes · \(hitMissed)" : "期间另有 \(hitMissed) 次剪贴板变化未记录。" }
     }
     enum events {
         static var `temporary`: String { isEnglish ? "Temporary" : "临时写入" }
@@ -402,7 +364,6 @@ enum Words {
         static var `rightClick`: String { isEnglish ? "Right-click" : "右键点击" }
         static var `filePath`: String { isEnglish ? "File path" : "文件路径" }
         static var `clipboardCleared`: String { isEnglish ? "Clipboard cleared" : "剪贴板已清空" }
-        static var `unsupportedFormat`: String { isEnglish ? "Unsupported format" : "其他格式，未记录正文" }
         static var `noTextSaved`: String { isEnglish ? "No text saved" : "没有保存正文" }
         static var `clipboardText`: String { isEnglish ? "Clipboard text" : "剪贴板文字" }
         static func `events`(events: String) -> String { isEnglish ? "×\(events)" : "\(events) 次" }

@@ -6,8 +6,7 @@ struct FirstWriter: View {
     @State private var reopen = [Agent]()
     var body: some View {
         VStack(alignment: .leading, spacing: Look.section) {
-            StepHeading(title: L("由哪个 AI 写摘要？", "Which AI should write summaries?"),
-                        detail: L("每 15 分钟写一份短摘要，每 6 小时汇总一次。", "You get a short summary every 15 minutes and a recap every 6 hours."))
+            StepHeading(title: L("由哪个 AI 写摘要？", "Which AI should write summaries?"))
             if let summaries = live.summaries {
                 WriterSettings(live: live, summaries: summaries, done: done)
             } else {
@@ -56,9 +55,9 @@ struct WriterSettings: View {
     let done: (() -> Void)?
     @State private var draft: WriterDraft
     @State private var candidates: [Summaries.Candidate] = []
+    @State private var looking: Task<Void, Never>?
     @State private var problem = ""
     @State private var review: WriterReview?
-    @State private var info = false
     @State private var fill = false
     private struct Editor: Identifiable {
         let id = UUID()
@@ -77,7 +76,7 @@ struct WriterSettings: View {
     private var first: Bool { done != nil }
     private func refresh() {
         draft = WriterDraft(summaries)
-        candidates = summaries.candidates
+        look()
     }
     private func reconcile() {
         if !draft.isCurrent(summaries) {
@@ -86,7 +85,15 @@ struct WriterSettings: View {
             afterEdit = nil
             review = nil
             refresh()
-        } else { candidates = summaries.candidates }
+        } else { look() }
+    }
+    private func look() {
+        let ask = summaries.lookForCandidates()
+        looking?.cancel()
+        looking = Task {
+            let found = await Task.detached(priority: .userInitiated) { ask() }.value
+            if !Task.isCancelled { candidates = found }
+        }
     }
     private func edit(_ spare: Bool, service: Bool) {
         problem = ""
@@ -224,14 +231,6 @@ struct WriterSettings: View {
     private var header: some View {
         HStack(spacing: Look.compact) {
             Text(Words.aiPrefs.summaries).font(.callout.weight(.semibold))
-            Button { info.toggle() } label: { Image(systemName: "info.circle") }
-                .accessibilityLabel(Words.aiPrefs.whatIsSent).buttonStyle(.plain)
-                .popover(isPresented: $info) {
-                    VStack(alignment: .leading, spacing: Look.inset) {
-                        Text(Words.aiPrefs.sharedData)
-                        Text(Words.aiPrefs.extraUse)
-                    }.fixedSize(horizontal: false, vertical: true).frame(width: 270, alignment: .leading).padding(14)
-                }
             Spacer(minLength: 0)
         }.foregroundStyle(.secondary).padding(.horizontal, Look.inset)
     }

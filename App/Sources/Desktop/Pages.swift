@@ -56,7 +56,7 @@ struct More: View {
         Button(action: tap) {
             HStack(spacing: 5) { Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0)); Text(text); Spacer() }
                 .font(.callout).foregroundStyle(.secondary).padding(.horizontal, Look.inset).frame(height: 27).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).accessibilityLabel(text)
     }
 }
 struct Empty: View {

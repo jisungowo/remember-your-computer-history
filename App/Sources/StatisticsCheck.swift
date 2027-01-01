@@ -126,10 +126,10 @@ func checkStatistics(in root: URL) async throws {
     try acts.session("10:00", "11:00", inputs: ["10:00"], rows: [
         row("10:00", "window.changed", "example.A", 1, nil, ""), key("10:01", "c", ""), key("10:01", "c", ""), key("10:01", "v", ""), key("10:02", "s", ""),
         row("10:02", "keyboard.text_input", "example.A", 1, nil, #""keyboard":{"text":"hello"}"#), row("10:02", "mouse.click", "example.B", 4, nil, #""mouse":{"button":"left"}"#), row("10:02", "mouse.scroll", "example.A", 1, nil, ""),
-        key("10:30", "c", #","input":{"sourceProcess":7}"#)],
+        key("10:30", "c", #","input":{"sourceProcess":7}"#), key("10:31", "v", #","input":{"sourceProcess":7}"#)],
         clips: ["10:01", "10:15", "10:59"].map { #"{"kind":"clipboard.text","text":"secret words","foreground":"example.X","observed":{"at":"\#(Day.stamp(Day.second($0)))","tick":1},"timestamp":"2026-01-05T00:00:00Z","missed":\#($0 == "10:15" ? 2 : 0)}"# })
     all = acts.figures("10:00", "11:00")
-    try require(all.counts == ["copy": 3, "paste": 1, "shortcut": 1, "typing": 1, "typed_characters": 5, "click": 1, "scroll": 1, "sent_by_programs": 1] && all.clipboard == 3 && all.missed == 2)
+    try require(all.counts == ["copy": 3, "paste": 1, "shortcut": 1, "typing": 1, "typed_characters": 5, "click": 1, "scroll": 1, "paste_by_programs": 1, "sent_by_programs": 2] && all.clipboard == 3 && all.missed == 2)
     try require(all.apps.first { $0.app == "example.B" }?.counts == ["click": 1] && !all.apps.contains { $0.app == "example.X" } && all.time("example.A") == 5 * 60 && all.stretches.count == 1)
     try require(acts.figures("10:02", "10:03").counts["copy"] == nil && acts.figures("10:01", "10:02").counts == ["copy": 2, "paste": 1])
     let given = QueryCommand.json(try acts.query().answer("statistics", [:]))
@@ -428,41 +428,23 @@ func checkKept(in root: URL) async throws {
     _ = try await say("delete_statistics", sure(every), lost)
     try require(try !String(contentsOf: place, encoding: .utf8).contains(#""start":"?""#))
 
-    // The window: only of the time that is chosen, and only what was told.
-    let seen = try new("Window"), panel = StatisticsPanel(live: seen.live, folder: seen.statistics) { Day.at("23:00") }
+    // What was told is not so any more once some of the records are gone. Then nothing is written.
+    let seen = try new("Window"), hour = Limits.micros(Day.at("10:00")) ..< Limits.micros(Day.at("10:30")), seenStore = StatisticsStore(folder: seen.statistics)
     await run(keeper(seen, "23:00"))
-    (panel.choice, panel.from, panel.to) = (.own, Day.at("10:00"), Day.at("11:00"))
-    await panel.look()
-    try require(panel.figures == seen.figures("10:00", "11:00"))
-    let answer = Records.row(Data(QueryCommand.json(try seen.query().answer("statistics", ["since": "2026-01-05T10:00:00Z", "before": "2026-01-05T11:00:00Z"])).utf8))
-    try require((answer?["at_computer"] as? [String: Any])?["present_seconds"] as? Int == panel.figures.map { Int($0.present / 1_000_000) })
-    // Another time is chosen while the first is still being looked up.
-    let looking = Task { await panel.look() }
-    await Task.yield()
-    panel.to = Day.at("10:30")
-    try require(panel.figures == nil)
-    await looking.value
-    try require(panel.figures == nil)
-    await panel.ask(.delete)
-    try require(panel.asked?.span == Limits.micros(Day.at("10:00")) ..< Limits.micros(Day.at("10:30")) && panel.asked?.goes == 2 && panel.asked!.said.contains("2 段"))
-    // The rule was changed by an AI. The window goes by it, and says so.
     try Statistics.set(AwayRule(minutes: 7), seen.statistics)
-    await panel.look()
-    try require(panel.minutes == 7)
-    await panel.ask(.rule)
-    let agreed = panel.asked
-    try require(agreed?.minutes == 7 && agreed?.goes == 2 && agreed!.said.contains("7 分钟"))
-    // By the time that they agree, some of the records are gone. They are asked again, and nothing was changed.
-    let stay = panel.figures
+    func plan() throws -> Statistics.Plan { try Statistics.plan(.rule, seen.live, seenStore, hour, now: Limits.micros(Day.at("23:00"))) }
+    let agreed = try plan(), stay = seen.figures("10:00", "10:30")
+    try require(agreed.change.goes == 2 && agreed.change.minutes == 7)
     _ = seen.app.erase(Day.at("10:20") ..< Day.at("10:21"))
-    await panel.carryOut(agreed!)
-    try require(panel.asked?.goes == 1 && panel.asked?.stays == 1 && !panel.said.isEmpty && seen.figures("10:00", "10:30").values == stay?.values)
-    await panel.carryOut(panel.asked!)
-    try require(panel.asked == nil && panel.said.isEmpty && panel.figures?.others.map(\.minutes) == [3])
+    try require((try? agreed.carryOut(seenStore, seen.live)) == nil && seen.figures("10:00", "10:30").values == stay.values)
+    let renewed = try plan()
+    try require(renewed.change.goes == 1 && renewed.change.stays == 1)
+    try renewed.carryOut(seenStore, seen.live)
+    try require(seen.figures("10:00", "10:30").others.map(\.minutes) == [3])
     // The command itself, in a process of its own, with the time as somebody types it.
     try files.copyItem(at: seen.statistics, to: seen.place.appendingPathComponent("Statistics"))
     let typed = Tool.run(Bundle.main.executablePath!, ["--query", "--in", seen.place.path, "statistics", "--since", "2026-01-05T10:00:00Z", "--before", "2026-01-05T10:30:00Z"])
-    try require(typed.status == 0 && ((Records.row(Data(typed.text.utf8))?["at_computer"] as? [String: Any])?["present_seconds"] as? Int).map(Int64.init) == panel.figures.map { $0.present / 1_000_000 })
+    try require(typed.status == 0 && ((Records.row(Data(typed.text.utf8))?["at_computer"] as? [String: Any])?["present_seconds"] as? Int).map(Int64.init) == seen.figures("10:00", "10:30").present / 1_000_000)
     print("PASS statistics are kept, outlive the records, go by the rule they say, are deleted and made again only as told, and come before records expire")
 }
 
@@ -610,4 +592,102 @@ func checkFigures(in root: URL) async throws {
 
 private extension Control.Reply {
     var isRefused: Bool { if case .failed = self { return true } else { return false } }
+}
+
+/// A screen that changes by itself while nobody is there is no reason for a
+/// summary. The records of it stay.
+/// Spec: processing.md 摘要, 什么时候写
+@MainActor
+func checkAway(in root: URL) throws {
+    func require(_ ok: Bool, _ line: Int = #line) throws { if !ok { print("away failed at \(line)"); throw PrivateFile.invalid } }
+    let files = FileManager.default, quarters = stride(from: 0, to: 120, by: 15).map { String(format: "%02d:%02d", 9 + $0 / 60, $0 % 60) }
+    let changes = quarters.map { Day.row(String($0.dropLast()) + "5", "local.interface_snapshot") }
+    func due(_ day: Day, asked: Bool = false, _ activity: SummaryActivity = SummaryActivity()) -> [String] {
+        let notes = day.place.appendingPathComponent("Mac History/Data.noindex/Memory/resources"), now = Day.at("12:00")
+        let found = asked ? Summaries.missing(Day.at("08:00"), Day.at("11:00"), live: day.live, resources: notes, spans: [], leftOut: [], now: now, activity: activity).short
+            : Summaries.due(live: day.live, resources: notes, spans: [SummarySpan(from: Day.at("08:00"))], now: now, activity: activity).short
+        return found.map { String(Limits.text(Limits.micros($0), .gmt).dropFirst(11).prefix(5)) }
+    }
+    // Somebody was there until 9:08, and for a moment at 10:20.
+    let day = Day(root.appendingPathComponent("Away"))
+    try day.session("09:00", "11:00", inputs: ["09:00", "09:05", "10:20"], rows: changes)
+    let activity = SummaryActivity()
+    try require(due(day, asked: false, activity) == ["09:00", "10:15"] && due(day, asked: true) == ["09:00", "10:15"])
+    // One that is named by itself is still written from what there is.
+    try require(try Summaries.job(.short, Day.at("09:30") ..< Day.at("09:45"), live: day.live, resources: root) != nil)
+    // The rule is the one of the statistics, also where they were kept with another.
+    try files.createDirectory(at: day.statistics, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try Statistics.set(AwayRule(minutes: 30), day.statistics)
+    try require(due(day) == ["09:00", "09:15", "09:30", "10:15", "10:30", "10:45"])
+    try Statistics.set(AwayRule(minutes: 3), day.statistics)
+    try Statistics.keep(day.live, StatisticsStore(folder: day.statistics), [Limits.micros(Day.at("09:00")) ..< Limits.micros(Day.at("11:00"))])
+    try Statistics.set(AwayRule(minutes: 60), day.statistics)
+    try require(due(day) == ["09:00", "10:15"] && due(day, asked: false, activity) == ["09:00", "10:15"])
+    // Where nothing says whether somebody was there, that is no absence.
+    let blind = Day(root.appendingPathComponent("Blind"))
+    try blind.session("09:00", "11:00", timer: false, rows: changes)
+    try require(due(blind) == quarters)
+    // A clipboard that a program fills while nobody is there is no reason either.
+    let filled = Day(root.appendingPathComponent("Filled"))
+    try filled.session("09:00", "11:00", inputs: ["09:00"], clips: ["09:01", "10:05"].map { #"{"kind":"clipboard.text","text":"a","observed":{"at":"\#(Day.stamp(Day.second($0)))","tick":1},"timestamp":"2026-01-05T00:00:00Z"}"# })
+    try require(due(filled) == ["09:00"])
+    print("PASS no summary of a time in which nobody was there, by the rule of the statistics")
+}
+
+/// Figures from before pastes of programs were told apart are made once more,
+/// where the records are there, and by the rule that they had.
+/// Mechanism: the count that goes with the version that keeps it.
+@MainActor
+func checkRecount(in root: URL) async throws {
+    func require(_ ok: Bool, _ line: Int = #line) throws { if !ok { print("recount failed at \(line)"); throw PrivateFile.invalid } }
+    let paste = { (time: String, program: Int) in Day.row(time, "keyboard.shortcut", "example.A", window: 1, url: nil, #""keyboard":{"keyEquivalent":"v","modifiers":["command"]},"input":{"sourceProcess":\#(program)}"#) }
+    let day = Day(root.appendingPathComponent("Recount")), span = Limits.micros(Day.at("10:00")) ..< Limits.micros(Day.at("11:00"))
+    try day.session("10:00", "10:55", inputs: ["10:00"], rows: [Day.row("10:00", "window.changed"), paste("10:01", 0), paste("10:02", 7), paste("10:03", 7)])
+    let store = StatisticsStore(folder: day.statistics)
+    try Statistics.keep(day.live, store, [span])
+    // As the version before would have kept it, with another rule than the one of now.
+    let old = try store.quarters(span).map { one -> StatisticsStore.Quarter in
+        guard var line = one.line else { return one }
+        for (act, count) in line.acts where act.name == Statistics.pasted { line.acts[act] = nil; line.acts[.init(minute: act.minute, app: act.app, name: "paste"), default: 0] += count }
+        return .init(start: one.start, minutes: one.minutes, state: .kept(line), basis: one.basis, counting: 1)
+    }
+    try store.put(old)
+    try Statistics.set(AwayRule(minutes: 9), day.statistics)
+    try require(day.figures("10:00", "11:00").counts["paste"] == 3)
+    let quarter = span.lowerBound ..< span.lowerBound + StatisticsStore.quarter, first = old.filter { $0.start == span.lowerBound }
+    func carry(_ action: Statistics.Action) throws { try Statistics.plan(action, day.live, store, quarter, now: span.upperBound + StatisticsStore.quarter).carryOut(store, day.live) }
+    // What the user deletes while it is being counted stays deleted.
+    try Statistics.recount(day.live, store) { try carry(.delete) }
+    try require(try store.quarters(quarter).map(\.state) == [.deleted])
+    try Statistics.recount(day.live, store)
+    try require(try store.quarters(quarter).map(\.state) == [.deleted])
+    // One that is made by another rule meanwhile keeps that one, and one that is gone does not come back.
+    try store.put(first)
+    try Statistics.recount(day.live, store) { try carry(.rule) }
+    try require(try store.quarters(quarter).map(\.minutes) == [9])
+    try store.put(first)
+    try Statistics.recount(day.live, store) { try store.put([], gone: [span.lowerBound]) }
+    try require(try store.quarters(quarter).isEmpty)
+    // By itself after an update. What cannot be read is tried again.
+    try store.put(first)
+    try day.session("13:00", "13:30", inputs: ["13:00"], rows: [Day.row("13:00", "window.changed")])
+    let keeper = StatisticsKeeper(live: day.live, folder: day.statistics)
+    func tick(_ time: String) async { keeper.clock = { Day.at(time) }; keeper.tick(); await keeper.task?.value }
+    let segments = try FileManager.default.subpathsOfDirectory(atPath: day.live.path).filter { $0.hasSuffix("10-00-00Z/events.jsonl") }.map { day.live.appendingPathComponent($0) }
+    chmod(segments[0].path, 0)
+    await tick("14:00")
+    try require(!keeper.isRecounted && store.quarters(quarter) == first)
+    chmod(segments[0].path, 0o600)
+    await tick("14:20")
+    try require(keeper.isRecounted && !keeper.isStuck)
+    let counts = day.figures("10:00", "11:00").counts
+    try require(counts["paste"] == 1 && counts[Statistics.pasted] == 2 && counts[Statistics.posted] == 2)
+    try require(try store.quarters(span).allSatisfy { $0.minutes == 3 } && store.quarters(quarter).map(\.counting) == [2])
+    // Another start changes nothing.
+    let done = try store.quarters(span), again = StatisticsKeeper(live: day.live, folder: day.statistics)
+    again.clock = { Day.at("14:40") }
+    again.tick()
+    await again.task?.value
+    try require(again.isRecounted && store.quarters(span) == done)
+    print("PASS a paste of a program is none of the user, in what was kept before as well")
 }

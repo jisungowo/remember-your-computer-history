@@ -24,6 +24,8 @@ private let queries: [(String, @MainActor (Store) throws -> [String])] = [
     ("rows come in the order they were observed, whatever file they are in", order),
     ("a clock that was set back hides nothing", setBack),
     ("the desktop filters before paging and preserves ties across sessions", desktopRows),
+    ("a list says once what repeats, and what was put back is not the latest copy", folded),
+    ("a time is told by its long summaries first", overview),
     ("record search preserves the page and exposes verified session metadata only in the inspector", desktopSearch),
     ("the desktop retains folded suggestions, reloading only changed summaries", desktopNotes),
     ("the desktop uses full-precision figures with no command-line limit", desktopFigures),
@@ -173,40 +175,26 @@ private func window(_ store: Store) throws -> [String] {
     var problems = [String]()
     func screen(_ at: String, _ tick: Int, _ window: Int, _ ax: Row) -> Row { row("", at, "local.interface_snapshot", tick: tick, ["window": ["windowID": window], "ax": ax]) }
     func edits(_ all: [Row]) -> Row { ["mode": "rowEdits", "edits": all] }
-    let folder = try store.session(["00:00": [
+    let screens = ["00:00": [
         screen("00:00:01", 1, 1, ["mode": "fullTree", "text": "0 window quote\n\t1 text first\n\t2 button Save"]), screen("00:00:02", 2, 1, edits([])),
         screen("00:00:03", 3, 1, edits([["at": 1, "remove": 1, "rows": ["\ttext changed", "\ttext added"]]])), screen("00:00:04", 4, 1, edits([["at": 9, "remove": 1, "rows": [String]()]])),
         row("Plan", "00:00:09", "keyboard.shortcut", tick: 9, ["keyboard": ["keyEquivalent": "c", "modifiers": ["command"]]]),
         row("", "00:00:08", "keyboard.text_input", tick: 8, ["keyboard": ["text": "no_change"]]),
         row("", "00:00:10", "selection.changed", tick: 10, ["selection": ["selectedItems": [["role": "AXRow", "title": "Quarterly.pdf"], ["value": "second"]]]]),
         screen("00:00:11", 11, 2, ["mode": "diffFromPrevious", "text": "no_change"])
-    ]], clips: [["kind": "clipboard.text", "timestamp": "2026-01-01T00:00:06Z", "text": "a quote", "observed": ["at": "2026-01-01T00:00:06.000Z", "tick": 6]]],
-       system: [["kind": "system.idle", "timestamp": "2026-01-01T00:00:07Z", "observed": ["at": "2026-01-01T00:00:07.000Z", "tick": 7]]], run: ["mvp": false])
-    // A trial, which only the window opens.
-    let id = folder.lastPathComponent
-    var reader = store.query
-    reader.trials = true
-    if !store.rows().isEmpty { problems.append("a trial is part of the history") }
-    /// Where a row is, as the window names it.
-    func place(_ row: Row) -> String {
-        let ref = (row["ref"] as? String ?? "").split(separator: "/").last ?? ""
-        return "\(ref.prefix { $0 != "@" }):\(ref.split(separator: ":").last ?? "")"
-    }
-    func given(_ name: String, _ sent: Row) throws -> [String] { (try reader.answer(name, sent)["results"] as? [Row] ?? []).map(place) }
-    let (rows, _) = try reader.window(id)
-    if try rows.map(\.id) != given("recent", [:]) || rows.count != 9 { problems.append("the window lists \(rows.map(\.id))") }
+    ]], clips = [["kind": "clipboard.text", "timestamp": "2026-01-01T00:00:06Z", "text": "a quote", "observed": ["at": "2026-01-01T00:00:06.000Z", "tick": 6]]],
+        system = [["kind": "system.idle", "timestamp": "2026-01-01T00:00:07Z", "observed": ["at": "2026-01-01T00:00:07.000Z", "tick": 7]]]
+    _ = try store.session(screens, clips: clips, system: system, run: ["mvp": false])
+    if !store.rows().isEmpty { problems.append("a trial of one application is part of the history") }
+    _ = try store.session(screens, clips: clips, system: system)
+    func given(_ name: String, _ sent: Row) throws -> [String] { (try store.query.answer(name, sent)["results"] as? [Row] ?? []).compactMap { $0["ref"] as? String } }
+    if try given("recent", [:]).count != 9 { problems.append("\(try given("recent", [:]).count) are listed") }
     for term in ["quote", "command+c", "COMMAND+C", "Quarterly", "second", "no_change", "first", "added", "Plan", "absent"] {
-        let shown = try reader.window(id, find: term), told = try given("find", ["text": term])
-        let mcp = Assistant.call("mac_history_search", ["text": term], path: "", query: reader).text
-        let over = ((try JSONSerialization.jsonObject(with: Data(mcp.utf8)) as? Row)?["results"] as? [Row] ?? []).map(place)
-        if Set(shown.keys) != Set(told) || over != told || told.isEmpty != (term == "absent") { problems.append("\(term): \(shown.keys.sorted()) in the window, \(told) by command, \(over) over MCP") }
-        for (id, found) in shown where !found.text.lowercased().contains(term.lowercased()) || found.label.isEmpty { problems.append("\(id) shows \(found)") }
+        let told = try given("find", ["text": term]), mcp = Assistant.call("mac_history_search", ["text": term], path: "", query: store.query).text
+        let over = ((try JSONSerialization.jsonObject(with: Data(mcp.utf8)) as? Row)?["results"] as? [Row] ?? []).compactMap { $0["ref"] as? String }
+        if over != told || told.isEmpty != (term == "absent") { problems.append("\(term): \(told) by command, \(over) over MCP") }
     }
     if try given("find", ["text": "quote"]).count != 2 || given("find", ["text": "no_change"]).count != 1 { problems.append("a word is found where it is not") }
-    let by = Dictionary(uniqueKeysWithValues: rows.map { ($0.id.split(separator: ":").last.map(String.init) ?? "", $0) }.filter { !$0.1.id.hasPrefix("clipboard") })
-    if by["3"]?.body != "界面变化\n\ttext changed\n\ttext added" || by["3"]?.incomplete != false || by["2"]?.body != "" || by["4"]?.incomplete != true { problems.append("a change shows \(by["3"]?.body ?? "nothing")") }
-    if by["6"]?.body != "no_change" || by["8"]?.body != "" { problems.append("typed words are taken for the sign of an old version, or the other way round") }
-    if by["5"]?.targetName != "command+c" || by["7"]?.body != "Quarterly.pdf\nsecond" { problems.append("the rows show \(by["5"]?.targetName ?? "") and \(by["7"]?.body ?? "")") }
     return problems
 }
 
@@ -864,7 +852,64 @@ private func desktopRows(_ store: Store) throws -> [String] {
     let items = try ClipIndex.read(query, interval).hits
     guard items.count == 4, items[0].hidden, items[0].previewText == nil, !items[0].reusable,
           items[1].possibleRestore, items[2].temporary, !items[3].automatic else { return ["clipboard markers or restoration changed"] }
+    let settled = RecordSource.settled(items)
+    guard settled.map(\.ref) == [items[0], items[2], items[1], items[3]].map(\.ref) else { return ["what was put back stands above what is newer"] }
     return []
+}
+
+/// Spec: access.md 给 AI 的说明
+@MainActor
+private func folded(_ store: Store) throws -> [String] {
+    var problems = [String]()
+    func clip(_ second: Int, _ text: String, _ change: Int) -> Row { ["kind": "clipboard.text", "timestamp": "2026-01-01T00:00:\(String(format: "%02d", second))Z", "text": text, "digest": text, "change": change, "marks": ["org.nspasteboard.TransientType"]] }
+    func key(_ second: Int, _ name: String, window: Int = 1) -> Row { row("Editor", "00:01:\(String(format: "%02d", second))", "keyboard.shortcut", ["keyboard": ["keyEquivalent": name, "modifiers": ["command"]], "window": ["windowID": window, "title": "Editor"]]) }
+    // An older text, a new one that a tool put there for a moment, and the older again. Then once more.
+    try store.session(["00:00": [key(1, "left_arrow"), key(2, "left_arrow"), key(3, "left_arrow"), key(4, "right_arrow"), key(5, "left_arrow", window: 2), key(6, "left_arrow", window: 2), key(20, "left_arrow", window: 2)]],
+                      clips: [clip(1, "old", 1), clip(10, "new", 2), clip(11, "old", 3), clip(20, "newest", 4), clip(21, "old", 5), clip(30, "hand", 8), clip(31, "old", 9)])
+    func list(_ sent: [String: Any]) throws -> [Row] { try store.query.answer("recent", sent)["results"] as? [Row] ?? [] }
+    func texts(_ rows: [Row]) -> [String] { rows.compactMap { $0["digest"] as? String } }
+    func time(_ second: Int64) -> String { store.query.time(Limits.micros(Query.date("2026-01-01T00:00:00Z")!) + second * 1_000_000, whole: true) }
+    func moment(_ rows: [Row], _ name: String) -> Substring? { (rows.first?[name] as? String)?.prefix(19) }
+    var rows = try list(["kind": "clipboard"])
+    // The last one comes after a change that was missed, so nobody knows that it was put back.
+    if texts(rows) != ["old", "hand", "newest", "new"] || rows.first?["times"] as? Int != 4 || rows.first?["put_back_times"] as? Int != 2 { problems.append("\(texts(rows)), \(rows.first ?? [:])") }
+    rows = try list(["kind": "clipboard", "before": "2026-01-01T00:00:25Z"])
+    if texts(rows) != ["newest", "new", "old"] { problems.append("what was put back is the latest: \(texts(rows))") }
+    rows = try list(["kind": "clipboard", "since": "2026-01-01T00:00:15Z", "before": "2026-01-01T00:00:25Z"])
+    if texts(rows) != ["newest", "old"] || rows.last?["put_back_times"] as? Int != 1 { problems.append("without the time when it was copied: \(texts(rows))") }
+    rows = try list(["kind": "shortcut"])
+    if rows.map({ $0["times"] as? Int ?? 1 }) != [1, 2, 1, 3] { problems.append("the same key again: \(rows.map { $0["times"] ?? 1 })") }
+    // The oldest go by the first of each, also where only one is asked for.
+    rows = try list(["kind": "clipboard", "oldest": true])
+    if texts(rows) != ["old", "new", "newest", "hand"] || moment(rows, "time") != moment(rows, "first_time") || rows.first?["times"] as? Int != 4 { problems.append("the oldest: \(texts(rows)), \(rows.first ?? [:])") }
+    let one = try list(["kind": "clipboard", "oldest": true, "limit": 1]), last = try list(["kind": "clipboard", "limit": 1])
+    if one.map({ $0["ref"] as? String }) != [rows.first?["ref"] as? String] || one.first?["time"] as? String != time(1) || texts(last) != ["old"] { problems.append("one of the oldest: \(one), \(last)") }
+    rows = try list(["kind": "shortcut", "oldest": true])
+    if rows.map({ $0["times"] as? Int ?? 1 }) != [3, 1, 2, 1] || moment(rows, "time") != moment(rows, "first_time") { problems.append("the oldest key: \(rows)") }
+    // The rows are all there.
+    if try store.query.answer("periods", ["minutes": 15])["results"].map({ "\($0)".contains("count = 14") || "\($0)".contains("\"count\": 14") }) != true { problems.append("the rows are fewer") }
+    return problems
+}
+
+/// Spec: access.md 给 AI 的说明
+@MainActor
+private func overview(_ store: Store) throws -> [String] {
+    let query = store.query, folder = query.summaries
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let day = Query.date("2026-01-01T13:00:00Z")!
+    func write(_ level: SummaryLevel, _ hours: Double) throws {
+        let start = day.addingTimeInterval(hours * 3600), end = level == .long ? "window_end: \(SummaryInput.stamp(start.addingTimeInterval(21_600)))\n" : ""
+        try PrivateFile.create(Data("---\ntitle: A\ndescription: B\napplications: []\n\(end)---\nBody".utf8), at: folder.appendingPathComponent(SummaryFile.name(level, start)))
+    }
+    for index in 0..<28 { try write(.short, Double(index) / 4) }
+    try write(.long, 0)
+    func levels(_ sent: [String: Any]) throws -> [String] { (try query.answer("summaries", sent)["results"] as? [Row] ?? []).map { "\($0["level"] ?? "") \(($0["start"] as? String ?? "").dropFirst(11).prefix(5))" } }
+    let asked = try levels(["since": "2026-01-01T13:00:00Z", "before": "2026-01-01T20:00:00Z"]), all = try levels([:])
+    var problems = [String]()
+    // The long one, then what comes after it, then its parts.
+    if asked.count != 20 || asked.first != "6h 00:00" || asked[1] != "15min 06:45" || asked[4] != "15min 06:00" || asked[5] != "15min 05:45" { problems.append("\(asked)") }
+    if all.first != "15min 06:45" { problems.append("without a time: \(all)") }
+    return problems
 }
 
 /// Spec: interface.md 能有什么

@@ -170,7 +170,7 @@ struct TopicBrowser:View {
                     Text(Words.summaries.noRecurringTopics).foregroundStyle(.secondary)
                     Spacer()
                     Button(Words.summaries.viewByTime) {
-                        store.byTopic = false; store.anchor = nil; store.hover = nil; store.scrollTo("top")
+                        store.byTopic = false; store.anchor = nil; store.pointed.id = nil; store.scrollTo("top")
                     }.buttonStyle(.link)
                 }.padding(Look.inset)
                 citations(groups[0])
@@ -241,7 +241,7 @@ struct TopicBrowser:View {
 
     /// 主题名只用于分组。每个条目仍指向整份摘要，匹配的小标题提供独立的段落入口。
     @ViewBuilder private func citation(_ item:SummaryTopic.Source,key:String) -> some View {
-        SummaryRow(store:store,n:item.note,topicKey:key)
+        SummaryRow(store:store,n:item.note,topicKey:key).equatable()
         if !item.section.isEmpty && item.heading != item.note.title {
             Button {
                 store.anchor = key

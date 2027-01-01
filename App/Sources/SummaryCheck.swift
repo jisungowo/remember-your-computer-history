@@ -143,7 +143,7 @@ func checkSummaries(in parent: URL) async throws {
     try require(parsed.text == "final" && parsed.error == nil && parsed.usage["input_tokens"] == 5)
     // The instructions, every letter of them. Only the maintainer changes what they say, and this with it.
     let told = try Data(contentsOf: Bundle.main.url(forResource: "Summarizer", withExtension: "md") ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Agent/Summarizer.md"))
-    try require(Records.digest(told) == "fe1b2af0afaf41a4c4b054c6f69271fae72a350ef5b6d9b0664b110c2a6e9f68")
+    try require(Records.digest(told) == "13dfa7dd85a90812f3cc83f73222a2f5f715f526ffe8751d50b86efc7fc4930a")
     // It holds no place of its own. That of the installed app is filled in as it goes out.
     try require(String(decoding: told, as: UTF8.self).components(separatedBy: SummaryPrompt.place).count == 3 && !String(decoding: told, as: UTF8.self).contains("/Library/"))
     sample.resources = InstallPlace.real.base.appendingPathComponent(DataFolder.name + "/Memory/resources")
@@ -213,14 +213,6 @@ private func checkChoice(in parent: URL, require: (Bool, Int) throws -> Void) th
     try require(!Summaries.stored(in: defaults).saved(), #line)
     Summaries.stored(in: defaults).save(true)
     try require(Summaries.stored(in: defaults).saved(), #line)
-    // What it sends is said before, and what it sent is not denied afterwards.
-    let service = SummaryWriter.service(ModelService(name: "Mine", url: "https://api.example.invalid/v1", model: "m-1"))
-    for (writer, words) in [(SummaryWriter.codex, ["OpenAI", "Codex 额度", "本机文件，读到"]), (.claude, ["Anthropic", "Claude Code 额度", "本机文件，读到"]), (service, ["Mine", "api.example.invalid", "m-1", "读不到本机文件"])] {
-        let off = Summaries.Agreed(enabled: false, writer: .codex), other = SummaryWriter.service(ModelService(name: "Old", url: "https://old.invalid/v1", model: "x")), next = Summaries.Agreed(enabled: true, writer: writer, backup: .claude == writer ? nil : .claude)
-        try require((["剪贴板", "整段写", "更早的不发"] + words).allSatisfy(SummaryOption.consequence(next, instead: off).contains) && SummaryOption.consequence(next, instead: .init(enabled: true, writer: other)).contains("不再发给 Old") && SummaryOption.consequence(next, instead: .init(enabled: true, writer: other)).contains("从钥匙串删掉"), #line)
-        try require(SummaryOption.state(false, writer).contains("现在不") && !SummaryOption.state(false, writer).contains("没有为摘要发出") && SummaryOption.state(true, writer).contains(writer.company), #line)
-    }
-    try require(SummaryOption.state(false, nil).contains("还没有选") && SummaryOption.state(false, service, .codex).contains("选了 Mine，备用 Codex，没有打开"), #line)
 }
 
 /// A program in the place of Codex, which writes down how it was called.

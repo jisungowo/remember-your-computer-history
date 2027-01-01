@@ -67,9 +67,11 @@ struct DailyUpdate {
             return url
         }
 
-        func acknowledge(to url: URL, state: String, build: Int) throws {
+        /// `stayed`: the version before was asked to quit and did not.
+        func acknowledge(to url: URL, state: String, build: Int, stayed: Bool = false) throws {
             var values: [String: Any] = ["state": state, "pid": getpid(), "appBuild": build]
             if let previousID { values["previousRunID"] = previousID.uuidString }
+            if stayed { values["stayed"] = true }
             let data = try JSONSerialization.data(withJSONObject: values)
             let tmp = url.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString)
             try PrivateFile.create(data, at: tmp)
@@ -195,6 +197,7 @@ extension Live {
             if old.isTerminated { break }
             do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return false }
         }
+        stayed = !old.isTerminated
         guard old.isTerminated, !active, !transferring,
               flock(first, LOCK_UN) == 0,
               let second = try? PrivateFile.lock(root) else { return false }

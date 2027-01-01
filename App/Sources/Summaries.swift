@@ -262,6 +262,24 @@ struct SummaryFile: Identifiable, Equatable {
         return lines.joined(separator: "\n")
     }
 
+    /// The list of sources with nothing in it that was not there. A name of
+    /// which a part is missing or a guess is put right where only one fits.
+    static func cited(_ text: String, notes: Set<String>, records: [String]) -> String {
+        var inside = false
+        return text.components(separatedBy: "\n").compactMap { line -> String? in
+            if line.hasPrefix("## ") { inside = line.trimmingCharacters(in: .whitespaces) == "## Citations" }
+            guard inside else { return line }
+            if let found = line.firstMatch(of: #/(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d)[^\/`\s]*?(15min|6h)-memory-summary\.md/#) {
+                if notes.contains(String(found.0)) { return line }
+                let fits = notes.filter { $0.hasPrefix(found.1 + "-") && $0.hasSuffix("-\(found.2)-memory-summary.md") }
+                return fits.count == 1 ? line.replacingCharacters(in: found.range, with: fits.first!) : nil
+            }
+            // A file of records is named by its place.
+            if line.contains("/"), line.contains(".jsonl") { return records.contains(where: line.contains) ? line : nil }
+            return line
+        }.joined(separator: "\n")
+    }
+
     /// What has to be there before an answer counts as a summary.
     static func valid(_ text: String) -> Bool {
         guard head(text) != nil else { return false }
@@ -964,10 +982,11 @@ final class Summaries: ObservableObject {
                 }
                 found.formUnion(activity.windows(folder.appendingPathComponent("clipboard.jsonl")))
             }
-            return found.filter { start in
+            let open = found.filter { start in
                 let window = SummaryLevel.short.window(start)
                 return window.upperBound <= now && !starts.contains(start) && !spans.contains { $0.holds(window) } && !leftOut.contains { $0.covers(.short, window) }
-            }.count
+            }
+            return open.count - activity.away(live, Array(open)).count
         }
     }
 
@@ -1040,7 +1059,8 @@ final class Summaries: ObservableObject {
             guard over(level, window) else { return false }
             return spans.contains { ($0.asked || !held) && $0.holds(window) }
         }
-        var out = Due(short: activity.windows(live, now: now) { !done.contains($0) && !empty.contains($0) && wanted(.short, SummaryLevel.short.window($0)) })
+        let seen = activity.windows(live, now: now) { !done.contains($0) && !empty.contains($0) && wanted(.short, SummaryLevel.short.window($0)) }, away = activity.away(live, seen)
+        var out = Due(short: seen.filter { !away.contains($0) })
         func within(_ window: Range<Date>) -> [SummaryFile] { parts.filter { window.contains($0.start) } }
         // After a change of the time zone the same time is in other windows.
         for start in Set(parts.filter { long.around($0).isEmpty }.map { SummaryLevel.long.start($0.start) }) {
@@ -1209,9 +1229,12 @@ final class Summaries: ObservableObject {
                 guard token == generation, !Task.isCancelled else { return false }
                 let clean = Redaction.clean(Writing.note(answer.text).replacingOccurrences(of: excerpts.path, with: live.path)) + "\n"
                 guard SummaryFile.valid(clean) else { throw Writing.Failure.invalid }
+                // Only what it was given, or could open by itself.
+                let given = notes.union(writer.opensRecords ? SummaryFile.list(folder).filter { $0.start < window.upperBound }.map(\.id) : [])
+                let sound = SummaryFile.cited(clean, notes: given, records: input.segments.map { String($0.path.dropFirst(excerpts.path.count)) })
                 let by = writer.name + (answer.model.isEmpty ? "" : " (\(answer.model))")
                 let text: String
-                if case .long(_, let end, let children) = job { text = SummaryFile.signed(clean, by: by, until: end, from: children) } else { text = SummaryFile.signed(clean, by: by) }
+                if case .long(_, let end, let children) = job { text = SummaryFile.signed(sound, by: by, until: end, from: children) } else { text = SummaryFile.signed(sound, by: by) }
                 // One that is written again keeps its name, which others refer to.
                 // Nobody has agreed to lose any but these.
                 let old = try SummaryFile.find(folder, level, start).filter { file in told.contains { $0.id == file.id } }

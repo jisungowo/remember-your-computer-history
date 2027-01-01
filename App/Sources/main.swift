@@ -22,10 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.title = "Mac History"
         window.isReleasedWhenClosed = false
         window.isRestorable = false
-        if Live.tools {
-            window.contentView = NSHostingView(rootView: MainPanel(live:live))
-            window.setContentSize(MainPanel.size)
-        } else { window.setContentSize(NSSize(width:480,height:600)) }
+        window.setContentSize(NSSize(width:480,height:600))
         window.delegate = self
         return window
     }()
@@ -45,7 +42,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         desktop?.close()
         desktop = nil
         if !live.daily { live.finish() }
-        live.clear()
     }
 
     @objc private func systemChange(_ event: Notification) { live.workspace(event.name) }
@@ -60,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return
         }
+        Quit.listen()
         let update = mode == "--continue-update" || mode == "--update-idle"
         // Another one runs, or is about to end.
         if !update, Resident.installed, case .taken = claim(2) {
@@ -74,10 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.imagePosition = .imageLeading
-        if Live.tools {
-            item.button?.target = self
-            item.button?.action = #selector(toggle)
-        } else { item.menu = menu.menu }
+        item.menu = menu.menu
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
                      NSWorkspace.screensDidSleepNotification, NSWorkspace.screensDidWakeNotification,
                      NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
@@ -90,15 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let shown = Live.badge(phase, trouble)
             item?.button?.image = NSImage(systemSymbolName: shown.symbol, accessibilityDescription: Words.appMenu.macHistory)
             let label = Self.statusText(phase, trouble, shown.title)
-            item?.button?.title = label.isEmpty ? "" : " " + (Live.tools && phase == .idle ? "CH" : label)
+            item?.button?.title = label.isEmpty ? "" : " " + label
             item?.button?.toolTip = Words.appMenu.macHistory + " · " + (isEnglish ? label.isEmpty ? "Recording" : label : phase.rawValue + (trouble.isEmpty ? "" : "，" + trouble))
         }
         status = item
-        if !Live.tools {
-            updateVisibility()
-            optionObservation = DesktopOptions.changed
-                .sink { [weak self] _ in self?.updateVisibility() }
-        }
+        updateVisibility()
+        optionObservation = DesktopOptions.changed
+            .sink { [weak self] _ in self?.updateVisibility() }
         window.center()
         // The version before answers and writes summaries until it has gone,
         // and goes on with both if this one does not take over.
@@ -113,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 else { updating = false; NSApp.terminate(nil); return }
                 let state = await live.succeed(request, idle: idle) { connect() }
                 updating = false
-                do { try request.acknowledge(to: receipt, state: state, build: build) }
+                do { try request.acknowledge(to: receipt, state: state, build: build, stayed: live.stayed) }
                 catch {
                     if live.active { show() } else { NSApp.terminate(nil) }
                     return
@@ -189,26 +181,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func show() {
-        guard !updating else { return }
-        if !Live.tools, desktop == nil {
-            if let summaries = live.summaries {
-                desktop = Shell(window,live:live,summaries:summaries)
-            } else {
-                window.contentView = NSHostingView(rootView: MainPanel(live:live))
-                window.setContentSize(MainPanel.size)
-            }
-        }
+        guard !updating, let summaries = live.summaries else { return }
+        if desktop == nil { desktop = Shell(window,live:live,summaries:summaries) }
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-    }
-
-    @objc private func toggle() {
-        if !live.active && window.isVisible && window.isKeyWindow && window.attachedSheet == nil {
-            window.orderOut(nil)
-        } else {
-            show()
-        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -272,6 +249,11 @@ default:
         exit(refusal.status)
     }
     if Download.opened { MainActor.assumeIsolated { Download.run() } }
+    // A copy of a developer has no records of its own, and keeps away from those of the installed app.
+    guard Resident.installed else {
+        FileHandle.standardError.write(Data("Mac History only opens from ~/Applications/Mac History.app. Install this copy with --install.\n".utf8))
+        exit(2)
+    }
     MainActor.assumeIsolated {
         let app = NSApplication.shared
         let delegate = AppDelegate(parent: URL.applicationSupportDirectory)

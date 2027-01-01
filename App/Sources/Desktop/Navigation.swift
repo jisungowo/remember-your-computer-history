@@ -60,7 +60,7 @@ extension DesktopStore {
         restoring = true
         byTopic = old.byTopic; openedTopics = old.openedTopics
         page = old.page; custom = old.custom; scale = old.scale; day = old.day; range = old.range; exact = old.exact
-        focus = old.focus; hover = nil; query = old.query
+        focus = old.focus; pointed.id = nil; query = old.query
         target = old.target; term = old.term; records = old.records
         readerToggles = old.toggles; openParts = old.parts; reader = old.reader; readerSection = old.section; search = old.search; anchor = old.anchor
         restoring = false
@@ -140,7 +140,7 @@ extension DesktopStore {
             // 日期和内容筛选互相独立，换一天时保留已选条件。
             records.resetRaw()
         } else { records = RecordsState(defaults) }
-        target = nil; term = ""; hover = nil; anchor = nil
+        target = nil; term = ""; pointed.id = nil; anchor = nil
         if page != .stats { focus = nil }
         else { expandedApps = false; expandedSites = false }
     }
@@ -205,7 +205,7 @@ extension DesktopStore {
         restoring = true
         page = p; scale = .day; day = d; range = r
         reader = nil; readerSection = ""; readerToggles = []; records = RecordsState(defaults)
-        focus = nil; hover = nil; anchor = nil; target = nil; term = ""
+        focus = nil; pointed.id = nil; anchor = nil; target = nil; term = ""
         byTopic = false; openedTopics = []; openParts = []
         restoring = false
         scrollTo("top")
@@ -236,7 +236,8 @@ extension DesktopStore {
         restoring = true
         finding = false; query = ""; page = p; scale = .day; day = d; range = r
         exact = id == nil && old.day == d && r != nil && old.range == r ? old.exact : nil
-        focus = nil; hover = nil; records = RecordsState(defaults)
+        focus = nil; pointed.id = nil; records = RecordsState(defaults)
+        if let id { records.opened = [id] }
         anchor = nil; target = id; term = old.query.isEmpty ? old.term : old.query
         reader = nil; readerSection = ""
         restoring = false
@@ -310,7 +311,7 @@ extension DesktopStore {
         }
     }
     private func locateSummary(_ id:String) {
-        hover = nil
+        pointed.id = nil
         locateTask?.cancel()
         target = id; anchor = id; scrollTo(id)
         locateTask = Task { [weak self] in

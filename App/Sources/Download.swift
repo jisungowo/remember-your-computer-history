@@ -13,8 +13,8 @@ enum Download {
             try installer.install(app, only: false, wanted: nil, asks: false) { _ in nil }
             guard let before, let now = try? installer.version(installer.place.app) else { return nil }
             if app.standardizedFileURL.path == installer.place.app.standardizedFileURL.path { return nil }
-            return before == now ? (L("已经是这一版 \(now.text)", "Mac History \(now.text) is already installed"), L("没有改动。下载的这份可以删掉。", "Nothing was changed. You can delete the downloaded copy."))
-                : (L("已更新到 \(now.text)", "Updated to \(now.text)"), L("原来在记录的接着记录，暂停或退出的保持原样。下载的这份可以删掉。", "Recording continues if it was on. If it was paused or closed, it stays that way. You can delete the downloaded copy."))
+            return before == now ? (L("已经是这一版 \(now.text)", "Mac History \(now.text) is already installed"), L("下载的这份可以删掉。", "You can delete the downloaded copy."))
+                : (L("已更新到 \(now.text)", "Updated to \(now.text)"), L("下载的这份可以删掉。", "You can delete the downloaded copy."))
         } catch {
             return (L("没有装成", "Mac History was not installed"), (error as? InstallProblem)?.text ?? error.localizedDescription)
         }
@@ -36,9 +36,8 @@ enum Download {
         app.finishLaunching()
         let there = FileManager.default.fileExists(atPath: InstallPlace.real.app.path) && !Resident.installed
         guard tell(there ? L("更新电脑历史？", "Update Mac History?") : L("安装电脑历史？", "Install Mac History?"),
-                   L("应用会装到你个人的“应用程序”文件夹，并用这台 Mac 自己的签名证书签名，这样以后更新不用重新授权。系统可能问是否允许 codesign 使用钥匙串里的“\(Signing.label)”：输入登录密码，点“始终允许”。",
-                     "The app goes into your personal Applications folder and is signed with a certificate made on this Mac, so that updates keep their permissions. macOS may ask whether codesign can use “\(Signing.label)” in your keychain. Enter your login password and click Always Allow.")
-                     + (there ? "" : L("\n\n装好会自动打开并开始记录，记录只存在本机。", "\n\nIt then opens and starts recording. Records stay on this Mac.")),
+                   L("询问钥匙串时，输入登录密码，点“始终允许”。", "If asked about your keychain, enter your login password and click Always Allow.")
+                     + (there ? "" : L("装好会立即开始记录。", " Recording starts right away.")),
                    [there ? L("更新", "Update") : L("安装", "Install"), L("取消", "Cancel")]) else { exit(0) }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 90), styleMask: [.titled], backing: .buffered, defer: false)
         window.title = L("电脑历史", "Mac History")

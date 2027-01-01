@@ -30,6 +30,7 @@ struct DesktopRows {
             (kinds.isEmpty || kinds.contains(hit.action))
         }
         issues = result.issues.json != nil
+        restores = domain != .clips ? [:] : Dictionary(uniqueKeysWithValues: Set(result.hits.map(\.file)).map { ($0, Query.restores(result.scans[$0].data)) })
     }
 
     func subset(_ hits: [Query.Hit]) -> Self {
@@ -37,6 +38,9 @@ struct DesktopRows {
         part.rows = hits
         return part
     }
+
+    private let restores: [Int: Set<Int>]
+    func isRestore(_ hit: Query.Hit) -> Bool { restores[hit.file]?.contains(hit.number) == true }
 
     func session(_ hit: Query.Hit) -> String { scans[hit.file].session.id }
 
@@ -80,24 +84,13 @@ enum ClipIndex {
     }
 
     static func read(_ query: Query, _ interval: Range<Date>, target: String? = nil) throws -> RecordBatch {
-        let span = interval.lowerBound.addingTimeInterval(-2)..<interval.upperBound
-        let rows = try DesktopRows(query, interval: span, domain: .clips)
+        let rows = try DesktopRows(query, interval: interval, domain: .clips)
         var list = [Hit](), issue = rows.issues
-        var history = [String: (previous: Hit?, current: Hit)]()
         for row in rows.rows.reversed() {
             try Task.checkCancellation()
             guard var hit = autoreleasepool(invoking: { rows.item(row) }) else { issue = true; continue }
-            let session = rows.session(row)
-            let earlier = history[session]
-            // An explicit restored marker is definitive. Sequence alone is
-            // not: infer only a likely restoration, within the same session.
-            if let a = earlier?.previous, let b = earlier?.current, b.temporary, !hit.temporary,
-               let change = a.change, change <= Int.max - 2, b.change == change + 1, hit.change == change + 2,
-               b.missed == 0, hit.missed == 0, !a.digest.isEmpty, a.digest == hit.digest,
-               a.kind == hit.kind, b.digest != a.digest,
-               (0...2).contains(hit.date.timeIntervalSince(b.date)) { hit.possibleRestore = true }
+            hit.possibleRestore = rows.isRestore(row)
             if interval.contains(hit.date) || hit.id == target { list.append(hit) }
-            history[session] = (earlier?.current, hit)
         }
         return RecordBatch(hits: list.reversed(), issues: issue, focused: target != nil, total: list.count)
     }

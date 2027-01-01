@@ -2,14 +2,16 @@ import SwiftUI
 
 struct DesktopAISettings: View {
     @ObservedObject var live: Live
+    @State private var agents: Agents?
+    @State private var asked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Look.section) {
-            if let agents = live.agents()?.forDisplay {
+            if let agents {
                 AssistantAccess(live: live, agents: agents)
-            } else { Text(unavailable).foregroundStyle(.secondary) }
+            } else if asked { Text(unavailable).foregroundStyle(.secondary) }
             if let summaries = live.summaries { WriterSettings(live: live, summaries: summaries) }
-        }.disabled(live.transferring)
+        }.disabled(live.transferring).onAppear { agents = live.agents()?.forDisplay; asked = true }
     }
 }
 
@@ -17,14 +19,11 @@ private var unavailable: String {
     L("安装后才能接入 AI。", "Install Mac History to connect assistants.")
 }
 
-/// A step of the first run: what is asked, one line about it, and the choice.
+/// What a step of the first run asks.
 struct StepHeading: View {
-    let title: String, detail: String
+    let title: String
     var body: some View {
-        VStack(alignment: .leading, spacing: Look.compact) {
-            Text(title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
-            Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        Text(title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -32,16 +31,18 @@ struct FirstAssistants: View {
     @ObservedObject var live: Live
     let done: () -> Void
 
+    @State private var agents: Agents?
+    @State private var asked = false
     var body: some View {
         VStack(alignment: .leading, spacing: Look.section) {
-            StepHeading(title: L("哪些 AI 可以查你的记录？", "Which assistants can search your history?"), detail: Words.aiPrefs.searchPrivacy)
-            if let agents = live.agents()?.forDisplay {
+            StepHeading(title: L("哪些 AI 可以查你的记录？", "Which assistants can search your history?"))
+            if let agents {
                 AssistantAccess(live: live, agents: agents, done: done)
-            } else {
+            } else if asked {
                 Text(unavailable).foregroundStyle(.secondary)
                 Button(Words.common.continue, action: done)
             }
-        }.disabled(live.transferring)
+        }.disabled(live.transferring).onAppear { agents = live.agents()?.forDisplay; asked = true }
     }
 }
 
@@ -65,10 +66,12 @@ private struct AssistantAccess: View {
     @State private var catalog: [Agents.Listing] = []
     @State private var proposal: Set<Agent>?
     @State private var refused: Set<Agent> = []
-    @State private var silent: [Agent] = []
+    @State private var silent: [(agent: Agent, file: String)] = []
+    @State private var looked = false
+    @State private var looking: Task<Void, Never>?
+    fileprivate typealias Seen = Agents.Seen
     @State private var busy = false
     @State private var more = false
-    @State private var info = false
     @State private var trouble = false
     @State private var saved = false
     @State private var visible = false
@@ -81,11 +84,24 @@ private struct AssistantAccess: View {
     private var others: [Agents.Listing] { catalog.filter { !$0.found } }
     private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2) }
 
-    private func refresh() {
-        catalog = agents.catalog
-        proposal = Agents.proposal(catalog, chosen: agents.kept.chosen, keeping: proposal, without: refused)
-        silent = agents.withoutHint
+    /// What is on this Mac and in the settings of others is looked up aside.
+    /// What was found last time is shown until then.
+    private func refresh() async {
+        let seen = await Task.detached(priority: .userInitiated) { [agents] in Seen(agents) }.value
+        guard !Task.isCancelled else { return }
+        show(seen)
+        live.assistants = seen
+    }
+    private func show(_ seen: Seen) {
+        catalog = seen.catalog
+        proposal = Agents.proposal(catalog, chosen: seen.chosen, keeping: proposal, without: refused)
+        silent = seen.silent
+        looked = true
         retry = retry.filter { agent, connect in catalog.contains { $0.agent == agent && $0.state == (connect ? .off : .on) } }
+    }
+    private func look() {
+        looking?.cancel()
+        looking = Task { await refresh() }
     }
 
     private func change(initial: Bool = false, requested: [Agent: Bool] = [:], _ work: @escaping @Sendable (Agents) -> Agents.Report) {
@@ -93,8 +109,9 @@ private struct AssistantAccess: View {
         busy = true
         Task {
             left = await Task.detached(priority: .userInitiated) { [agents] in work(agents) }.value.left
+            looking?.cancel()
+            await refresh()
             live.changedOutside()
-            refresh()
             if initial {
                 if agents.kept.chosen {
                     saved = true
@@ -158,14 +175,6 @@ private struct AssistantAccess: View {
     private var header: some View {
         HStack(spacing: Look.compact) {
             Text(Words.aiPrefs.allowSearch).font(.callout.weight(.semibold))
-            Button { info.toggle() } label: { Image(systemName: "info.circle") }
-                .accessibilityLabel(Words.aiPrefs.aboutHistoryAccess).buttonStyle(.plain)
-                .popover(isPresented: $info) {
-                    VStack(alignment: .leading, spacing: Look.inset) {
-                        Text(Words.aiPrefs.searchPrivacy)
-                        Text(Words.aiPrefs.accessChanges)
-                    }.fixedSize(horizontal: false, vertical: true).frame(width: 270, alignment: .leading).padding(14)
-                }
             Spacer(minLength: 0)
             if busy { ProgressView().controlSize(.small) }
         }.foregroundStyle(.secondary).padding(.horizontal, Look.inset).frame(minHeight: 16)
@@ -173,7 +182,8 @@ private struct AssistantAccess: View {
 
     private var grid: some View {
         Box {
-            if found.isEmpty { Text(Words.aiPrefs.empty).foregroundStyle(.secondary).padding(Look.inset) }
+            if !looked { ProgressView().controlSize(.small).padding(Look.inset) }
+            else if found.isEmpty { Text(Words.aiPrefs.empty).foregroundStyle(.secondary).padding(Look.inset) }
             else {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(found, id: \.agent) { item in row(item) }
@@ -181,17 +191,19 @@ private struct AssistantAccess: View {
             }
             if !first && !others.isEmpty {
                 Line()
-                DisclosureGroup(Words.aiPrefs.otherSupportedAssistants, isExpanded: $more) {
+                // A disclosure group only answers to its small arrow.
+                More(text: Words.aiPrefs.otherSupportedAssistants, open: more) { more.toggle() }
+                    .accessibilityValue(more ? Words.history.expanded : Words.history.collapsed)
+                if more {
                     LazyVGrid(columns: columns, spacing: 9) {
                         ForEach(others, id: \.agent) { item in Text(item.agent.title).lineLimit(1) }
-                    }.padding(.vertical, Look.compact)
-                }.font(.callout).foregroundStyle(.secondary).padding(Look.inset)
+                    }.font(.callout).foregroundStyle(.secondary).padding(.horizontal, Look.inset).padding(.bottom, Look.inset)
+                }
             }
         }
     }
     @ViewBuilder private var messages: some View {
-        ForEach(silent, id: \.self) { agent in
-            let file = agents.hintFile(agent)
+        ForEach(silent, id: \.agent) { agent, file in
             HStack {
                 Text(L("让 \(agent.title) 在需要时想起来查记录？", "Remind \(agent.title) to search your history when it helps?")).help(file)
                 Spacer(minLength: 0)
@@ -237,12 +249,12 @@ private struct AssistantAccess: View {
             if !first { header }
             grid
             messages
-            actions
+            if looked { actions }
         }.disabled(busy)
-        .onAppear { visible = true; refresh() }
+        .onAppear { visible = true; if let last = live.assistants { show(last) }; look() }
         .onDisappear { visible = false }
-        .onChange(of: live.outside) { if !busy { refresh() } }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in if !busy { refresh() } }
+        .onChange(of: live.outside) { if !busy { look() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in if !busy { look() } }
     }
 }
 

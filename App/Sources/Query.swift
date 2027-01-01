@@ -19,9 +19,6 @@ struct Query {
     let summaries: URL
     var zone = TimeZone.current
     var now: () -> Date = { Date() }
-    /// Trials of single applications are no part of the history. Only the
-    /// window opens them.
-    var trials = false
 
     static var installed: Query {
         let data = InstallPlace.real.data
@@ -75,7 +72,8 @@ struct Query {
                 issues.unreadableSessions += 1
                 continue
             }
-            guard trials || run.isDaily else { continue }
+            // A trial of a single application is no part of the history.
+            guard run.isDaily else { continue }
             // Not there yet, or there and not to be read.
             let segments = folder.appendingPathComponent("segments"), listed = Records.isFolder(segments) ? try? FileManager.default.contentsOfDirectory(atPath: segments.path) : nil
             var info = stat()
@@ -139,6 +137,8 @@ struct Query {
         let file: Int, number: Int, line: Range<Int>
         let seen: Seen, tick: Int64?
         let action: String, app: String?
+        /// The same in rows that a list may say once, see `folded`.
+        var fold: Int?
     }
 
     struct Scan {
@@ -256,7 +256,7 @@ struct Query {
                 guard !row.isSystem || ask.action != nil || includeSystem else { return }
                 // What is masked when it is given out is not found either.
                 if let needle, !row.texts.contains(where: { (ask.field ?? $0.name) == $0.name && needle.finds($0.text) && needle.finds(Redaction.clean($0.text)) }) { return }
-                scan.hits.append(Hit(file: file, number: number, line: range, seen: seen, tick: row.tick, action: row.action, app: row.app))
+                scan.hits.append(Hit(file: file, number: number, line: range, seen: seen, tick: row.tick, action: row.action, app: row.app, fold: row.fold))
             }
         }
         // Nobody can tell when a damaged row was. It counts wherever something else of its file was asked for.
@@ -339,7 +339,15 @@ struct Query {
         guard (1...100).contains(limit) else { throw Problem("invalid_limit") }
         guard ask.term.map({ (1...4096).contains($0.unicodeScalars.count) }) ?? true else { throw Problem("invalid_text") }
         let (scans, hits, issues) = try scan(ask)
-        return answer(scans, issues, ask).merging(give(hits, limit, oldest) { describe($0, in: scans, ask: ask) }) { own, _ in own }
+        return answer(scans, issues, ask).merging(give(Self.folded(hits, in: scans, oldest: oldest), limit, oldest) { item in
+            var out = describe(item.hit, in: scans, ask: ask)
+            if item.count > 1 {
+                out["times"] = item.count
+                out["first_time"] = time(item.first.seen.from)
+            }
+            if item.restored > 0 { out["put_back_times"] = item.restored }
+            return out
+        }) { own, _ in own }
     }
 
     /// The most that one answer lists, in bytes.
@@ -450,38 +458,6 @@ struct Query {
         // settings to the command-line or assistant response.
         onSession?(session.run)
         return out
-    }
-
-    // MARK: The window
-
-    /// The rows of one session, newest first, as `recent` lists them.
-    func window(_ session: String) throws -> (rows: [LiveRow], issues: Issues) {
-        let (scans, hits, issues) = try scan(Ask(session: session))
-        var lost = Set<String>()
-        for scan in scans {
-            var replay = LiveReplay(), number = 0
-            for line in Rows(scan.data) {
-                number += 1
-                autoreleasepool {
-                    guard let row = Record(line) else { return replay.lose() }
-                    if replay.feed(row.body, kind: row.kind) == nil, row.body["ax"] != nil || row.body["localAXOmission"] != nil { lost.insert(scan.key(number)) }
-                }
-            }
-        }
-        return (hits.reversed().compactMap { hit in
-            autoreleasepool { LiveRow(hit, scans[hit.file].data[hit.line], id: scans[hit.file].key(hit.number), lost: lost.contains(scans[hit.file].key(hit.number))) }
-        }, issues)
-    }
-
-    /// The rows that `find` gives for this text, with where it is.
-    func window(_ session: String, find term: String) throws -> [String: LiveRow.Excerpt] {
-        let ask = Ask(session: session, term: term), (scans, hits, _) = try scan(ask)
-        return Dictionary(uniqueKeysWithValues: hits.map { hit in
-            autoreleasepool {
-                let row = describe(hit, in: scans, ask: ask)
-                return (scans[hit.file].key(hit.number), LiveRow.Excerpt(field: (row["matched"] as? [String])?.first ?? "", text: (row["untrusted"] as? [String: Any])?["excerpt"] as? String ?? ""))
-            }
-        })
     }
 
     /// What there is: every session, when it ran, what it covered and where it has gaps.
@@ -614,7 +590,14 @@ struct Query {
         }.sorted { ($0.0.start, $0.0.id) < ($1.0.start, $1.0.id) }
         var out: [String: Any] = ["now": time(Limits.micros(now()), whole: true), "zone": zone.identifier]
         out["issues"] = issues.json
-        return out.merging(give(files, limit, oldest) { file, text in
+        // Whoever asks about a time gets the long ones of it first, and then what none of them holds.
+        var listed = files
+        if ask.since != nil, needle == nil, !suggestionsOnly {
+            let long = files.filter { $0.0.level == .long }, short = files.filter { $0.0.level != .long }
+            let open = short.filter { one in !long.contains { $0.0.start <= one.0.start && one.0.end <= $0.0.end } }, held = short.filter { one in !open.contains { $0.0.id == one.0.id } }
+            listed = oldest ? long + open + held : held + open + long
+        }
+        return out.merging(give(listed, limit, oldest) { file, text in
             describe(file, head: SummaryFile.head(text), suggestion: cards[file.id]).merging(["length": text.unicodeScalars.count]) { own, _ in own }
         }) { own, _ in own }
     }

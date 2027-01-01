@@ -20,6 +20,8 @@ struct StatisticsStore: Sendable {
         let minutes: Int
         var state: State
         var basis = Statistics.Basis()
+        /// How the acts were counted. From 2 on, pastes of programs are apart.
+        var counting = 2
         var span: Range<Int64> { start ..< start + StatisticsStore.quarter }
         var line: Timeline? { if case .kept(let line) = state { return line } else { return nil } }
     }
@@ -98,6 +100,7 @@ struct StatisticsStore: Sendable {
         func at(_ time: Int64) -> Double { Double(time - one.start) / 1_000_000 }
         func pairs(_ all: [Range<Int64>]) -> [[Double]] { all.map { [at($0.lowerBound), at($0.upperBound)] } }
         out["basis"] = ["since": Limits.text(one.basis.since, .gmt), "files": one.basis.files, "rows": one.basis.rows] as [String: Any]
+        out["counting"] = one.counting
         out["present"] = pairs(line.present)
         out["away"] = pairs(line.away)
         out["in_front"] = line.shown.map { shown -> [String: Any] in
@@ -122,7 +125,7 @@ struct StatisticsStore: Sendable {
         guard let begin = (row["start"] as? String).flatMap(Query.date).map(Limits.micros), begin == start(begin) else { return nil }
         guard let minutes = row["away_after_minutes"] as? Int, let state = state(row, begin) else { return Quarter(start: begin, minutes: 0, state: .damaged) }
         let basis = row["basis"] as? [String: Any]
-        return Quarter(start: begin, minutes: minutes, state: state, basis: .init(since: (basis?["since"] as? String).flatMap(Query.date).map(Limits.micros) ?? 0, files: basis?["files"] as? [String: Int] ?? [:], rows: basis?["rows"] as? Int ?? 0))
+        return Quarter(start: begin, minutes: minutes, state: state, basis: .init(since: (basis?["since"] as? String).flatMap(Query.date).map(Limits.micros) ?? 0, files: basis?["files"] as? [String: Int] ?? [:], rows: basis?["rows"] as? Int ?? 0), counting: row["counting"] as? Int ?? 1)
     }
     private static func state(_ row: [String: Any], _ begin: Int64) -> State? {
         if row["deleted"] as? Bool == true { return .deleted }
@@ -203,6 +206,38 @@ extension Statistics {
         if let problem { throw problem }
     }
 
+    /// Counts those once more that were kept when a paste of a program still
+    /// passed for one of the user, by the rule they have, where all is there
+    /// that they were made from. What somebody deleted or changed meanwhile
+    /// stays as it is now. Throws where some are left that can be tried again.
+    /// Only the checks do something in `meanwhile`.
+    static func recount(_ live: URL, _ store: StatisticsStore, meanwhile: () throws -> Void = {}) throws {
+        let old = try store.quarters(.min / 4 ..< .max / 4).filter { one in
+            guard one.counting < 2, let acts = one.line?.acts.keys else { return false }
+            return acts.contains { $0.name == "paste" } && acts.contains { $0.name == posted }
+        }
+        let complete = whole(old, live)
+        var problem: Error?
+        for (minutes, all) in Dictionary(grouping: old.filter { complete.contains($0.start) }, by: \.minutes) {
+            let before = Dictionary(all.map { ($0.start, $0) }) { a, _ in a }
+            for part in days(Spans.merged(all.map(\.span))) {
+                do {
+                    try autoreleasepool {
+                        let made = try quarters(live, part, rule: AwayRule(minutes: minutes)).filter { before[$0.start] != nil }
+                        try meanwhile()
+                        try StatisticsStore.alone {
+                            let now = Dictionary(try store.quarters(part).map { ($0.start, $0) }) { a, _ in a }
+                            let same = made.filter { now[$0.start] == before[$0.start] }, sound = whole(same, live)
+                            try store.write(same.filter { sound.contains($0.start) })
+                            if sound.count < same.count { throw StatisticsStore.Stale() }
+                        }
+                    }
+                } catch { problem = problem ?? error }
+            }
+        }
+        if let problem { throw problem }
+    }
+
     /// Throws where not all of the records could be read.
     static func quarters(_ live: URL, _ span: Range<Int64>, rule: AwayRule) throws -> [StatisticsStore.Quarter] {
         let made = made(live, span, rule: rule)
@@ -258,23 +293,6 @@ extension Statistics {
             case .records: what = "\(goes) quarters of an hour are replaced by what the raw records give now, with \(minutes) minutes as the rule" + (fewer > 0 ? ", \(fewer) of them from fewer records than before" : "") + "." + (vanish > 0 ? " \(vanish) disappear, since there are no records of them any more." : "") + (returns > 0 ? " \(returns) that the user deleted come back." : "")
             }
             return "From \(from) to \(to), in whole quarters of an hour, " + what + (action == .delete ? "" : " The old figures cannot be brought back.") + (strange > 0 ? " On \(strange) days there is a damaged line that nobody can place. It stays unless the whole day (UTC) is named." : "")
-        }
-        /// The same for the window.
-        var said: String {
-            func day(_ time: Int64) -> String { Limits.date(time).formatted(Date.FormatStyle(timeZone: SummaryLevel.zone).year().month().day().hour().minute()) }
-            var out = "从 \(day(span.lowerBound)) 到 \(day(span.upperBound))，按整 15 分钟算："
-            switch action {
-            case .delete: out += "删掉 \(goes) 段的统计，删了找不回来。原始记录和摘要不动。"
-            case .rule:
-                out += "把 \(goes) 段按 \(minutes) 分钟的规则改算，原来的数找不回来。"
-                if stays > 0 { out += "另有 \(stays) 段保留原来的数和原来的规则，因为当时用的原始记录已经不全。" }
-            case .records:
-                out += "按现在的原始记录和 \(minutes) 分钟的规则重新生成 \(goes) 段，原来的数找不回来。"
-                if fewer > 0 { out += "其中 \(fewer) 段的原始记录比当时少。" }
-                if vanish > 0 { out += "有 \(vanish) 段会消失，因为原始记录已经没有了。" }
-                if returns > 0 { out += "你删掉过的 \(returns) 段会回来。" }
-            }
-            return out + (strange > 0 ? "有 \(strange) 天的文件里有认不出时间的坏行，没有选整天（世界标准时间）时留着不动。" : "")
         }
     }
     /// With what there is to write for it. Nothing is written before all is made.
@@ -362,6 +380,8 @@ final class StatisticsKeeper: ObservableObject {
     @Published private(set) var isStuck = false
     private(set) var task: Task<Void, Never>?
     private var timer: Timer?
+    /// Until what was counted in the old way is done. It is tried again with the next quarter, and nothing waits for it.
+    private(set) var isRecounted = false
 
     init(live: URL, folder: URL) { (self.live, store) = (live, StatisticsStore(folder: folder)) }
 
@@ -374,19 +394,19 @@ final class StatisticsKeeper: ObservableObject {
 
     func tick() {
         guard task == nil, allowed() else { return }
-        let live = live, store = store, now = Limits.micros(clock()), from = through ?? .min / 4
+        let live = live, store = store, now = Limits.micros(clock()), from = through ?? .min / 4, recounted = isRecounted
         let to = Statistics.over(now)
         guard from < to else { return }
         task = Task { [weak self] in
-            let done = await Task.detached(priority: .background) { () -> Bool in
+            let (counted, done) = await Task.detached(priority: .background) { () -> (Bool, Bool) in
                 autoreleasepool {
-                    do {
-                        try Statistics.keep(live, store, Statistics.pending(live, store, from ..< to, now: now))
-                        return true
-                    } catch { return false }
+                    func works(_ work: () throws -> Void) -> Bool { do { try work(); return true } catch { return false } }
+                    return (recounted || works { try Statistics.recount(live, store) },
+                            works { try Statistics.keep(live, store, Statistics.pending(live, store, from ..< to, now: now)) })
                 }
             }.value
             guard let self else { return }
+            isRecounted = counted
             if done { through = to }
             if isStuck == done { isStuck = !done }
             task = nil

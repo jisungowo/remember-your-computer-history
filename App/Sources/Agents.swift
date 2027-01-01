@@ -301,6 +301,15 @@ struct Agents: Sendable {
         }
     }
     var found: [Agent] { catalog.filter(\.found).map(\.agent) }
+    /// All that the window shows of them. Looks at many files.
+    struct Seen {
+        let catalog: [Listing], chosen: Bool, silent: [(agent: Agent, file: String)]
+        init(_ agents: Agents) {
+            catalog = agents.catalog
+            chosen = agents.kept.chosen
+            silent = agents.withoutHint.map { ($0, agents.hintFile($0)) }
+        }
+    }
 
     /// Keep an unconfirmed selection across refreshes. One that turns up later
     /// is proposed like the others, but none that the user has taken out.
@@ -356,7 +365,7 @@ struct Agents: Sendable {
         static func += (a: inout Self, b: Self) { a.said += b.said; a.left += b.left }
     }
 
-    static let connectionNotice = "接上会登记 MCP 或添加技能。部分助手还会在全局说明末尾加一句提示，Codex 不加。"
+
 
     /// What connecting these does, for whoever has to agree.
     func consequence(_ agents: [Agent]) -> String {

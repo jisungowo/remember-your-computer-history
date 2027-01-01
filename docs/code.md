@@ -27,10 +27,11 @@
 
 ## 桌面窗口
 
-- `main.swift` 管应用和菜单栏的生命周期。关闭日常窗口只释放窗口内容和缓存，记录器与摘要任务继续工作。`DailyMenu.swift` 和 `Desktop/RecordingBar.swift` 使用同一个 `Live` 控制暂停和恢复。登录启动与意外退出后的恢复由 `~/Library/LaunchAgents/local.machistory.app.keeper.plist` 每分钟检查一次。
+- `main.swift` 管应用和菜单栏的生命周期。关闭日常窗口只释放窗口内容和缓存，记录器与摘要任务继续工作。没有装到 `~/Applications` 的副本不打开窗口，只在命令行说一句就退出。`DailyMenu.swift` 和 `Desktop/RecordingBar.swift` 使用同一个 `Live` 控制暂停和恢复。登录启动与意外退出后的恢复由 `~/Library/LaunchAgents/local.machistory.app.keeper.plist` 每分钟检查一次。
+- 开着面板或提示框时，macOS 会默默拒绝退出请求，更新因此等不到旧版退出。`Quit.swift` 先允许它们一起关，再退出。菜单里的「退出」、更新和关机都走它。
 - 新装或重装时，`Install.swift` 在打开窗口前写入首次设置标记并处理已确认的查询助手。更新保留标记原状。是否已选助手看 `Agents.kept.chosen`，是否已选或跳过写摘要看 `Summaries`。完成后才清除标记。
 - 两项权限不能同时请求：系统一次只显示一个询问，后来的那个会被丢掉，应用也就不进那份列表。`Live.requestAccess` 先问辅助功能，看到它开启以后再问输入监控。`CGRequestListenEventAccess` 在一个进程里只问系统一次，所以用 `IOHIDRequestAccess`，点按钮时能再问。
-- 界面上只写用户要做决定或动手时用得着的话。「详情」列出没设好的项目。设置中的 ⓘ 说明接入会做什么、写摘要会发什么。涉及的文件见 [agents.md](agents.md) 和 `--agents connect` 的输出。首次设置的每一步都要在窗口里放得下，由 `DesktopSetupCheck.swift` 检查。
+- 界面上只写用户要做决定或动手时用得着的话。「详情」列出没设好的项目。接入会改哪些文件，见 [agents.md](agents.md) 和 `--agents connect` 的输出。首次设置的每一步都要在窗口里放得下，由 `DesktopSetupCheck.swift` 检查。
 - `Desktop/SummarySource.swift` 先读摘要文件头，正文按需读取。`Topics.swift` 在本机从标题和小标题提取重复词组，保留原摘要和段落入口。不会生成额外的摘要。
 - `Desktop/DesktopQuery.swift` 接入 `Query`。`RecordsIndex.swift` 在筛选应用和操作后分页，`RecordsSearch.swift` 负责跨来源搜索。长时间范围的首次全文搜索仍需读取相关文件。
 - 窗口开着时数据会变，只重读变了的部分。`Model.swift` 的 `versions` 分别记摘要、记录和统计读到第几版。版本变了，旧内容先留着，新的全部读好再一次换上，视图的标识不带版本，所以展开的条目和读到第几页都在。换列表前后调用 `keepPlace` 和 `settle`，按视野里的那一行对齐，上面多出新记录也不会把它推走。行在哪里直接问它背后的视图（`rowFrames`），不靠 SwiftUI 报告：换列表时行会短暂消失再回到同一处，这时它不再报告，行就找不到了。

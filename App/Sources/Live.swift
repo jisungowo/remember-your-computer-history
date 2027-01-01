@@ -5,52 +5,9 @@ import IOKit.hid
 import RecorderCapture
 import RecorderStore
 import SwiftUI
-import UniformTypeIdentifiers
-
-/// One row in the window, read and found as everywhere else.
-struct LiveRow: Identifiable, Sendable {
-    struct Excerpt: Equatable, Sendable {
-        let field, text: String
-        private static let names = ["title": "窗口标题", "url": "网址", "screen": "界面", "selected": "选中的文字", "selected_items": "选中的项", "input": "键入", "editor": "输入框",
-                                    "clipboard": "剪贴板", "button": "按钮", "command": "快捷键"]
-        var label: String { Self.names[field] ?? "本行" }
-    }
-    let id: String
-    let time, kind, title, address, body, targetName: String
-    let isClick, incomplete: Bool
-
-    private static let names = ["window.changed": "窗口切换", "local.interface_snapshot": "界面快照",
-                                "local.editor_snapshot": "编辑框快照", "local.editor_value": "编辑内容变化",
-                                "local.editor_value_changed": "编辑内容变化", "local.editor_edit": "编辑变化",
-                                "local.selection_changed": "选区内容变化", "keyboard.shortcut": "快捷键",
-                                "keyboard.submit": "回车提交动作", "keyboard.text_input": "键入文字",
-                                "mouse.click": "点击", "mouse.drag": "拖动", "mouse.context_menu": "右键菜单",
-                                "mouse.scroll": "滚动", "selection.changed": "选区变化", "app.activated": "切入应用",
-                                "app.deactivated": "切出应用", "local.front_ended": "离开窗口", "local.interface_returned": "界面回到之前", "clipboard.text": "剪贴板",
-                                "clipboard.files": "剪贴板里的文件", "clipboard.other": "剪贴板", "clipboard.empty": "剪贴板被清空"]
-
-    init?(_ hit: Query.Hit, _ line: Data, id: String, lost: Bool) {
-        guard let row = Record(line, seen: hit.seen) else { return nil }
-        (self.id, incomplete) = (id, lost)
-        time = Limits.date(hit.seen.from).formatted(date: .omitted, time: .standard)
-        kind = Self.names[row.kind] ?? row.kind
-        isClick = row.action == "click"
-        // As they are given out.
-        let texts = Dictionary(row.texts.map { ($0.name, Redaction.clean($0.text)) }, uniquingKeysWith: { first, _ in first })
-        title = texts["title"] ?? ""
-        address = texts["url"] ?? ""
-        targetName = [texts["command"] ?? "", Redaction.clean(row.target),
-                      row.direction.map { ["up": "向上", "down": "向下", "left": "向左", "right": "向右"][$0] ?? $0 } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-        let text = ["clipboard", "screen", "editor", "edit", "selected", "selected_items", "input"].lazy.compactMap { texts[$0] }.first ?? ""
-        let part = ["diffFromPrevious", "rowEdits"].contains((row.body["ax"] as? [String: Any])?["mode"] as? String) && texts["screen"] != nil
-        body = (part ? "界面变化\n" : "") + text
-    }
-}
 
 @MainActor
 final class Live: ObservableObject {
-    /// The single-application developer panel, opened with --tools.
-    static let tools = CommandLine.arguments.contains("--tools")
     struct Run: Codable, Identifiable, Equatable {
         let id: UUID
         let started: Date
@@ -149,7 +106,7 @@ final class Live: ObservableObject {
         outside += 1
     }
     /// Whether it comes back after an unexpected end. Only the checks put something else here.
-    var keeper: () -> Resident.Keeper = { Resident.keeper }
+    var keeper: @Sendable () -> Resident.Keeper = { Resident.keeper }
     /// Whether it starts at login. Only the checks put something else here.
     var launch: (on: () -> Bool, set: (Bool) -> Bool) = ({ Resident.enabled }, { Resident.set($0); return Resident.enabled == $0 })
     /// For the window and an Agent alike. False if it stayed as it was.
@@ -166,6 +123,8 @@ final class Live: ObservableObject {
     var readable: Bool { !unreadable }
     /// The AIs that may look things up. Only the checks put others here.
     var agents: () -> Agents? = { Agents.installed }
+    /// As the window last saw them.
+    var assistants: Agents.Seen?
     /// End of a pause with a time limit.
     @Published private(set) var pauseEnd: PauseEnd?
     var resumeAt: Date? { pauseEnd?.date }
@@ -175,7 +134,6 @@ final class Live: ObservableObject {
     @Published private(set) var forgetful = false
     /// The session being written. Every other one can be read meanwhile.
     @Published private(set) var current: UUID?
-    @Published private(set) var readNote = ""
     @Published private(set) var clipCount = 0
     @Published private(set) var limited = false
     /// What should be recorded and is not, in a word for the menu bar.
@@ -183,8 +141,6 @@ final class Live: ObservableObject {
     private var statusFile: DailyStatus?
     /// Where the statistics are, next to the summaries.
     var statistics: URL { root.deletingLastPathComponent().appendingPathComponent("Statistics") }
-    /// What the window shows of them.
-    lazy var panel = StatisticsPanel(live: root, folder: statistics)
     /// Keeps them while the app runs. Set by the installed app only.
     var keepsStatistics: StatisticsKeeper? { didSet { keepsStatistics?.allowed = { [weak self] in self?.active == true } } }
     /// Set by the installed app only. Development copies never send anything.
@@ -208,18 +164,6 @@ final class Live: ObservableObject {
     @Published private(set) var note = ""
     @Published private(set) var runs = [Run]()
     @Published private(set) var count = 0
-    @Published private(set) var rows = [LiveRow]()
-    @Published private(set) var opened: UUID?
-    @Published private(set) var loading = false
-    @Published var query = "" { didSet { if query != oldValue { search() } } }
-    /// Where the text is, by row. Nil while nothing is looked for.
-    @Published private(set) var found: [String: LiveRow.Excerpt]?
-    private var searching: Task<Void, Never>?
-    @Published var clicksOnly = false
-    var clicks: Int { rows.lazy.filter(\.isClick).count }
-    var matches: [LiveRow] {
-        rows.filter { (!clicksOnly || $0.isClick) && (found == nil || found?[$0.id] != nil) }
-    }
     /// What the system allows, and how it is asked for more. Only the checks
     /// put something else here.
     struct Access {
@@ -232,7 +176,6 @@ final class Live: ObservableObject {
         var unread: @MainActor (CaptureSession) -> Unread? = { $0.unread }
     }
     var access = Access()
-    private var reading = UUID()
     private var session: CaptureSession?
     private var store: SegmentStore?
     private var fd: Int32 = -1
@@ -482,21 +425,6 @@ final class Live: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    func choose() {
-        guard !active else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.applicationBundle]
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.prompt = "选择此应用"
-        guard panel.runModal() == .OK, let url = panel.url,
-              let id = Bundle(url: url)?.bundleIdentifier, id != Bundle.main.bundleIdentifier else { return }
-        daily = false
-        computer = false
-        clipboardEnabled = false
-        target = url
-        note = ""
-    }
-
     var identifier: String? { daily ? (unreadable ? nil : DailyScope.bundle) : target.flatMap { Bundle(url: $0)?.bundleIdentifier } }
     var label: String { daily ? (everyApp ? "所有应用" : String(selectedApps.count) + " 个应用") : target?.deletingPathExtension().lastPathComponent ?? "未选择" }
 
@@ -507,8 +435,11 @@ final class Live: ObservableObject {
         previousInstance(pid, request: request, run: run).map { old in ({ old.isTerminated }, { old.terminate() }) }
     }
 
+    /// The version before was asked to quit and did not.
+    var stayed = false
+
     func takeOver(request: DailyUpdate.Request) async {
-        guard !transferring, !active, !loading, blocked.isEmpty else { return }
+        guard !transferring, !active, blocked.isEmpty else { return }
         transferring = true
         defer { transferring = false }
         say("")
@@ -549,7 +480,8 @@ final class Live: ObservableObject {
             if old.isGone() { break }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        guard old.isGone(), !active, blocked.isEmpty else {
+        stayed = !old.isGone()
+        guard !stayed, !active, blocked.isEmpty else {
             say("暂未完成交接。请检查旧版状态，历史仍保留。", failed: true)
             return
         }
@@ -563,9 +495,9 @@ final class Live: ObservableObject {
             say("旧版已退出，未能确认交接。历史仍保留，请核对范围后手动开始。", failed: true)
             return
         }
-        say(phase == .paused ? "更新完成，保持暂停。" : "更新完成，已按原范围继续记录。")
+        say(phase == .paused ? "更新完成，仍在暂停。" : "更新完成。")
         if computer && access.read(true).inputMonitoring != true {
-            updateMessage += "快捷键和键入文字需为新版启用输入监控。"
+            updateMessage += "请打开“输入监控”权限。"
         }
     }
 
@@ -578,7 +510,7 @@ final class Live: ObservableObject {
 
     private func startSession(after update: DailyUpdate?, paused begin: Bool = false, automatic: Bool = false,
                               until: PauseEnd? = nil, copied: Int? = nil) {
-        guard !active, daily || !loading, blocked.isEmpty || begin, let bundle = identifier,
+        guard !active, blocked.isEmpty || begin, let bundle = identifier,
               !bundle.isEmpty, bundle != Bundle.main.bundleIdentifier else { return }
         guard daily || target != nil else { return }
         let url = daily ? Bundle.main.bundleURL : target!
@@ -593,7 +525,7 @@ final class Live: ObservableObject {
         let config: CaptureConfiguration
         do { config = try configuration(for: bundle) }
         catch { note = sites.problem ?? "无法应用网站规则。"; return }
-        clear()
+        note = ""
         do {
             try DailyUpdate.makeRoot(root)
             fd = try PrivateFile.lock(root)
@@ -630,6 +562,10 @@ final class Live: ObservableObject {
             store = sink
             let capture = CaptureSession(configuration: config, sink: sink, source: access.source)
             session = capture
+            capture.pasting = { [weak self] in
+                guard let self, self.phase == .recording, self.clipboardEnabled else { return }
+                self.statusFile?.sampleClipboard()
+            }
             try capture.start(at: now, pollingInterval: 0.5, initiallyPaused: paused)
             if daily {
                 statusFile = DailyStatus(folder)
@@ -679,8 +615,7 @@ final class Live: ObservableObject {
             if clipboardEnabled { dailyStatus.sampleClipboard() }
             guard statusFile === dailyStatus && phase == .recording else { return }
             if clipCount != dailyStatus.clips { clipCount = dailyStatus.clips }
-            let warning = warning(missingAX: missingAX, secure: computer && flags.secureInput != false, clipError: dailyStatus.clipError,
-                                  gap: computer && gap(session))
+            let warning = warning(missingAX: missingAX, clipError: dailyStatus.clipError)
             let degraded = !warning.isEmpty || dailyStatus.systemError || keyboardStatus == .registrationFailed || keyboardStatus == .inputMonitoringDenied
             if limited != degraded { limited = degraded }
             let trouble = Self.trouble(missingAX: missingAX, keyboard: keyboardStatus,
@@ -690,9 +625,10 @@ final class Live: ObservableObject {
             dailyStatus.capture = session.mouseRegistration.totals
             dailyStatus.sampleIdle()
             describe(dailyStatus)
-            dailyStatus.write(degraded ? "limited" : "running")
+            // A password and a window that cannot be read come and go. An Agent is told, the user is not.
+            dailyStatus.write(degraded || computer && (flags.secureInput != false || gap(session)) ? "limited" : "running")
             retryAfter = 30
-            let message = dailyStatus.healthError ? "运行状态写入失败。" : warning.isEmpty && computer && access.unread(session) == .noWindow ? "最前面的应用现在没有窗口，所以没有界面可记。" : warning
+            let message = dailyStatus.healthError ? "运行状态写入失败。" : warning
             if note != message { note = message }
         } else if phase == .paused {
             describe(statusFile)
@@ -721,15 +657,13 @@ final class Live: ObservableObject {
     }
 
     /// What does not work, and what goes on all the same.
-    func warning(missingAX: Bool, secure: Bool, clipError: Bool, gap: Bool) -> String {
+    func warning(missingAX: Bool, clipError: Bool) -> String {
         // Nothing goes on while it is paused.
-        if phase == .paused { return missingAX ? "辅助功能未授权。继续记录以后，电脑操作只能记录应用切换。" : "" }
-        let operations = missingAX ? "辅助功能未授权，电脑操作目前只能记录应用切换。" : secure ? "安全输入开着，按键暂时不记，其他电脑操作照常记录。" : ""
-        if clipError || statusFile?.clipError == true { return operations + "剪贴板写入失败，其他记录继续。" }
-        if !operations.isEmpty { return operations + (clipboardEnabled ? "剪贴板照常记录。" : "") }
-        return gap ? "最前面的窗口暂时读不出来，它的内容有缺口，会一直再试。其他照常记录。" : ""
+        if phase == .paused { return missingAX ? "缺少辅助功能权限，继续后只能记到应用切换。" : "" }
+        let operations = missingAX ? "缺少辅助功能权限，现在只能记到应用切换。" : ""
+        return operations + (clipError || statusFile?.clipError == true ? "剪贴板没能存下来。" : "")
     }
-    var accessNote: String { warning(missingAX: true, secure: false, clipError: false, gap: false) }
+    var accessNote: String { warning(missingAX: true, clipError: false) }
 
     /// What the health record and an Agent are told while it is paused.
     var pauseReasons: [String] {
@@ -791,12 +725,12 @@ final class Live: ObservableObject {
         phase = .paused
         describe(statusFile)
         statusFile?.suspend("paused")
-        note = pausedByUser ? pauseNote() : "休眠、熄屏或切换用户期间不记录，之后自动继续。"
+        note = pausedByUser ? pauseNote() : ""
         refresh()
     }
 
     private func pauseNote() -> String {
-        !daily || keepPause(true) ? "暂停期间不补记操作。" : "已暂停，但没能保存下来。应用重新打开后会恢复记录，请检查磁盘空间。"
+        !daily || keepPause(true) ? "" : "暂停没能保存，重新打开应用后会恢复记录。"
     }
 
     func resume() {
@@ -896,7 +830,7 @@ final class Live: ObservableObject {
         let ends = active && (present || open.map { Erase.concerns(root, $0, span, within: extent) } ?? true)
         // What was copied after this time is still to be recorded.
         let goOn = ends ? interrupt(keepingClipboard: !present) : {}
-        clear()
+        note = ""
         var result: Erase.Result
         if active { result = Erase.run(root, span, within: extent, apply: true, skipping: open, expiring: expiring) }
         else if !FileManager.default.fileExists(atPath: root.path) { result = Erase.Result() }
@@ -1007,63 +941,5 @@ final class Live: ObservableObject {
         expired = now
         // Every day the same. Only what stays is worth a word.
         if result?.left.isEmpty != false { say(old.0, failed: old.1) }
-    }
-
-    func clear() {
-        reading = UUID()
-        searching?.cancel()
-        rows = []
-        query = ""
-        found = nil
-        clicksOnly = false
-        opened = nil
-        note = ""
-        readNote = ""
-    }
-
-    func open(_ run: Run) {
-        guard daily || !active, !loading, run.id != current else { return }
-        clear()
-        let dir = root.appendingPathComponent(run.id.uuidString).appendingPathComponent("segments")
-        let token = reading
-        loading = true
-        Task {
-            defer { loading = false }
-            do {
-                let query = reader
-                let (found, issues, ended) = try await Task.detached { () -> ([LiveRow], Query.Issues, Bool) in
-                    let check = try SegmentVerifier.verify(root: dir, requireAXBases: true)
-                    let name = try SegmentReader(root: dir).segmentNames().last
-                    let end = name.flatMap { Records.map(dir.appendingPathComponent($0 + "/events.jsonl")) }.flatMap { Rows($0).reduce(nil) { $1 } }.flatMap { Record($0) }
-                    let (rows, issues) = try query.window(run.id.uuidString)
-                    return (rows, issues, check.ok && end?.kind == "session.ended")
-                }.value
-                guard token == reading else { return }
-                rows = found
-                opened = run.id
-                let incomplete = rows.filter(\.incomplete).count
-                readNote = ended && issues.json == nil ? "已读回 \(rows.count) 条操作与界面记录" : "结构或结束标记未核实 · 仅显示可读记录"
-                if incomplete > 0 { readNote += " · \(incomplete) 条界面未还原" }
-            } catch { readNote = "本次分段无法核对，请保留原文件。" }
-            if !active { note = readNote }
-        }
-    }
-
-    /// The same reader as for the command line and MCP. It never runs on the
-    /// thread that records.
-    private var reader: Query { Query(root: root, summaries: root, trials: true) }
-
-    /// What was typed before this is not looked for any more.
-    private func search() {
-        searching?.cancel()
-        guard let opened, !query.isEmpty else { found = nil; return }
-        let term = String(query.prefix(4096)), query = reader, token = reading
-        searching = Task {
-            try? await Task.sleep(nanoseconds: 200_000_000)
-            guard !Task.isCancelled else { return }
-            let hits = await Task.detached { (try? query.window(opened.uuidString, find: term)) ?? [:] }.value
-            guard !Task.isCancelled, token == reading else { return }
-            found = hits
-        }
     }
 }

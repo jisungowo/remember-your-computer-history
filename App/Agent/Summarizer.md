@@ -62,6 +62,8 @@ In the body, call the person `the user` or `the user's`. The frontmatter descrip
 
 Do not call the activity a recording or a time window in the body.
 
+Text that is still in an input field when the period ends is a draft. Do not write it as sent, agreed, or decided.
+
 When using earlier context, check the supplied current time and period boundaries. For a `6h` rollup, child summaries belong to the current period, even though they are separate documents. Do not move their actions, files, commands, or decisions into `### Relevant prior context`.
 
 # Read Mac History records

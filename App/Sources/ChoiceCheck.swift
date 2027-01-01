@@ -82,11 +82,10 @@ func choices(_ root: URL) throws -> [String] {
     if woken.phase != .recording { problems.append("sleep is kept as a pause of the user") }
     woken.finish()
 
-    // What does not work is named by its group.
+    // What does not work is named, and nothing is said of what does.
     let words = try open("Words")
     (words.computer, words.clipboardEnabled) = (true, true)
-    for text in [words.warning(missingAX: true, secure: false, clipError: false, gap: false), words.warning(missingAX: false, secure: true, clipError: false, gap: false)]
-    where !text.contains("电脑操作") || !text.contains("剪贴板照常记录") { problems.append("\(text) leaves the clipboard out") }
+    if !words.accessNote.contains("辅助功能") || words.accessNote.contains("照常") { problems.append("\(words.accessNote) does not name what is missing, or more than that") }
     words.clipboardEnabled = false
     if words.accessNote.contains("剪贴板") { problems.append("a clipboard that is off is said to be recorded") }
 

@@ -3,7 +3,7 @@ import SwiftUI
 // show 的偏移和长度都是 Unicode scalar 数，不能用 String.count 或 UTF-16 长度翻页。
 struct RecordInspector: View {
     @ObservedObject var store: DesktopStore
-    let hit: Hit, term: String, clips: Bool
+    let hit: Hit, term: String
     @State private var data: RecordDetail?
     @State private var field = ""
     @State private var start = 0
@@ -26,12 +26,10 @@ struct RecordInspector: View {
         VStack(alignment:.leading,spacing:8) {
             if data != nil {
                 if !keys.isEmpty {
-                    if !clips || keys.count > 1 { fieldBar }
+                    fieldBar
                     if !busy && error.isEmpty { reading }
                 } else if hit.isClipboard {
                     Text(hidden ? Words.history.hiddenContent : hit.placeholder).foregroundStyle(.secondary)
-                } else {
-                    Text(Words.details.onlyTheActionAndTimeWere).foregroundStyle(.secondary)
                 }
             }
             if busy {
@@ -46,7 +44,7 @@ struct RecordInspector: View {
             if !hidden { source }
         }.padding(Look.inset)
         .task(id:pageKey) { await load() }
-        .onDisappear { if store.source.activeField?.ref == hit.id { store.source.activeField = nil } }
+        .onDisappear { store.source.activeFields[hit.id] = nil }
     }
     private var fieldBar: some View {
         HStack(spacing:7) {
@@ -62,10 +60,8 @@ struct RecordInspector: View {
                 Text(Hit.names[field] ?? field).fontWeight(.medium)
             }
             Spacer(minLength:0)
-            if !clips {
-                Text(Words.details.countChars(count: total)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-            }
-            if total > 0 && !RecordDetail.redacted(value) && (!clips || field != "clipboard") {
+            Text(Words.details.countChars(count: total)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            if total > 0 && !RecordDetail.redacted(value) {
                 Button { store.source.copyField(shown, field, store:store) } label: {
                     Image(systemName:"doc.on.doc").frame(width:18,height:18)
                 }.buttonStyle(.plain).help(Words.details.copyEntireFieldC).accessibilityLabel(Words.details.copyAll)
@@ -99,7 +95,6 @@ struct RecordInspector: View {
     @ViewBuilder private var reading: some View {
         if tree {
             Toggle(Words.details.hideIndentation,isOn:$compact).font(.caption).controlSize(.mini)
-                .help(Words.details.copiesKeepTheOriginalIndentation)
         }
         if !value.isEmpty {
             marked(displayed,term).lineSpacing(2.5).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
@@ -123,18 +118,6 @@ struct RecordInspector: View {
         start = position; busy = true; value = ""
         store.scrollTo(hit.id)
     }
-    private var note: String? {
-        switch field {
-        case "on_screen": return Words.details.textVisibleOnTheScreenAt
-        case "full_screen": return Words.details.reconstructedFromSnapshotsAndMayInclude
-        case "screen" where shown.mode == "rowEdits": return Words.details.onlyNewAndChangedLinesWere
-        case "edit","editor": return Words.details.theTextFieldDoesNotShow
-        case "input","committed": return Words.details.submittedTextMayDifferFromThe
-        case "command": return Words.details.theKeystrokeWasRecordedTheApp
-        case "clipboard" where hit.truncated: return Words.details.onlyPartOfTheOriginalContent
-        default: return nil
-        }
-    }
     private var source: some View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
@@ -144,52 +127,13 @@ struct RecordInspector: View {
                         Text(Words.details.source)
                     }
                 }.buttonStyle(.plain).foregroundStyle(.secondary)
-                if clips { Text(Words.details.countChars(count: total)).foregroundStyle(.secondary) }
                 Spacer()
                 Button(Words.details.copyReference) { store.copy(hit.ref,Words.history.referenceCopied) }.buttonStyle(.link)
             }
             if sourceOpen {
-                VStack(alignment:.leading,spacing:4) {
-                    if let note { Text(note).fixedSize(horizontal:false,vertical:true) }
-                    Text(HistoryDay.full(hit.day) + "　" + HistoryDay.clocks(hit.sec) + "　" + App.name(hit.app))
-                    if hit.isClipboard {
-                        let writer = data?.writer ?? ""
-                        Text(writer.isEmpty ? Words.details.clipboardSourceUnknownOnlyTheActive : Words.details.clipboardSource + writer)
-                    }
-                    if !shown.title.isEmpty && field != "title" { Text(shown.title).lineLimit(3) }
-                    if !shown.url.isEmpty && field != "url" { Text(shown.url).lineLimit(3) }
-                    Text([hit.kind,hit.route,hit.app].filter { !$0.isEmpty }.joined(separator:" · "))
-                    if hit.missed > 0 { Text(Words.details.missedClipboardChangesHitmissed(hitMissed: "\(hit.missed)")) }
-                    if !hit.marks.isEmpty { Text(hit.marks.joined(separator:" · ")) }
-                    if let data {
-                        if data.lostFrame { Text(L("无法还原完整界面", "Full screen could not be reconstructed")) }
-                        if shown.truncated && field != "clipboard" { Text(Words.details.onlyPartOfTheOriginalContent) }
-                        if !data.missing.isEmpty {
-                            Text(L("未记录　", "Not recorded · ") + data.missing.joined(separator: ", "))
-                        }
-                        if let session = data.session { sessionInfo(session) }
-                    }
-                    Text(String(shown.ref.split(separator: "/", maxSplits: 1).last ?? "")).font(.system(size:10,design:.monospaced))
-                }.textSelection(.enabled).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                RecordSourceInfo(hit:hit,data:data,field:field)
             }
         }.font(.caption)
-    }
-
-    private func sessionInfo(_ session: RecordDetail.Session) -> some View {
-        let start = session.started.formatted(date: .numeric, time: .standard)
-        let version = [session.version, session.build.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(L("会话　", "Session · ") + session.id)
-            Text(L("开始时间　", "Started · ") + start)
-            if !version.isEmpty { Text(L("记录器版本　", "Recorder version · ") + version) }
-            if let previous = session.previous {
-                Text(L("上一会话　", "Previous session · ") + previous)
-                if let gap = session.breakSeconds, gap >= 0 {
-                    let seconds = gap.formatted(.number.precision(.fractionLength(0...2)))
-                    Text(L("更新间隔约 \(seconds) 秒", "Update gap about \(seconds) s"))
-                }
-            }
-        }
     }
 
     @MainActor private func load() async {
@@ -221,11 +165,52 @@ struct RecordInspector: View {
                 text = part
             }
             value = String(text.unicodeScalars.prefix(Self.step))
-            store.source.activeField = (hit.id, field)
+            store.source.activeFields[hit.id] = field
             busy = false
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription; busy = false
+        }
+    }
+}
+
+/// Where a record comes from, as it was kept.
+struct RecordSourceInfo: View {
+    let hit: Hit, data: RecordDetail?, field: String
+    private var shown: Hit { data?.hit ?? hit }
+    var body: some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(HistoryDay.full(hit.day) + "　" + HistoryDay.clocks(hit.sec) + "　" + App.name(hit.app))
+            if hit.isClipboard, let writer = data?.writer, !writer.isEmpty { Text(Words.details.clipboardSource + writer) }
+            if !shown.title.isEmpty && field != "title" { Text(shown.title).lineLimit(3) }
+            if !shown.url.isEmpty && field != "url" { Text(shown.url).lineLimit(3) }
+            Text([hit.kind,hit.route,hit.app].filter { !$0.isEmpty }.joined(separator:" · "))
+            if !hit.marks.isEmpty { Text(hit.marks.joined(separator:" · ")) }
+            if let data {
+                if data.lostFrame { Text(L("无法还原完整界面", "Full screen could not be reconstructed")) }
+                if !data.missing.isEmpty {
+                    Text(L("未记录　", "Not recorded · ") + data.missing.joined(separator: ", "))
+                }
+                if let session = data.session { sessionInfo(session) }
+            }
+            Text(String(shown.ref.split(separator: "/", maxSplits: 1).last ?? "")).font(.system(size:10,design:.monospaced))
+        }.textSelection(.enabled).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+    }
+
+    private func sessionInfo(_ session: RecordDetail.Session) -> some View {
+        let start = session.started.formatted(date: .numeric, time: .standard)
+        let version = [session.version, session.build.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(L("会话　", "Session · ") + session.id)
+            Text(L("开始时间　", "Started · ") + start)
+            if !version.isEmpty { Text(L("记录器版本　", "Recorder version · ") + version) }
+            if let previous = session.previous {
+                Text(L("上一会话　", "Previous session · ") + previous)
+                if let gap = session.breakSeconds, gap >= 0 {
+                    let seconds = gap.formatted(.number.precision(.fractionLength(0...2)))
+                    Text(L("更新间隔约 \(seconds) 秒", "Update gap about \(seconds) s"))
+                }
+            }
         }
     }
 }
