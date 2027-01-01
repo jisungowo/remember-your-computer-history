@@ -75,7 +75,8 @@ extension Live {
     func clearRecent(_ title: String, _ seconds: TimeInterval, agreed: ((String) -> Bool)? = nil) {
         let span = Live.recent(seconds)
         while true {
-            let extent = deletionExtent(), turn = previews.turn("delete_records")
+            guard let extent = deletionExtent(for: span) else { return }
+            let turn = previews.turn("delete_records")
             guard (agreed ?? Self.asksToClear)(title) else { return }
             // Something else was deleted meanwhile, and the files are not the ones that were asked about.
             guard previews.turn("delete_records") == turn else { continue }

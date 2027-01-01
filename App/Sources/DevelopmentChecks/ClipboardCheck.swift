@@ -82,13 +82,16 @@ func checkLargeCopies(in place: URL) async throws {
     try copy(retry, body)
     retry.finishClipboard()
     try require(retry.clipError && retry.clips == 0, "a refused write is reported")
+    let outside = date.addingTimeInterval(30)..<date.addingTimeInterval(60)
+    try require(retry.readyForDeletion(outside) && retry.clipError, "other times are independent of a copy waiting for space")
     try files.removeItem(at: blocked)
     retry.suspend("stopping")
     try require(try rows(retry).count == 1 && !retry.clipError && retry.handedOver == board.changeCount,
                 "a pending row is recovered exactly once at handover")
 
-    for menu in [true, false] {
-        let day = Day(place.appendingPathComponent(menu ? "Menu" : "Assistant"))
+    for (menu, failed) in [(true, false), (false, false), (true, true), (false, true)] {
+        let name = menu ? "Menu" : "Assistant"
+        let day = Day(place.appendingPathComponent(failed ? name + "Retry" : name))
         try files.createDirectory(at: day.live, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let app = day.app
         app.agents = { nil }
@@ -103,7 +106,41 @@ func checkLargeCopies(in place: URL) async throws {
         app.start()
         defer { app.finish() }
         guard let active = app.statusFile else { throw PrivateFile.invalid }
+        func ask(_ yes: Bool) async throws -> [String: Any] {
+            let reply = app.answer("delete_records", try JSONSerialization.data(withJSONObject: yes ? ["all":true, "confirmed":true] : ["all":true]))
+            return try await Task.detached { try reply.checkedRow() }.value
+        }
         try copy(active, "already on the board")
+        if failed {
+            // An unwritten copy is not part of any file length yet.
+            let target = active.folder.appendingPathComponent("clipboard.jsonl")
+            try files.createDirectory(at: target, withIntermediateDirectories: false)
+            try copy(active, "waiting for disk")
+            try require(active.clipError, "the prior copy is waiting for a retry")
+            if menu {
+                var offered = false
+                app.clearRecent("Example", 60) { _ in offered = true; return false }
+                try require(!offered && app.updateFailed, "a failed retry prevents an incomplete menu confirmation")
+            } else {
+                let refused = try await ask(false)
+                try require(refused["preview"] == nil && refused["error"] != nil, "a failed retry cannot issue a deletion preview")
+            }
+            let declined = app.erase(.distantPast ..< .distantFuture)
+            try require(declined?.rows == 0 && declined?.left.first?.place.hasSuffix("/clipboard.jsonl") == true &&
+                        app.statusFile === active, "direct deletion reports the blocked clipboard without stopping the recorder")
+            try files.removeItem(at: target)
+            if menu {
+                app.clearRecent("Example", 60) { _ in true }
+            } else {
+                let plan = try await ask(false)
+                try require(plan["preview"] != nil, "the preview can be retried after recovery")
+                let result = try await ask(true)
+                try require(result["complete"] as? Bool == true, "a recovered deletion completes")
+            }
+            let kept = files.fileExists(atPath: target.path) ? try rows(active) : []
+            try require(active.clips == 1 && !active.clipError && kept.isEmpty, name + " includes the retried copy in the confirmed deletion")
+            continue
+        }
         try copy(active, "before preview\n" + body)
         if menu {
             app.clearRecent("Example", 60) { _ in
@@ -112,10 +149,6 @@ func checkLargeCopies(in place: URL) async throws {
                 return true
             }
         } else {
-            func ask(_ yes: Bool) async throws -> [String: Any] {
-                let reply = app.answer("delete_records", try JSONSerialization.data(withJSONObject: yes ? ["all":true, "confirmed":true] : ["all":true]))
-                return try await Task.detached { try reply.checkedRow() }.value
-            }
             let plan = try await ask(false)
             try require((plan["wouldDeleteRows"] as? Int ?? 0) > 0 && active.clips == 1,
                         "a deletion preview includes the prior copy")

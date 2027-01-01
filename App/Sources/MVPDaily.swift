@@ -198,6 +198,15 @@ final class DailyStatus {
         commit(pending.collect(), count: pending.count, at: pending.date)
     }
 
+    /// The normal retry can be ten seconds away. A preview cannot omit
+    /// a copy that might be written when the active session is closed.
+    func readyForDeletion(_ span: Range<Date>) -> Bool {
+        finishClipboard()
+        guard let pending = waiting, Seen(pending.row)?.meets(Limits(span)) != false else { return true }
+        put((pending.row, pending.change), at: Date())
+        return waiting == nil
+    }
+
     private func commit(_ data: Data?, count: Int, at now: Date) {
         guard let data else { clipError = true; return }
         put((data, count), at: now)

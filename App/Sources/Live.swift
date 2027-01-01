@@ -831,7 +831,11 @@ final class Live: ObservableObject {
             say("正在更新，没有删除。", failed: true)
             return nil
         }
-        statusFile?.finishClipboard()
+        if let problem = pendingCopy(in: span) {
+            unfinished = problem
+            say(Self.told(problem), failed: true)
+            return problem
+        }
         // Files are about to be cut, and what was counted of them no longer holds.
         changed(.records)
         // A running summary may be reading them.
@@ -862,16 +866,26 @@ final class Live: ObservableObject {
     /// The last minutes, as a menu means them.
     static func recent(_ seconds: TimeInterval, now: Date = Date()) -> Erase.Span { now.addingTimeInterval(-seconds) ..< now }
 
+    private func pendingCopy(in span: Erase.Span) -> Erase.Result? {
+        guard let statusFile, !statusFile.readyForDeletion(span) else { return nil }
+        let name = statusFile.folder.lastPathComponent + "/clipboard.jsonl"
+        return Erase.Result(left: [Erase.Left(place: name, reason: .notRemoved)])
+    }
+
     /// Record the lengths *after* the last observed copy is on disk. A
     /// copy made later, while the user decides, is outside the preview.
-    func deletionExtent() -> Erase.Extent {
-        statusFile?.finishClipboard()
+    func deletionExtent(for span: Erase.Span) -> Erase.Extent? {
+        guard pendingCopy(in: span) == nil else {
+            say(L("有一条剪贴板记录未能保存。没有删除任何记录，请稍后重试。",
+                  "A clipboard entry could not be saved. Nothing was deleted. Please try again."), failed: true)
+            return nil
+        }
         return Erase.extent(root)
     }
 
     /// What a deletion would do, without doing it.
     func preview(_ span: Erase.Span, within extent: Erase.Extent? = nil, expiring: Bool = false) -> Erase.Result {
-        statusFile?.finishClipboard()
+        if let problem = pendingCopy(in: span) { return problem }
         return Erase.run(root, span, within: extent, apply: false, expiring: expiring)
     }
 
