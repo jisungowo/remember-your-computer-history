@@ -479,6 +479,7 @@ private func run() throws {
             try inspect(segments)
             try permissions(ui, root: root.appendingPathComponent("permissions"))
             try sites(root.appendingPathComponent("sites"), ui)
+            try checkRestarts(window: ui.window, root: root.appendingPathComponent("restarts"))
         }
         try check(!ui.window.isVisible && !ui.window.isKeyWindow && !app.isActive && app.keyWindow == nil,
                   "fixture remains hidden and inactive")

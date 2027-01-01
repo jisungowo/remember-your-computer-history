@@ -30,6 +30,45 @@ private struct Usage {
 }
 
 /// Spec: product.md 承诺和目标
+/// No system observers here. Exercise the session and its real file store
+/// without looking at the user's input permissions or secure input state.
+@MainActor
+func checkRestarts(window: NSWindow, root: URL) throws {
+    let bundle = "org.example.test.restarts"
+    let config = CaptureConfiguration(bundleIdentifiers: [bundle], recordContent: true, recordActions: true)
+    let source = CaptureSource.inProcess(bundleIdentifier: bundle, permissionProvider: {
+        CapturePermissions(accessibilityTrusted: true, secureInput: false)
+    })
+    let before = try Usage()
+    for i in 0..<12 {
+        weak var live: CaptureSession?
+        weak var store: SegmentStore?
+        try autoreleasepool {
+            let at = Date(timeIntervalSince1970: 1_767_225_600 + Double(600 * i))
+            let sink = try SegmentStore(root: root)
+            let session = CaptureSession(configuration: config, sink: sink, source: source)
+            live = session
+            store = sink
+            try session.start(at: at, pollingInterval: nil)
+            try session.capture(window: window, action: .click(), at: at.addingTimeInterval(1))
+            session.pause()
+            session.resume()
+            try session.capture(window: window, action: .click(), at: at.addingTimeInterval(2))
+            try session.stop(at: at.addingTimeInterval(3))
+            try sink.close(at: at.addingTimeInterval(3))
+            // Start, the initial snapshot, one click on each side of the pause, and stop.
+            guard session.status.eventCount == 5, session.status.suppressedEventCount == 0 else {
+                throw Failure(description: "unexpected restart events at \(i)")
+            }
+        }
+        guard live == nil && store == nil else { throw Failure(description: "retained session or store at \(i)") }
+    }
+    let after = try Usage()
+    try check(after.descriptors <= before.descriptors + 2 && (try SegmentVerifier.verify(root: root)).ok,
+              "repeated starts release every session and store, with bounded descriptors and valid records")
+}
+
+/// Spec: product.md 承诺和目标
 @MainActor
 func checkSoak(window: NSWindow, root: URL, long: Bool) throws {
     guard CapturePermissions.current().secureInput == false else {
