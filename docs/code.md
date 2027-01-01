@@ -35,7 +35,10 @@
 - 新装或重装时，`Install.swift` 在打开窗口前写入首次设置标记并处理已确认的查询助手。更新保留标记原状。是否已选助手看 `Agents.kept.chosen`，是否已选或跳过写摘要看 `Summaries`。完成后才清除标记。
 - 两项权限不能同时请求：系统一次只显示一个询问，后来的那个会被丢掉，应用也就不进那份列表。`Live.requestAccess` 先问辅助功能，看到它开启以后再问输入监控。`CGRequestListenEventAccess` 在一个进程里只问系统一次，所以用 `IOHIDRequestAccess`，点按钮时能再问。
 - 界面上只写用户要做决定或动手时用得着的话。「详情」列出没设好的项目。接入会改哪些文件，见 [agents.md](agents.md) 和 `--agents connect` 的输出。首次设置的每一步都要在窗口里放得下，由 `DesktopSetupCheck.swift` 检查。
+
 ### 一次界面操作会更新什么
+
+采集、查询和界面的分工理由见[让窗口按数据变化更新](decisions/0010-window-refresh.md)。
 
 - `Model.swift` 中的 `DesktopStore` 由窗口持有。SwiftUI 按视图读到的属性刷新。悬停由当前行和时间条处理，录制计数由状态详情观察。工具栏只订阅它需要的字段。
 - `DesktopQuery.swift` 把查询交给后台任务，页面切换时取消过期读取。`RecordsIndex.swift` 负责应用与动作筛选、剪贴板和原始记录的分组。`RecordsSearch.swift` 在编辑关键词时短暂等待，主动翻页直接取下一批。首次全文搜索仍需读取范围内的文件。
