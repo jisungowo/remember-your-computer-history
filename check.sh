@@ -8,10 +8,12 @@ unset MAC_HISTORY_DISTRIBUTION
 
 groups=(store capture e2e daily-update daily-scope bounds summaries mvp system settings agents query statistics desktop install package)
 # Focused subsets. The default groups already include these checks.
-choices="${groups[*]} ui refresh audit"
+choices="${groups[*]} ui refresh reader lists audit"
 if [[ $# == 1 && "$1" == --help ]]; then
-    echo "Run all checks with ./check.sh or select one or more groups from: ${groups[*]}"
-    echo "Focused subsets: ui (window, setup and settings), refresh (live updates and scrolling), audit (capture source boundaries)"
+    echo "Run all checks with ./check.sh or select one or more groups."
+    echo "${groups[*]}"
+    echo "For focused checks, use ui (window, setup and settings), refresh (live updates and scrolling) or audit (capture boundaries)."
+    echo "Select part of refresh with reader (summaries and reading) or lists (records, search, statistics and background updates)."
     exit 0
 fi
 if (( $# == 0 )); then set -- "${groups[@]}"; fi
