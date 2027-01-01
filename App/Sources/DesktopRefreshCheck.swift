@@ -738,6 +738,20 @@ private func denseDay(_ place: URL) async throws -> [String] {
 @MainActor
 private func longWeek(_ at: Reading, folder: URL) async throws {
     let store = at.store
+    // The same clock must drive grouping, the strip and its destination,
+    // even when the index didn't need to change at midnight.
+    let midnight = store.today
+    store.chooseScale(.week)
+    store.updateTime(HistoryDay.date(1, relativeTo:midnight))
+    try await at.until { at.depth("day-3") != nil }
+    store.locateDay(-3)
+    try await at.until { (0..<40).contains(at.depth("day-3") ?? -1) }
+    at.expect(store.anchor == "day-3" && (0..<40).contains(at.depth("day-3") ?? -1),
+              "summaries: after midnight a week locates the date on its heading")
+    store.chooseScale(.day)
+    at.expect(store.day == -3, "summaries: narrowing the week uses the same calendar")
+    store.updateTime()
+    store.day = -2
     for day in [-3, -4, -5, -6, -7, -8] {
         for index in 0..<22 {
             let start = HistoryDay.start(day, 8 * 3600 + index * 900)
@@ -777,6 +791,39 @@ private func longWeek(_ at: Reading, folder: URL) async throws {
     at.y += 60
     try await at.pass(0.2)
     at.expect(abs((at.depth(i) ?? -999) - prior + 60) < 1, "summaries: scrolling by hand cancels a pending jump")
+
+    // A folded child is not itself a top-level lazy row.
+    let start = HistoryDay.start(-6,6*3600), end = HistoryDay.start(-6,9*3600)
+    let shorts = store.notes.filter { $0.start >= start && $0.end <= end }
+    guard let child = shorts.last, shorts.count == 4 else { throw PrivateFile.invalid }
+    let text = "---\ntitle: Overview\ndescription: Earlier\napplications: []\n---\nDetails"
+    let name = SummaryFile.name(.long,start)
+    let whole = SummaryFile.signed(text,by:"Example",until:end,from:shorts.map(\.file))
+    try PrivateFile.create(Data(whole.utf8), at:folder.appendingPathComponent(name))
+    store.reload(.notes)
+    try await at.until { store.noteIndex[name] != nil && !store.loading }
+    store.openParts.insert(name)
+    store.anchor = child.id
+    store.scrollTo(child.id, position:ReadingPosition(y:at.y, row:(child.id,76)))
+    func atChild() -> Bool { abs((at.depth(child.id) ?? -999) - 76) < 1 }
+    try await at.until(atChild)
+    try await at.pass(0.16)
+    at.expect(atChild(), "summaries: reach an expanded child in an earlier day (\(at.depth(child.id) ?? -999))")
+    store.openNote(child)
+    try await at.until { store.reading.document != nil }
+    let added = SummaryFile.name(.short, HistoryDay.start(-2, 21 * 3600))
+    try PrivateFile.create(Data(text.utf8), at:folder.appendingPathComponent(added))
+    store.reload(.notes)
+    try await at.until { store.noteIndex[added] != nil && !store.loading }
+    store.back()
+    try await at.until(atChild)
+    try await at.pass(0.2)
+    at.expect(store.noteIndex[added] != nil && store.openParts.contains(name) && atChild(),
+              "summaries: the child stays in view after another day grows (\(at.depth(child.id) ?? -999))")
+    store.switchPage(.clips)
+    let top = store.scrollID == "top"
+    try await at.until { at.y >= 0 && at.y < 1 }
+    at.expect(top && store.scale == .week && at.y >= 0 && at.y < 1, "clipboard: first visit to the week resets to the top")
 }
 
 /// Spec: interface.md 能有什么

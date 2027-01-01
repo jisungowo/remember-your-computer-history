@@ -106,6 +106,7 @@ struct PageNavigation: ViewModifier {
     let store: DesktopStore
     let scroll: ScrollViewProxy
     @State private var previous = 0
+    @State private var manualTick: Int?
     private struct Request: Equatable {
         let page: Page
         let scale: Scale
@@ -122,6 +123,7 @@ struct PageNavigation: ViewModifier {
         content
             .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { event in
                 guard let view = event.object as? NSScrollView, view === store.scroller else { return }
+                manualTick = store.scrollTick
                 store.scrollID = ""
                 store.reading.pendingY = nil
                 store.place = nil
@@ -132,9 +134,10 @@ struct PageNavigation: ViewModifier {
                 // Never ask the proxy to go there as well as restoring a row.
                 let explicit = previous != request.tick
                 previous = request.tick
-                if explicit {
-                    // The user may have begun scrolling before this task ran.
-                    guard !store.scrollID.isEmpty else { return }
+                // A scale change can clear a target too. Only a manual
+                // scroll cancels the initial reset of the page.
+                if explicit && manualTick == request.tick { return }
+                if explicit && !store.scrollID.isEmpty {
                     await move(to: store.scrollID, tick:request.tick, position: store.scrollPosition)
                 } else {
                     scroll.scrollTo("top", anchor:.top)
@@ -149,8 +152,13 @@ struct PageNavigation: ViewModifier {
         let anchor: UnitPoint? = top ? .top : (selected ? UnitPoint(x:0.5, y:0.25) : nil)
         // A lazy container may first need the enclosing day, then the
         // destination itself.
-        let day = store.page == .summary && store.scale != .day && store.reader == nil &&
-            store.query.isEmpty && !store.byTopic ? store.noteIndex.row(id)?.day : nil
+        let timeline = store.page == .summary && store.scale != .day && store.reader == nil &&
+            store.query.isEmpty && !store.byTopic
+        let note = timeline ? store.noteIndex.row(id) : nil
+        let parent = note.flatMap { item in
+            store.openParts.compactMap { store.noteIndex[$0] }.first { $0.holds(item) }
+        }
+        let day = (parent ?? note).map { store.offset($0.start) }
         if store.page == .raw && selected && position == nil {
             scroll.scrollTo(id, anchor:anchor)
         }
@@ -187,6 +195,8 @@ struct PageNavigation: ViewModifier {
             }
             if pass == 0, let day {
                 scroll.scrollTo("day\(max(day, store.days.first ?? day))", anchor:.top)
+            } else if pass == 1, let parent {
+                scroll.scrollTo(parent.id, anchor:.top)
             } else if pass < count - 1 {
                 scroll.scrollTo(id, anchor:anchor)
             } else if let position {

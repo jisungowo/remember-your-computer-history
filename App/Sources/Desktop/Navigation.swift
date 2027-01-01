@@ -152,9 +152,9 @@ extension DesktopStore {
         finding = false; query = ""; history.removeAll(); beforeSearch.removeAll()
         restoring = false
     }
-    private func startPage(_ p: Page, day d:Int, range r:Range<Int>?) {
+    private func startPage(_ p: Page, day d:Int, range r:Range<Int>?, scale initial:Scale = .day) {
         restoring = true
-        page = p; scale = .day; day = d; range = r
+        page = p; scale = initial; day = d; range = r
         reader = nil; readerSection = ""; readerToggles = []; records = RecordsState(defaults)
         focus = nil; pointed.id = nil; anchor = nil; target = nil; term = ""
         byTopic = false; openedTopics = []; openParts = []
@@ -172,8 +172,7 @@ extension DesktopStore {
             if returnToRoot, let first = visit.history.first { restore(first) }
             else { history = visit.history; restore(visit.current) }
         } else {
-            startPage(p,day:0,range:nil)
-            if p == .clips { scale = .week }
+            startPage(p,day:0,range:nil,scale:p == .clips ? .week : .day)
         }
     }
     func show(_ p: Page, _ d: Int, _ r: Range<Int>?) {
@@ -224,7 +223,7 @@ extension DesktopStore {
         guard let anchor else { return nil }
         if anchor.hasPrefix("day"), let d = Int(anchor.dropFirst(3)), days.contains(d) { return d }
         if let n = noteIndex.row(anchor), n.end > interval.lowerBound && n.start < interval.upperBound {
-            return max(days.first ?? day,n.day)
+            return max(days.first ?? day,offset(n.start))
         }
         return nil
     }
@@ -262,7 +261,7 @@ extension DesktopStore {
                 return
             }
             let first = days.first ?? day
-            guard shown.contains(where: { max(first,$0.day) == d }) else { return }
+            guard shown.contains(where: { max(first,offset($0.start)) == d }) else { return }
             locateSummary("day\(d)")
         } else if page == .clips || page == .raw {
             guard recordBins()[d,default:0] > 0 else { return }
