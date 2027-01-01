@@ -8,9 +8,9 @@ import ApplicationServices
 final class ActivationWatch {
     let recipient: InactiveRecipient
     enum Hint { case active, inactive, initialFocus }
-    private let changed: (Hint) -> Void
+    private let changed: (ActivationWatch, Hint) -> Void
     private let focus: ActivationFocus
-    private var notified = false
+    private(set) var sequence: UInt64 = 0
     private let registration: ActivationRegistration
     private var observer: AXObserver?
     private(set) var failed = false
@@ -25,7 +25,7 @@ final class ActivationWatch {
     }()
 
     init(_ recipient: InactiveRecipient, focus: ActivationFocus, beforeAdding: (@Sendable () -> Void)? = nil,
-         changed: @escaping (Hint) -> Void) {
+         changed: @escaping (ActivationWatch, Hint) -> Void) {
         self.recipient = recipient
         self.focus = focus
         self.changed = changed
@@ -42,14 +42,15 @@ final class ActivationWatch {
     }
 
     fileprivate func checkInitialFocus() {
-        guard !notified, ready, recipient.current else { return }
-        changed(.initialFocus)
+        // The session verifies the recipient after checking permissions.
+        guard sequence == 0, ready else { return }
+        changed(self, .initialFocus)
     }
 
     fileprivate func receive(_ port: AXObserver, _ name: CFString) {
         guard observer === port else { return }
-        notified = true
-        changed(name as String == kAXApplicationDeactivatedNotification ? .inactive : .active)
+        sequence &+= 1
+        changed(self, name as String == kAXApplicationDeactivatedNotification ? .inactive : .active)
     }
 
     deinit {
@@ -66,7 +67,8 @@ final class ActivationWatch {
 final class ActivationFocus {
     private struct Pending { weak var watch: ActivationWatch? }
     private var pending: [pid_t: Pending] = [:]
-    private var looking = false
+    private(set) var looking = false
+    var ownLookup: (@Sendable () -> Bool)?
 
     func check(_ watch: ActivationWatch) {
         pending[watch.recipient.app.pid] = Pending(watch:watch)
@@ -79,11 +81,16 @@ final class ActivationFocus {
                 pending = [:]
                 guard batch.values.contains(where: { $0.watch != nil }) else { continue }
                 let pid: pid_t?
-                if batch[getpid()]?.watch?.recipient.ownWindow != nil {
+                let own = batch[getpid()]?.watch?.recipient.ownWindow != nil
+                if own && ownLookup == nil {
                     // The in-process fixture reports only its own activity.
                     pid = NSApp.isAccessibilityFrontmost() ? getpid() : nil
                 } else {
-                    pid = await Task.detached(priority:.userInitiated) { Self.focusedProcess() }.value
+                    let lookup = own ? ownLookup : nil
+                    pid = await Task.detached(priority:.userInitiated) { () -> pid_t? in
+                        if let lookup { return lookup() ? getpid() : nil }
+                        return Self.focusedProcess()
+                    }.value
                 }
                 if let pid { batch[pid]?.watch?.checkInitialFocus() }
             }

@@ -162,15 +162,15 @@ func activationChecks(_ app: FixtureApplication) throws {
             let entered = DispatchSemaphore(value:0), release = DispatchSemaphore(value:0)
             let finished = DispatchSemaphore(value:0), duplicate = DispatchSemaphore(value:0)
             defer { release.signal() }
-            try session.watchOwnActivation(window:window) {
+            try session.watchOwnActivation(window:window, beforeAdding:{
                 entered.signal()
                 if !Thread.isMainThread { _ = release.wait(timeout:.now() + 5) }
                 finished.signal()
-            }
+            })
             try waitForFixture("registration did not start") { entered.wait(timeout:.now()) == .success }
             try check("the UI remains available during registration",
                       !session.ownActivationReady && finished.wait(timeout:.now()) == .timedOut)
-            try session.watchOwnActivation(window:window) { duplicate.signal() }
+            try session.watchOwnActivation(window:window, beforeAdding:{ duplicate.signal() })
             allowed = mode != "permission lost"
             let early = mode == "focus during registration" || !allowed
             let active = early || mode == "repeat" || mode == "replacement"
@@ -185,7 +185,9 @@ func activationChecks(_ app: FixtureApplication) throws {
             release.signal()
             try waitForFixture("registration did not return") { finished.wait(timeout:.now()) == .success }
             if active { try waitForFixture("missing activation watch") { session.ownActivationReady } }
-            if early { settle(0.08) } else { notify(kAXApplicationActivatedNotification) }
+            if early {
+                try waitForFixture("initial focus check did not finish") { session.ownActivationSettled }
+            } else { notify(kAXApplicationActivatedNotification) }
             let command = try? session.ownKeyboard()
             try check("\(mode) keeps at most one current observer and never revives a retired one",
                       duplicate.wait(timeout:.now()) == .timedOut && session.ownActivationReady == active &&
@@ -193,10 +195,72 @@ func activationChecks(_ app: FixtureApplication) throws {
                       item.text.reads == prior)
             if early && allowed {
                 try command?(.keyDown, commandValue(kVK_Return))
-                settle(0.1)
+                try waitForFixture("missing first command") { !sink.rows("keyboard.shortcut").isEmpty }
                 try check("the first verified command after a slow registration is received exactly once",
                           sink.rows("keyboard.shortcut").map { $0.body["keyboard"]?["keyEquivalent"] } == [.string("return")])
             }
+        }
+
+        // Hold the asynchronous focus lookup after the observer is attached.
+        // Let another authority win before that stale reply can be consumed.
+        for mode in ["permission revoked", "replaced", "real notice", "reentrant resume", "current"] {
+            app.fixtureWindow = window
+            app.fixtureFocus = item.text
+            app.fixtureAXActive = true
+            let sink = Sink()
+            var allowed = true, beforePermission: (() -> Void)?
+            let session = CaptureSession(configuration: .init(bundleIdentifiers:[bundle], recordContent:true, recordKeyboard:true),
+                                         sink:sink, source:.inProcess(bundleIdentifier:bundle) {
+                beforePermission?()
+                return CapturePermissions(accessibilityTrusted:allowed, secureInput:false, inputMonitoring:true)
+            })
+            session.ownWindowGeometry = ({ rect }, { [entry] })
+            try session.start(pollingInterval:nil)
+            let entered = DispatchSemaphore(value:0), release = DispatchSemaphore(value:0)
+            defer { beforePermission = nil; app.fixtureActiveRead = nil; release.signal(); try? session.stop() }
+            try session.watchOwnActivation(window:window, lookup:{
+                entered.signal()
+                return !Thread.isMainThread && release.wait(timeout:.now() + 5) == .success
+            })
+            try waitForFixture("initial lookup did not start") { entered.wait(timeout:.now()) == .success }
+            guard session.ownActivationReady && !session.ownActivationSettled else {
+                throw Failed(label:"focus lookup must leave the observer and main loop available")
+            }
+            @MainActor func replace() throws {
+                session.pause()
+                session.resume()
+                app.fixtureWindow = nil
+                try session.watchOwnActivation(window:window, lookup:{ false })
+                // Do not pump the main queue inside a reentrant permission check.
+                // The outer fixture waits for this replacement to settle.
+            }
+            if mode == "replaced" {
+                try replace()
+                try waitForFixture("missing replacement") { session.ownActivationReady }
+                app.fixtureWindow = window
+            }
+            if mode == "permission revoked" { allowed = false }
+            var resumed = false
+            if mode == "reentrant resume" {
+                beforePermission = {
+                    beforePermission = nil
+                    do { try replace(); resumed = true } catch {}
+                }
+            }
+            if mode == "real notice" {
+                NSAccessibility.post(element:app, notification:NSAccessibility.Notification(rawValue:kAXApplicationActivatedNotification))
+                try waitForFixture("real activation must not wait on the lookup") { (try? session.ownKeyboard()) != nil }
+            }
+            let prior = item.text.reads
+            var inspected = false
+            app.fixtureActiveRead = { inspected = true; return true }
+            release.signal()
+            try waitForFixture("initial lookup did not finish") { session.ownActivationSettled }
+            let command = try? session.ownKeyboard()
+            try check("\(mode): only a current lookup may inspect the window, no value is read",
+                      (mode != "reentrant resume" || resumed) && inspected == (mode == "current") &&
+                      (command != nil) == (mode == "current" || mode == "real notice") &&
+                      item.text.reads == prior && sink.rows("keyboard.shortcut").isEmpty)
         }
     }
 }

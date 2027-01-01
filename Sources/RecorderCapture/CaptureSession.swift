@@ -1918,19 +1918,30 @@ public final class CaptureSession {
     private func watchActivation(_ recipient: InactiveRecipient, beforeAdding: (@Sendable () -> Void)? = nil) {
         let pid = recipient.app.pid
         if let watch = activationWatches[pid], !watch.failed, watch.recipient.current { return }
-        activationWatches[pid] = ActivationWatch(recipient, focus: activationFocus, beforeAdding: beforeAdding) { [weak self] hint in
-            guard let self, self.collecting, self.foreground == nil else { return }
+        let permitted = readAllowed
+        activationWatches[pid] = ActivationWatch(recipient, focus: activationFocus, beforeAdding: beforeAdding) { [weak self] watch, hint in
+            guard let self else { return }
+            // A permission provider or AX read can re-enter this session.
+            // Never continue a retired hint on a new watch for the same PID.
+            let sequence = watch.sequence
+            let current = {
+                permitted() && self.foreground == nil && self.activationWatches[pid] === watch &&
+                    watch.sequence == sequence
+            }
+            guard current() else { return }
             if hint == .initialFocus {
                 guard self.handoff == nil, !self.observing else { return }
                 let flags = self.permissions()
-                guard flags.accessibilityTrusted, flags.inputMonitoring == true, flags.secureInput == false else { return }
+                guard current(), self.handoff == nil, flags.accessibilityTrusted,
+                      flags.inputMonitoring == true, flags.secureInput == false else { return }
             }
             if hint == .inactive {
                 if self.handoff?.recipient.app == recipient.app { self.endHandoff(.tabDropDeactivated) }
                 return
             }
             guard !self.observing else { return }
-            guard recipient.current, let window = try? SystemNode.activatedWindow(allowed: self.readAllowed, recipient) else {
+            guard recipient.current, let window = try? SystemNode.activatedWindow(allowed: current, recipient) else {
+                guard current() else { return }
                 // Activation can be announced before the AX window is ready.
                 // A hint grants nothing; only an existing, confirmed focus
                 // is lost here. Explicit deactivation above retires both.
@@ -1938,17 +1949,23 @@ public final class CaptureSession {
                    self.handoff?.focus != nil || !recipient.current { self.endHandoff() }
                 return
             }
-            self.recipientAction(recipient, observer: nil, window: window, pointer: 0, click: nil, at: .now)
+            guard current(), hint != .initialFocus || self.handoff == nil else { return }
+            self.recipientAction(recipient, observer: nil, window: window, pointer: 0, click: nil,
+                                 activated: current, at: .now)
         }
     }
 
     package var ownActivationReady: Bool { activationWatches[getpid()]?.ready == true }
 
-    package func watchOwnActivation(window: NSWindow, beforeAdding: (@Sendable () -> Void)? = nil) throws {
+    package var ownActivationSettled: Bool { ownActivationReady && !activationFocus.looking }
+
+    package func watchOwnActivation(window: NSWindow, lookup: (@Sendable () -> Bool)? = nil,
+                                    beforeAdding: (@Sendable () -> Void)? = nil) throws {
         guard case let .inProcess(bundle, name, _) = source, foreground == nil, status.state == .running,
               selected(bundle), configuration.recordKeyboard, status.permissions.inputMonitoring == true,
               status.permissions.accessibilityTrusted else { throw CaptureError.wrongSource }
         let app = AppInfo(bundle: bundle, name: name, pid: getpid(), in: configuration)
+        activationFocus.ownLookup = lookup
         watchActivation(InactiveRecipient(app: app, ownWindow: window), beforeAdding: beforeAdding)
     }
 
@@ -2004,10 +2021,11 @@ public final class CaptureSession {
     /// Keep each verified action self-contained. No foreground switch,
     /// selection, editor state or shared diff base is inferred.
     private func recipientAction(_ recipient: InactiveRecipient, observer: MouseObserver?, window: AXUIElement,
-                                 pointer: CGWindowID, click: MouseObservation?, signal: KeyboardCommand? = nil, at time: Moment) {
+                                 pointer: CGWindowID, click: MouseObservation?, signal: KeyboardCommand? = nil,
+                                 activated: (() -> Bool)? = nil, at time: Moment) {
         let app = recipient.app
         let route = handoff
-        let activation = click == nil && signal == nil
+        let activation = activated != nil
         let firstTab = signal != nil && route?.trackedTab === signal
         var drop: HandoffCheck = .tabDropScope
         var step = RecipientCheck.vetoPress
@@ -2019,7 +2037,7 @@ public final class CaptureSession {
             if firstTab, let route {
                 finishTab(route, outcome == .written ? nil : drop)
             }
-            if outcome != .written, handoff?.recipient.app == app {
+            if outcome != .written, handoff?.recipient.app == app, activated?() != false {
                 endHandoff(click != nil ? .tabDropClick : activation ? .tabDropActivation : drop)
             }
         }
@@ -2045,8 +2063,8 @@ public final class CaptureSession {
             guard foreground == nil else { report(.foregroundBusy); return false }
             guard configuration.recordKeyboard else { report(.keyboardDisabled); return false }
             guard status.permissions.inputMonitoring == true, status.permissions.secureInput == false else { report(.monitoringLost); return false }
-            if activation {
-                guard let watch = activationWatches[app.pid], watch.ready, watch.recipient.current else {
+            if let activated {
+                guard activated(), let watch = activationWatches[app.pid], watch.ready, watch.recipient.current else {
                     report(.activationExpired)
                     return false
                 }
@@ -2096,7 +2114,7 @@ public final class CaptureSession {
             func resolve(_ required: AXUIElement?) throws -> (Observation<SystemNode>, Int64)? {
                 pointerOnly = false
                 latestFocus = nil
-                let input = try SystemNode.recipientObservation(allowed: self.readAllowed, window: hitWindow, hit: click?.target, recipient: recipient,
+                let input = try SystemNode.recipientObservation(allowed: activated ?? self.readAllowed, window: hitWindow, hit: click?.target, recipient: recipient,
                     ownBatch: ownAXBatch, ownRenderer: ownRenderer, secure: status.permissions.secureInput != false, directed: directed, pointer: evidence,
                     otherHit: click?.otherHit, point: click?.handoffPoint, checkedFocus: { latestFocus = $0 },
                     separateFocus: { pointerOnly = true }, newReceiver: { candidate = $0 },
