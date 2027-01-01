@@ -26,6 +26,7 @@ private let queries: [(String, @MainActor (Store) throws -> [String])] = [
     ("UTC boundaries preserve the instant, offsets and fractional seconds", timeBoundaries),
     ("a clock that was set back hides nothing", setBack),
     ("an interrupted scan cannot hide later rows from the next query", interruptedScan),
+    ("parallel readers agree with unindexed reads across replacement and deletion", sharedBounds),
     ("the desktop filters before paging and preserves ties across sessions", desktopRows),
     ("a list says once what repeats, and what was put back is not the latest copy", folded),
     ("only consecutive clipboard changes can put an earlier value back, even in a filtered list", neighbors),
@@ -893,6 +894,40 @@ private func desktopRows(_ store: Store) throws -> [String] {
     return []
 }
 
+/// Run the same assertion from separate readers without throwing across GCD.
+/// Helper
+private func readersAgree(_ check: @Sendable () throws -> Bool) -> Bool {
+    let ok = OSAllocatedUnfairLock(initialState: true)
+    DispatchQueue.concurrentPerform(iterations: 12) { _ in
+        if (try? check()) != true { ok.withLock { $0 = false } }
+    }
+    return ok.withLock { $0 }
+}
+
+/// Mechanism: a cached range is valid for just one revision, even if the
+/// next file has the same name and byte count.
+@MainActor
+private func sharedBounds(_ store: Store) throws -> [String] {
+    let old: Row = ["kind": "clipboard.text", "timestamp": "2026-01-01T00:00:01Z", "text": "old"]
+    let new: Row = ["kind": "clipboard.text", "timestamp": "2026-01-01T00:00:15Z", "text": "new"]
+    let file = try store.session([:], clips: [old]).appendingPathComponent("clipboard.jsonl")
+    let query = store.query, start = Query.date("2026-01-01T00:00:14Z")!
+    let range = start..<start.addingTimeInterval(2)
+    let ask = Query.Ask(action: "clipboard", since: start, before: range.upperBound)
+    func agrees(_ expected: [String]) throws -> Bool {
+        let cold = try query.scan(ask, clipboardFilesOnly: true)
+        return cold.hits.count == expected.count && readersAgree {
+            let found = try ClipIndex.read(query, range)
+            return !found.issues && found.total == expected.count && found.hits.compactMap(\.previewText) == expected
+        }
+    }
+    guard try agrees([]) else { return ["a cold time index showed an earlier copy"] }
+    try PrivateFile.replace(file, with: Data(Store.line(new).utf8))
+    guard try agrees(["new"]) else { return ["a cached range hid a replacement in another interval"] }
+    try FileManager.default.removeItem(at: file)
+    return try agrees([]) ? [] : ["a deleted clipboard file survived in a time index"]
+}
+
 /// Mechanism: an abandoned read must not populate the file time index with a prefix.
 @MainActor
 private func interruptedScan(_ store: Store) throws -> [String] {
@@ -1070,6 +1105,11 @@ private func summaryRevision(_ store: Store) throws -> [String] {
           note.end == start.addingTimeInterval(18000), note.title == "Again", note.body == "Next" else {
         return ["a same-length edit retained stale dates or text"]
     }
+
+    Notes.invalidate()
+    guard readersAgree({
+        first.body.isEmpty && note.body == "Next" && SummaryFile(file)?.end == note.end
+    }) else { return ["concurrent body and date reads mixed revisions"] }
 
     // Include a different level at the same time, a malformed tag and
     // a second valid file for this window, then compare with a full scan.
