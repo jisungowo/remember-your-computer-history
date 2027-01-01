@@ -39,7 +39,7 @@ extension Live {
 }
 
 struct RecordingBar: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     @ObservedObject var live: Live
     @State private var details = false
     init(store:DesktopStore) { self.store = store; live = store.live }

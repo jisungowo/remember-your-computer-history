@@ -1,12 +1,12 @@
 import SwiftUI
 
 struct ClipsBlock: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     var body: some View { RecordList(store:store, source:store.source, clips:true) }
 }
 
 struct RawBlock: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     var body: some View { RecordList(store:store, source:store.source, clips:false) }
 }
 
@@ -31,7 +31,7 @@ struct ClipCopy: View {
 
 // 固定在时间轴下。原生 macOS Menu 选一项就关闭，复选框弹层可以连续勾选。
 struct RecordFilters:View {
-    @ObservedObject var store:DesktopStore
+    let store: DesktopStore
     @ObservedObject var source:RecordSource
     @State private var showKinds = false
     @State private var showApps = false
@@ -111,7 +111,7 @@ private struct RecordRequest:Equatable {
 }
 
 private struct RecordList: View {
-    @ObservedObject var store:DesktopStore
+    let store: DesktopStore
     @ObservedObject var source:RecordSource
     let clips:Bool
     @State private var trial = 0
@@ -292,7 +292,7 @@ private func windowTitle(_ source:String, app:String) -> String {
 }
 
 private struct ActivityRow:View {
-    @ObservedObject var store:DesktopStore
+    let store: DesktopStore
     @ObservedObject var source:RecordSource
     let group:ActivityGroup, scope:RecordScope
     @State private var error = ""
@@ -356,7 +356,7 @@ private struct ActivityRow:View {
 }
 
 private struct RecordRows:View {
-    @ObservedObject var store:DesktopStore
+    let store: DesktopStore
     @ObservedObject var source:RecordSource
     let rows:[RecordGroup], clips:Bool
     var body:some View {
@@ -397,7 +397,7 @@ private struct RecordRow: View, Equatable {
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.group.id == b.group.id && a.group.hit.id == b.group.hit.id && a.group.rows.count == b.group.rows.count && a.group.rows.last?.id == b.group.rows.last?.id &&
             a.preview == b.preview && a.clips == b.clips && a.selected == b.selected && a.open == b.open && a.term == b.term &&
-            a.matched?.id == b.matched?.id && a.matched?.field == b.matched?.field && a.hit.possibleRestore == b.hit.possibleRestore && a.english == b.english
+            a.matched?.id == b.matched?.id && a.matched?.field == b.matched?.field && a.group.hit.possibleRestore == b.group.hit.possibleRestore && a.english == b.english
     }
     private func inspect(_ event:Hit) {
         let q = event.sec / 900

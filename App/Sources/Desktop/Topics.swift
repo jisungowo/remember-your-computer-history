@@ -135,7 +135,7 @@ struct SummaryTopic:Identifiable, Sendable {
 }
 
 struct TopicBrowser:View {
-    @ObservedObject var store:DesktopStore
+    let store: DesktopStore
     let notes:[Note]
 
     private struct Request: Equatable {

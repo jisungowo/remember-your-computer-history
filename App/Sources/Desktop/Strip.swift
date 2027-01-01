@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 每页记住日期范围。点日内刻度只移动阅读位置。
 struct TimeHead: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     @ObservedObject private var source: StatsSource
     @State private var calendar = false
     @State private var editSpan = false
@@ -96,7 +96,7 @@ struct TimeHead: View {
 
 /// Browsing a time interval never changes how statistics are retained.
 private struct StatisticsRange: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     let close: () -> Void
     @State private var start: Date
     @State private var end: Date
@@ -129,7 +129,7 @@ private struct StatisticsRange: View {
 }
 
 struct RangeActions: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     var body: some View {
         if store.range != nil { Button(Words.statistics.showFullDay) { store.range = nil } }
         if store.page != .raw {
@@ -198,7 +198,7 @@ extension DesktopStore {
 }
 
 private struct RecordStrip:View {
-    @ObservedObject var store:DesktopStore
+    let store: DesktopStore
     @ObservedObject var source:RecordSource
     var body:some View {
         let daily = store.scale == .day, days = store.days
@@ -221,7 +221,7 @@ private struct RecordStrip:View {
 }
 
 private struct ActivityStrip:View {
-    @ObservedObject var store:DesktopStore
+    let store: DesktopStore
     @ObservedObject var source:StatsSource
     let period:StatPeriod?
     let request:StatsRequest

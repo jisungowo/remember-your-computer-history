@@ -76,7 +76,7 @@ struct Hover<Content: View>: View {
 
 
 struct MainView: View {
-    @ObservedObject var store: DesktopStore
+    @Bindable var store: DesktopStore
     private var key: String { "\(store.page)/\(store.day)/\(store.scale)/\(store.rangeLabel)/\(store.rangeTitle)/\(store.query)/\(store.reader?.id ?? "")" }
     var body: some View {
         VStack(spacing: 0) {

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 默认只读一次整段统计。点按应用或网站，再逐柱查对应时段的真实前台用时。
 struct StackChart: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     @ObservedObject var source: StatsSource
     let period: StatPeriod?
     @State private var pointer: Int?

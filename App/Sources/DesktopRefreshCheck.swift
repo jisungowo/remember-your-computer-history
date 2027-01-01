@@ -435,13 +435,26 @@ private func summariesStay(_ place: URL) async throws -> [String] {
             return at.problems
         }
         store.pointed.id = nil
-        var page = 0, strip = 0
-        let all = store.objectWillChange.sink { page += 1 }
+        @MainActor final class Changes { var total = 0 }
+        let page = Changes()
+        withObservationTracking {
+            _ = store.shown
+            _ = store.page
+            _ = store.query
+            _ = store.target
+        } onChange: { MainActor.assumeIsolated { page.total += 1 } }
+        var strip = 0
         let hover = store.pointed.objectWillChange.sink { strip += 1 }
-        defer { all.cancel(); hover.cancel() }
+        defer { hover.cancel() }
         let path: [String?] = [a, a, b, nil, nil]
         for id in path { store.pointed.id = id }
-        at.expect(page == 0 && strip == 3 && store.pointed.id == nil, "summaries: pointing updates only the strip, once per change (page \(page), strip \(strip))")
+        store.said = "notice"
+        store.said = ""
+        at.expect(page.total == 0 && strip == 3 && store.pointed.id == nil,
+                  "summaries: pointing and messages leave the page alone (page \(page.total), strip \(strip))")
+        store.target = a
+        at.expect(page.total == 1, "summaries: the same observer sees a change of selection")
+        store.target = nil
     }
     at.y = 600
     try await at.pass(0.3)

@@ -83,7 +83,7 @@ private struct SummaryClock:View {
 }
 
 struct SummaryBlock: View {
-    @ObservedObject var store: DesktopStore
+    @Bindable var store: DesktopStore
     @ObservedObject private var summaries: Summaries
     init(store:DesktopStore) { self.store = store; summaries = store.summaries }
     var body: some View {
@@ -197,7 +197,7 @@ struct SummaryBlock: View {
 }
 
 struct SummaryHeader:View {
-    @ObservedObject var store:DesktopStore
+    let store: DesktopStore
     let note:Note
     // 主题下跨天排列时，时间前标日期。同一天内的摘要按时段标注。
     let day:Int?
@@ -374,7 +374,7 @@ struct Passage:Identifiable {
 }
 
 struct ReaderView:View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     let note:Note
 
     var body: some View {

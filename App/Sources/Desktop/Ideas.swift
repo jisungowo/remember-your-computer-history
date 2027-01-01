@@ -133,7 +133,7 @@ extension Idea {
 }
 
 struct IdeasBlock: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     @ObservedObject private var draft: Composer
     @ObservedObject private var summaries: Summaries
     @State private var sourceToRead: Note?

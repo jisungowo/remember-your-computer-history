@@ -2,7 +2,7 @@ import SwiftUI
 
 // show 的偏移和长度都是 Unicode scalar 数，不能用 String.count 或 UTF-16 长度翻页。
 struct RecordInspector: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     let hit: Hit, term: String
     @State private var data: RecordDetail?
     @State private var field = ""

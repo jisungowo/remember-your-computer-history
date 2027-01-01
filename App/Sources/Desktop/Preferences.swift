@@ -105,7 +105,7 @@ extension DesktopStore {
 }
 
 struct PreferencesView: View {
-    @ObservedObject var store: DesktopStore
+    @Bindable var store: DesktopStore
     @ObservedObject var live: Live
     @AppStorage("desktop.hideMenuIcon") private var hidden = false
     @State private var detail: Detail?

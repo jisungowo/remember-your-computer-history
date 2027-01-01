@@ -206,7 +206,7 @@ struct RetentionEditor: View {
 }
 
 struct AwayControl: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     @State private var minutes = 3
     @State private var failed = false
     private func reload() { minutes = Statistics.rule(store.live.statistics).minutes }
@@ -224,6 +224,9 @@ struct AwayControl: View {
                 }.labelsHidden().fixedSize()
             }
             if failed { Text(L("未能保存。","Couldn’t save.")).font(.callout).foregroundStyle(.orange).padding(.horizontal,Look.inset).padding(.bottom,Look.compact) }
-        }.onAppear(perform:reload).onChange(of:store.live.outside) { reload() }
+        }
+        // Live publishes its own changes. An open pane must update even
+        // when the window has no other reason to redraw.
+        .onReceive(store.live.$outside) { _ in reload() }
     }
 }

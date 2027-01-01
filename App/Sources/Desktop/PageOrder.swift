@@ -3,7 +3,7 @@ import SwiftUI
 
 // 以原来的起点计算位移。拖动只让相邻行让位，松开时一次提交。
 struct DesktopPageOrder: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var moving: Page?
     @State private var offset: CGFloat = 0

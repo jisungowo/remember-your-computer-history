@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct StatsPage: View {
-    @ObservedObject var store: DesktopStore
+    @Bindable var store: DesktopStore
     @ObservedObject private var source: StatsSource
     init(store: DesktopStore) { self.store = store; source = store.stats }
 
@@ -86,7 +86,7 @@ struct StatsPage: View {
 }
 
 private struct Rank: View {
-    @ObservedObject var store: DesktopStore
+    let store: DesktopStore
     let list: [StatUse], sites: Bool, omitted: Int
     @Binding var all:Bool
 

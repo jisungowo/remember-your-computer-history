@@ -144,8 +144,6 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
 
     private let tabs = PageTabs()
     private let viewMenu = NSMenu(title:Words.appMenu.view)
-    private var lastOrder = [Page]()
-    private var lastLanguage: UILanguage?
     weak var search: NSSearchField?
 
     private func openPages(fromWelcome:Bool) {
@@ -159,8 +157,7 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
             guard let self else { return event }
             return self.escape(event)
         }
-        store.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.sync() }.store(in: &bag)
-        sync()
+        observeToolbar()
         store.reload()
     }
     /// Esc：先清搜索，再取消选中的时间和应用
@@ -207,6 +204,7 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
         host.sceneBridgingOptions = []
         window.contentView = host
         window.contentMinSize = NSSize(width: 460, height: 405)
+        // AppKit measures the control as soon as the item is attached.
         configureTabs()
         let bar = NSToolbar(identifier: "main")
         bar.delegate = self; bar.displayMode = .iconOnly; bar.allowsUserCustomization = false
@@ -251,11 +249,27 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
         tabs.invalidateIntrinsicContentSize()
         tabs.sizeToFit()
     }
-    private func sync() {
+    /// Unlike SwiftUI, AppKit needs an explicit subscription. Observe just
+    /// the tab inputs. Changes during a navigation share one main-actor turn.
+    private struct Toolbar: Equatable {
+        let language: UILanguage
+        let pages: [Page]
+        let selected: Page?
+    }
+    private var lastToolbar: Toolbar?
+    private func observeToolbar() {
         guard active, reading else { return }
-        let languageChanged = lastLanguage != store.language
+        let next = withObservationTracking {
+            Toolbar(language: store.language, pages: store.pages, selected: store.query.isEmpty ? store.page : nil)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeToolbar() }
+        }
+        guard next != lastToolbar else { return }
+        let first = lastToolbar == nil
+        let languageChanged = lastToolbar?.language != next.language
+        let orderChanged = lastToolbar?.pages != next.pages
+        lastToolbar = next
         if languageChanged {
-            lastLanguage = store.language
             for item in window.toolbar?.items ?? [] {
                 switch item.itemIdentifier.rawValue {
                 case "tabs":
@@ -271,15 +285,14 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
             window.title = Words.appMenu.macHistory
             buildMenus()
         }
-        if lastOrder != store.pages || languageChanged {
-            lastOrder = store.pages
+        if orderChanged || languageChanged {
             let w:CGFloat = isEnglish && store.pages.count == 5 ? 520 : 460
             window.contentMinSize = NSSize(width:w,height:405)
             if window.frame.width < w { window.setContentSize(NSSize(width:w,height:window.contentView?.bounds.height ?? 600)) }
-            configureTabs()
+            if !first { configureTabs() }
             updateMenu()
         }
-        tabs.selectedSegment = store.query.isEmpty ? store.pages.firstIndex(of: store.page) ?? -1 : -1
+        tabs.selectedSegment = next.selected.flatMap { next.pages.firstIndex(of: $0) } ?? -1
     }
     private func updateMenu() {
         let view = viewMenu

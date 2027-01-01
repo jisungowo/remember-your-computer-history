@@ -40,15 +40,18 @@ final class Pointed: ObservableObject {
     @Published private(set) var note: String?
     var id: String? { get { note } set { if note != newValue { note = newValue } } }
 }
-@MainActor
-final class DesktopStore: ObservableObject {
-    weak var shell: Shell?
+
+/// Views track the properties they read. Navigation bookkeeping and AppKit
+/// markers never participate in drawing the page.
+@MainActor @Observable
+final class DesktopStore {
+    @ObservationIgnored weak var shell: Shell?
     let live: Live
     let defaults: UserDefaults
     var base: URL { live.base }
     let summaries: Summaries
-    private var reloadTask: Task<Void,Never>?
-    private var due = Parts()
+    @ObservationIgnored private var reloadTask: Task<Void,Never>?
+    @ObservationIgnored private var due = Parts()
     init(live: Live, summaries: Summaries) {
         self.live = live
         let prefs = DesktopOptions.defaults(for:live.root)
@@ -64,43 +67,43 @@ final class DesktopStore: ObservableObject {
     }
 
 
-    @Published var page = Page.summary
-    @Published var pages = Page.standard
-    @Published var prefTab = PrefTab.pages
-    @Published var language = UILanguage.current {
+    var page = Page.summary
+    var pages = Page.standard
+    var prefTab = PrefTab.pages
+    var language = UILanguage.current {
         didSet {
             UILanguage.current = language
             defaults.set(language.rawValue,forKey:"ui.language")
             DesktopOptions.changed.send()
         }
     }
-    @Published var sortTopicsByCount = true
-    @Published var byTopic = false
-    @Published var openedTopics = Set<String>()
-    @Published var tuning = Tuning()
+    var sortTopicsByCount = true
+    var byTopic = false
+    var openedTopics = Set<String>()
+    var tuning = Tuning()
     let composer: Composer
-    @Published var custom = AcrossDays()
-    @Published var scale = Scale.day { didSet {
+    var custom = AcrossDays()
+    var scale = Scale.day { didSet {
         if scale != oldValue { day = max(day, HistoryDay.oldest + length - 1); range = nil; changedTime() }
     } }
-    @Published var day = 0 { didSet { if day != oldValue { range = nil; changedTime() } } }
-    @Published var range: Range<Int>? { didSet {
+    var day = 0 { didSet { if day != oldValue { range = nil; changedTime() } } }
+    var range: Range<Int>? { didSet {
         let adjusted = exact != nil
         exact = nil
         if adjusted || range != oldValue { changedTime() }
     } }
-    @Published var exact: Range<Int>?
-    @Published var focus: String?
-    @Published var visibleStatFocus: String?
-    @Published var expandedApps = false
-    @Published var expandedSites = false
+    var exact: Range<Int>?
+    var focus: String?
+    var visibleStatFocus: String?
+    var expandedApps = false
+    var expandedSites = false
     let pointed = Pointed()
-    @Published var finding = false
+    var finding = false
     func closeSearch() {
         finding = false
         if !query.isEmpty { query = "" }
     }
-    @Published var query = "" { didSet {
+    var query = "" { didSet {
         if oldValue != query && !restoring {
             if oldValue.isEmpty { beforeSearch.append(snapshot(query:"")) }
             if query.isEmpty, let before = beforeSearch.popLast() {
@@ -113,45 +116,45 @@ final class DesktopStore: ObservableObject {
             }
         }
     } }
-    @Published var records: RecordsState
-    @Published var target: String?
-    @Published var term = ""
-    @Published var readerToggles = Set<Int>()
-    @Published var openParts: Set<String> = []
+    var records: RecordsState
+    var target: String?
+    var term = ""
+    var readerToggles = Set<Int>()
+    var openParts: Set<String> = []
 
-    @Published var history = [Location]()
-    @Published var scrollTick = 0
-    var locateTask: Task<Void,Never>?
-    @Published var dialog: Dialog?
-    var beforeSearch = [Location]()
-    var restoring = false
+    var history = [Location]()
+    var scrollTick = 0
+    @ObservationIgnored var locateTask: Task<Void,Never>?
+    var dialog: Dialog?
+    @ObservationIgnored var beforeSearch = [Location]()
+    @ObservationIgnored var restoring = false
     var scrollID = "top"
-    weak var readerMarker:NSView?
-    weak var pageMarker:NSView?
-    var savedPages = [Page: PageVisit]()
-    var anchor: String?
+    @ObservationIgnored weak var readerMarker:NSView?
+    @ObservationIgnored weak var pageMarker:NSView?
+    @ObservationIgnored var savedPages = [Page: PageVisit]()
+    @ObservationIgnored var anchor: String?
     let source = RecordSource()
     let stats = StatsSource()
     let results = Matches()
-    @Published var search = SearchState()
-    @Published var notes = [Note]()
-    @Published var reader: Note?
-    @Published var readerSection = ""
+    var search = SearchState()
+    var notes = [Note]()
+    var reader: Note?
+    var readerSection = ""
     /// Each goes up when its source has to be read again. What is shown stays
     /// until that has been done. See `forget` for what must not stay.
-    @Published private(set) var versions = Versions()
+    private(set) var versions = Versions()
     struct Versions: Equatable { var notes = 0, records = 0, statistics = 0 }
     struct Parts: OptionSet {
         let rawValue: Int
         static let notes = Parts(rawValue:1), others = Parts(rawValue:2)
     }
-    var place: Place?
+    @ObservationIgnored var place: Place?
     /// The views behind the rows, which go with them.
     let rowSpots = NSHashTable<NSView>.weakObjects()
-    @Published var now = Date()
-    @Published var said = ""
-    @Published var loading = false
-    @Published var failure = ""
+    var now = Date()
+    var said = ""
+    var loading = false
+    var failure = ""
     var interval: Range<Date> {
         let a = days.first ?? day
         let lower = HistoryDay.start(a,seconds(a).lowerBound)
@@ -289,7 +292,7 @@ final class DesktopStore: ObservableObject {
         }
         if let onSuccess { onSuccess() } else { tell(note) }
     }
-    private var telling = 0
+    @ObservationIgnored private var telling = 0
     func tell(_ text: String) {
         said = text; telling += 1
         let mine = telling

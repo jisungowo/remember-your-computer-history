@@ -231,7 +231,7 @@ extension DesktopStore {
     }
 }
 struct SearchResults:View {
-    @ObservedObject var store:DesktopStore
+    @Bindable var store: DesktopStore
     @ObservedObject var result:Matches
     init(store:DesktopStore) { self.store = store; result = store.results }
     private var scope:String {

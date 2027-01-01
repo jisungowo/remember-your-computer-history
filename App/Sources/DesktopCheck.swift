@@ -69,6 +69,11 @@ func checkDesktop(in parent: URL) async throws {
     let store = shell.store
     try await layout("the regular window opens even with no summaries")
     try require(window.toolbar != nil && store.pages == Page.standard && store.page == .summary, "default pages and toolbar")
+    guard let tabs = window.toolbar?.items.compactMap({ $0.view as? PageTabs }).first else {
+        print("FAIL toolbar has no page selector")
+        throw PrivateFile.invalid
+    }
+    try require(tabs.selectedSegment == store.pages.firstIndex(of: .summary), "toolbar follows the starting page")
     store.byTopic = true
     store.locateTime(5)
     try require(store.byTopic && store.history.isEmpty && store.range == nil, "an empty time slot never navigates")
@@ -76,6 +81,13 @@ func checkDesktop(in parent: URL) async throws {
     store.visit(.clips)
     try await layout("clipboard")
     try require(store.scale == .week, "clipboard starts on the past week")
+    try require(tabs.selectedSegment == store.pages.firstIndex(of: .clips), "toolbar follows a page change")
+    store.query = "sample"
+    try await layout("entering search")
+    try require(tabs.selectedSegment == -1, "search has no selected tab")
+    store.closeSearch()
+    try await layout("leaving search")
+    try require(tabs.selectedSegment == store.pages.firstIndex(of: .clips), "ending search restores the tab")
     store.visit(.raw)
     try await layout("a hidden page can be opened without changing the layout")
     store.records.apps = ["example.a","example.b"]
@@ -114,6 +126,8 @@ func checkDesktop(in parent: URL) async throws {
     DesktopOptions.apply(["navigation":["ask","records"],"uiLanguage":"english","showTemporaryClipboardItems":true], to:defaults)
     try await layout("live changes to page order and language")
     try require(store.pages == [.ai,.raw] && store.language == .english && Page.summary.label == "Summary" && Words.appMenu.macHistory == "Mac History" && store.records.includeTemporary, "UI and connected assistants share display preferences")
+    try require(tabs.segmentCount == 2 && tabs.selectedSegment == 0 && tabs.label(forSegment: 0) == Page.ai.label,
+                "the tab order, selection and labels follow changed settings")
     store.movePage(.raw,-1)
     store.togglePage(.ai)
     store.togglePage(.raw)
