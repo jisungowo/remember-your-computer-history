@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import struct os.OSAllocatedUnfairLock
 #if DEBUG
 @testable import RecorderStore
 #else
@@ -7,14 +8,16 @@ import RecorderStore
 #endif
 
 // A separate, disposable tree per check. No user files, capture APIs or test framework.
-let fm = FileManager.default
 let epoch = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01T00:00:00Z
 let first = "2026-01-01T00-00-00Z"
 let second = "2026-01-01T00-10-00Z"
 let marker = "SYNTHETIC-PRIVATE-MARKER"
 let six: Set<String> = ["id", "startedAt", "endedAt", "eventsPath", "eventCount", "suppressedEventCount"]
 typealias Object = [String: Any]
-var passed = 0, failed = 0
+private let totals = OSAllocatedUnfairLock(initialState: (passed: 0, failed: 0))
+
+/// Helper
+func resultCode() -> Int32 { totals.withLock { $0.failed == 0 ? 0 : 1 } }
 
 struct CheckFailure: Error { let line: UInt }
 /// Helper
@@ -36,12 +39,12 @@ func check(_ title: String, _ test: (URL) throws -> Void) {
         guard mkdtemp(&template) != nil else { throw CheckFailure(line: #line) }
         let dir = URL(fileURLWithPath: String(cString: template), isDirectory: true)
         let result = Result { try test(dir.appendingPathComponent("segments")) }
-        try fm.removeItem(at: dir)
+        try FileManager.default.removeItem(at: dir)
         try result.get()
-        passed += 1
+        totals.withLock { $0.passed += 1 }
         print("PASS \(title)")
     } catch {
-        failed += 1
+        totals.withLock { $0.failed += 1 }
         let detail = (error as? CheckFailure).map { "line \($0.line)" } ?? String(describing: type(of: error))
         print("FAIL \(title) (\(detail))")
     }
@@ -74,7 +77,7 @@ func rows(_ root: URL, _ name: String = first) throws -> [Object] {
 }
 /// Helper
 func entries(_ dir: URL) throws -> Set<String> {
-    Set(try fm.contentsOfDirectory(atPath: dir.path))
+    Set(try FileManager.default.contentsOfDirectory(atPath: dir.path))
 }
 /// Helper
 func write(_ data: Data, _ file: URL) throws {
@@ -83,7 +86,7 @@ func write(_ data: Data, _ file: URL) throws {
 }
 /// Helper
 func makeDir(_ directory: URL) throws {
-    try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
 }
 /// Helper
 func seed(_ root: URL, count: Int = 1) throws {
@@ -163,24 +166,24 @@ if options.first == "--live-writer" {
 
 if options == ["--live-race"] {
     check("two-process live read control") { try liveRace($0, count: 1000) }
-    exit(failed == 0 ? 0 : 1)
+    exit(resultCode())
 }
 
 if options == ["--live-snapshots"] || options == ["--live-snapshots", "--large"] {
     check("two-process live snapshots") {
         try liveSnapshots($0, count: 1000, report: true, large: CommandLine.arguments.contains("--large"))
     }
-    exit(failed == 0 ? 0 : 1)
+    exit(resultCode())
 }
 
 if options == ["--live-buckets"] {
     check("two-process interleaved late arrivals") { try liveBuckets($0, count: 1000, report: true) }
-    exit(failed == 0 ? 0 : 1)
+    exit(resultCode())
 }
 
 if options.first == "--benchmark" {
     check("synthetic storage benchmark") { try benchmark(root: $0, arguments: Array(CommandLine.arguments.dropFirst(2))) }
-    exit(failed == 0 ? 0 : 1)
+    exit(resultCode())
 }
 
 guard options.isEmpty else {
@@ -417,22 +420,22 @@ check("06 a 0700 directory with an extended read ACL is refused") { root in
 check("06 symlink roots, ancestors, segments, payloads and hard links are refused") { root in
     try seed(root)
     let link = root.deletingLastPathComponent().appendingPathComponent("link")
-    try fm.createSymbolicLink(at: link, withDestinationURL: root)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root)
     try rejects { _ = try SegmentStore(root: link) }
     try rejects { _ = try SegmentStore(root: link.appendingPathComponent("child")) }
     try expect(entries(root) == [first])
-    try fm.removeItem(at: link)
+    try FileManager.default.removeItem(at: link)
     for item in [root.appendingPathComponent(first), url(root), url(root, first, "metadata.json")] {
-        try fm.moveItem(at: item, to: link)
-        try fm.createSymbolicLink(at: item, withDestinationURL: link)
+        try FileManager.default.moveItem(at: item, to: link)
+        try FileManager.default.createSymbolicLink(at: item, withDestinationURL: link)
         try rejects { _ = try SegmentStore(root: root) }
         try problems(root, "unsafe")
-        try fm.removeItem(at: item)
-        try fm.moveItem(at: link, to: item)
+        try FileManager.default.removeItem(at: item)
+        try FileManager.default.moveItem(at: link, to: item)
     }
-    try fm.linkItem(at: url(root), to: link)
+    try FileManager.default.linkItem(at: url(root), to: link)
     try rejects { _ = try SegmentStore(root: root) }
-    try fm.removeItem(at: link)
+    try FileManager.default.removeItem(at: link)
     try clean(root)
 }
 
@@ -447,7 +450,7 @@ check("07 unknown root and segment entries block writes, preserving every byte")
         try rejects { _ = try SegmentStore(root: root) }
         try problems(root, "unexpected")
         try expect(bytes(other) == Data(marker.utf8) && bytes(file) == original)
-        try fm.removeItem(at: other)
+        try FileManager.default.removeItem(at: other)
     }
     let occupied = root.appendingPathComponent(second)
     try makeDir(occupied)
@@ -460,11 +463,11 @@ check("07 external changes after opening block replacement and new-segment colli
     try seed(root)
     for file in [url(root), url(root, first, "metadata.json"), root.appendingPathComponent(second)] {
         let store = try SegmentStore(root: root)
-        let original = try fm.fileExists(atPath: file.path) ? bytes(file) : nil
+        let original = try FileManager.default.fileExists(atPath: file.path) ? bytes(file) : nil
         try write(Data(marker.utf8), file)
         try rejects { try store.append(kind: "window.changed", at: at(original == nil ? 601 : 4), body: [:]) }
         try expect(bytes(file) == Data(marker.utf8))
-        if let original { try write(original, file) } else { try fm.removeItem(at: file) }
+        if let original { try write(original, file) } else { try FileManager.default.removeItem(at: file) }
     }
     try clean(root)
 }
@@ -757,7 +760,7 @@ check("11 suppression with no surviving time evidence warns but allows continued
     writer = nil
     let dir = root.appendingPathComponent(first)
     try expect(removexattr(dir.path, "local.machistory.segment-time.v1", XATTR_NOFOLLOW) == 0)
-    try fm.removeItem(at: url(root, first, "observed-through.json"))
+    try FileManager.default.removeItem(at: url(root, first, "observed-through.json"))
     try warnings(root, "latest suppression time unavailable")
     try expect(meta(root)["endedAt"] is NSNull)
     let next = try SegmentStore(root: root)
@@ -937,7 +940,7 @@ check("13 moved archive verifies and resumes using the sibling file even if the 
     try writer.append(kind: "window.changed", at: at(605), body: [:])
     try writer.close(at: at(610))
     let moved = root.deletingLastPathComponent().appendingPathComponent("moved archive")
-    try fm.moveItem(at: root, to: moved)
+    try FileManager.default.moveItem(at: root, to: moved)
     // Make the old absolute location misleading. No read or write should follow it.
     try makeDir(root)
     try makeDir(root.appendingPathComponent(first))
@@ -990,7 +993,7 @@ check("13 an open segment that only has its xattr keeps its floor when copied to
     var writer: SegmentStore? = try SegmentStore(root: root)
     try writer?.recordSuppressed(at: at(550))
     writer = nil
-    try fm.removeItem(at: url(root, first, "observed-through.json"))
+    try FileManager.default.removeItem(at: url(root, first, "observed-through.json"))
     try clean(root)
     writer = try SegmentStore(root: root)
     try writer?.append(kind: "window.changed", at: at(1), body: [:])
@@ -1011,12 +1014,12 @@ check("13 observation file is protected against links, broad modes and external 
     try expect(chmod(file.path, 0o640) == 0)
     try rejects { _ = try SegmentStore(root: root) }
     try expect(chmod(file.path, 0o600) == 0)
-    try fm.moveItem(at: file, to: elsewhere)
-    try fm.createSymbolicLink(at: file, withDestinationURL: elsewhere)
+    try FileManager.default.moveItem(at: file, to: elsewhere)
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: elsewhere)
     try problems(root, "unsafe")
     try rejects { _ = try SegmentStore(root: root) }
-    try fm.removeItem(at: file)
-    try fm.moveItem(at: elsewhere, to: file)
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.moveItem(at: elsewhere, to: file)
     let reopened = try SegmentStore(root: root)
     let altered = try JSONSerialization.data(withJSONObject: ["observedThrough": "2026-01-01T00:00:01Z"])
     try write(altered, file)
@@ -1091,5 +1094,6 @@ resourceChecks()
 snapshotChecks()
 boundaryChecks()
 replayChecks()
+let (passed, failed) = totals.withLock { $0 }
 print("recorder-store-checks \(passed) passed, \(failed) failed")
 if failed != 0 { exit(1) }

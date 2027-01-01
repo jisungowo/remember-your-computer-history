@@ -164,7 +164,7 @@ func snapshotChecks() {
 
     check("18 missing roots, path traversal, staging names, links, broad modes and replaced roots fail closed") { root in
         try rejects { _ = try SegmentReader(root: root) }
-        try expect(!fm.fileExists(atPath: root.path))
+        try expect(!FileManager.default.fileExists(atPath: root.path))
         try seed(root)
         let reader = try SegmentReader(root: root)
         let stage = ".mac-history-update.\(first).2.\(UUID().uuidString)"
@@ -179,19 +179,19 @@ func snapshotChecks() {
         try rejects { _ = try reader.snapshot(named: first) }
         try expect(chmod(event.path, 0o600) == 0)
         let held = try reader.snapshot(named: first)
-        try fm.linkItem(at: event, to: alias)
+        try FileManager.default.linkItem(at: event, to: alias)
         try rejects { _ = try reader.snapshot(named: first) }
         try rejects { _ = try payload(held) }
-        try fm.removeItem(at: alias)
-        try fm.moveItem(at: event, to: alias)
-        try fm.createSymbolicLink(at: event, withDestinationURL: alias)
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.moveItem(at: event, to: alias)
+        try FileManager.default.createSymbolicLink(at: event, withDestinationURL: alias)
         try rejects { _ = try reader.snapshot(named: first) }
-        try fm.removeItem(at: event)
-        try fm.moveItem(at: alias, to: event)
-        try fm.moveItem(at: root, to: alias)
-        try fm.createSymbolicLink(at: root, withDestinationURL: alias)
+        try FileManager.default.removeItem(at: event)
+        try FileManager.default.moveItem(at: alias, to: event)
+        try FileManager.default.moveItem(at: root, to: alias)
+        try FileManager.default.createSymbolicLink(at: root, withDestinationURL: alias)
         try rejects { _ = try SegmentReader(root: root) }
-        try fm.removeItem(at: root)
+        try FileManager.default.removeItem(at: root)
         try seed(root)
         try rejects { _ = try reader.snapshot(named: first) }
         try rejects { _ = try reader.segmentNames() }

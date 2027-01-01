@@ -8,7 +8,7 @@ enum LiveFixture: String { case ordinary, large, backfill }
 // owning a SegmentStore or taking any lock in the fixture.
 /// Spec: storage.md 怎样存
 func liveWriter(_ count: Int, fixture: LiveFixture) throws {
-    let parent = URL(fileURLWithPath: fm.currentDirectoryPath)
+    let parent = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
     try expect(parent.deletingLastPathComponent().path == "/private/tmp" &&
                parent.lastPathComponent.hasPrefix("test-S-check.") && (2...1000).contains(count))
     let root = parent.appendingPathComponent("segments")
