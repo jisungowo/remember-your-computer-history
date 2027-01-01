@@ -151,7 +151,7 @@ struct MainView: View {
             Spacer()
             if !store.pages.contains(store.page), store.reader == nil { Text(store.page.label).fontWeight(.medium) }
             if let note = store.reader {
-                let sections = Passage.read(note.body)
+                let sections = store.reading.document?.sections ?? []
                 Menu {
                     Button(Words.mainUI.backToTop) { store.readerSection = ""; store.scrollTo("top") }
                     Divider()

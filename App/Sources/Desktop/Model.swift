@@ -139,7 +139,11 @@ final class DesktopStore {
     var search = SearchState()
     private(set) var noteIndex = NoteIndex()
     var notes: [Note] { noteIndex.all }
-    var reader: Note?
+    let reading = SummaryReader()
+    var reader: Note? {
+        get { reading.note }
+        set { reading.show(newValue, in: self) }
+    }
     var readerSection = ""
     /// Each goes up when its source has to be read again. What is shown stays
     /// until that has been done. See `forget` for what must not stay.

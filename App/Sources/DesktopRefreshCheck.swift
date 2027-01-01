@@ -464,12 +464,22 @@ private func summariesStay(_ place: URL) async throws -> [String] {
     at.expect(store.notes.count == 17 && row != nil && abs((at.depth(row) ?? 9999) - (depth ?? 0)) < 1 && at.y > 600, "summaries: a new one moves none that is in view (\(at.y))")
     // One that is written anew while it is read.
     guard let note = store.notes.first(where: { $0.title == "核对周报 3" }) else { at.expect(false, "summaries: the one to read is there"); return at.problems }
+    // Navigation can overtake the file read. Only the last selected
+    // summary can supply either paragraphs or menu items.
+    if let other = store.notes.first, other != note {
+        store.openNote(other)
+        store.back()
+    }
     store.openNote(note)
     try await at.pass(0.4)
+    at.expect(store.reading.document?.sections.flatMap(\.text) == Passage.read(note.body).flatMap(\.text),
+              "summaries: rapid navigation shows only the last selected text")
     try PrivateFile.replace(note.url, with: Data("---\ntitle: 改过的周报\ndescription: 你又核对了一次。\napplications: [com.apple.finder]\n---\n新的正文。".utf8))
     try await at.comeBack()
-    at.expect(store.reader?.title == "改过的周报" && store.reader?.body.contains("新的正文") == true, "summaries: one that is written anew shows its new text")
+    at.expect(store.reader?.title == "改过的周报" && store.reading.document?.sections.first?.text == ["新的正文。"],
+              "summaries: one that is written anew shows its new text")
     store.back()
+    at.expect(store.reading.document == nil, "summaries: leaving the reader releases its contents")
     try await at.pass(0.4)
     // What a long one was written from leads to what is there now, by the name of the file alone or by a place from before.
     let sources = store.notes.filter { ["核对周报 4", "核对周报 5"].contains($0.title) }.sorted { $0.title < $1.title }, gone = "2026-01-05T07-00-00-abcd-15min-memory-summary.md"

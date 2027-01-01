@@ -68,6 +68,10 @@ extension DesktopStore {
         if let y = old.readingY, old.query.isEmpty { restoreScrollPosition(y) }
     }
     func restoreScrollPosition(_ y:CGFloat) {
+        if reader != nil && reading.document == nil {
+            reading.pendingY = y
+            return
+        }
         let tick = scrollTick
         DispatchQueue.main.asyncAfter(deadline:.now()+0.17) { [weak self] in
             guard let self, tick == self.scrollTick,

@@ -344,42 +344,12 @@ struct SummaryRow:View,Equatable {
     }
 }
 
-struct Passage:Identifiable {
-    var id:Int
-    var title:String
-    var text:[String]
-    var kind:String
-    var compact:Bool { ["prior","context","sources"].contains(kind) }
-    static func read(_ body:String) -> [Passage] {
-        var items = [Passage(id:0,title:"",text:[],kind:"body")]
-        for raw in body.split(whereSeparator:\.isNewline) {
-            let line = raw.trimmingCharacters(in:.whitespaces)
-            if line.isEmpty { continue }
-            if line.hasPrefix("#") {
-                var title = String(line.drop(while:{ $0 == "#" || $0 == " " }))
-                let kind:String
-                switch title.lowercased() {
-                case "memory summary": kind = "intro"; title = ""
-                case "relevant prior context": kind = "prior"; title = Words.summaries.earlierProgress
-                case "important non-obvious context about the user": kind = "context"; title = Words.summaries.background
-                case "recording summary": kind = "topics"; title = Words.summaries.details
-                case "citations": kind = "sources"; title = Words.summaries.sources
-                default: kind = "body"
-                }
-                items.append(Passage(id:items.count,title:title,text:[],kind:kind))
-            } else { items[items.count-1].text.append(line) }
-        }
-        return items.filter { !$0.text.isEmpty || $0.kind == "body" && !$0.title.isEmpty }
-    }
-}
-
 struct ReaderView:View {
     let store: DesktopStore
     let note:Note
 
     var body: some View {
-        let original = Passage.read(note.body)
-        let paragraphs = original.filter { !$0.compact } + original.filter(\.compact)
+        let document = store.reading.document
         VStack(alignment:.leading,spacing:15) {
             Text(note.dated).monospacedDigit().font(.callout).foregroundStyle(.secondary)
             marked(note.title,store.term).font(Look.readingTitle).textSelection(.enabled)
@@ -391,8 +361,8 @@ struct ReaderView:View {
                     .background(Color.primary.opacity(0.045),in:RoundedRectangle(cornerRadius:8))
             }
             AppList(apps:note.apps)
-            ForEach(paragraphs) { paragraph in
-                if paragraph.id == paragraphs.first(where: \.compact)?.id { Divider() }
+            ForEach(document?.sections ?? []) { paragraph in
+                if paragraph.id == document?.firstCompact { Divider() }
                 section(paragraph)
             }
             if let writer = note.writer {
