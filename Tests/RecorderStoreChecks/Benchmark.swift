@@ -106,7 +106,7 @@ func benchmark(root: URL, arguments: [String]) throws {
     }
     let copy = arguments[1] == "copy"
     #if DEBUG
-    if copy { store.testCloneError = ENOTSUP }
+    if copy { store.inject(cloneError: ENOTSUP) }
     #endif
     for bytes in copy ? [4096] : [192, 4096, 1_048_576] {
         let body: [String: JSONValue] = ["ax": .object(["mode": .string("fullTree"),

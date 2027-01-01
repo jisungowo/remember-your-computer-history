@@ -828,7 +828,7 @@ check("12 invalid input is not written and ID queries refuse changed or closed s
 check("12 EIO before exchange is not written, a reserved ID never counts as a row") { root in
     try seed(root)
     let writer = try SegmentStore(root: root)
-    writer.testFailure = .beforeRename
+    writer.inject(.beforeRename)
     let failure = try writeFailure { try writer.append(kind: "window.changed", at: at(10), body: [:]) }
     try expect(failure.writeOutcome == .notWritten && failure.eventID == 2)
     let reopened = try SegmentStore(root: root)
@@ -843,7 +843,7 @@ check("12 post-exchange fsync EIO is uncertain, lookup prevents retry without bo
     try seed(root)
     let body: [String: JSONValue] = ["window": .object(["title": .string(marker)])]
     let writer = try SegmentStore(root: root)
-    writer.testFailure = .rootSync
+    writer.inject(.rootSync)
     let failure = try writeFailure { try writer.append(kind: "window.changed", at: at(10), body: body) }
     guard case .writeFailed(.uncertain, let id?, .io(EIO)) = failure else { throw CheckFailure(line: #line) }
     try expect(failure.writeOutcome == .uncertain && failure.eventID == 2 && id == 2)
@@ -864,7 +864,7 @@ check("12 post-exchange fsync EIO is uncertain, lookup prevents retry without bo
 check("12 uncertain exchange reverted on disk, only a confirmed absence permits retry") { root in
     try seed(root)
     let writer = try SegmentStore(root: root)
-    writer.testFailure = .rootSync
+    writer.inject(.rootSync)
     let failure = try writeFailure { try writer.append(kind: "window.changed", at: at(10), body: [:]) }
     guard failure.writeOutcome == .uncertain, let id = failure.eventID,
           let stage = try entries(root).first(where: { $0.hasPrefix(".mac-history-update.") }) else {
@@ -887,7 +887,7 @@ check("12 uncertain exchange reverted on disk, only a confirmed absence permits 
 check("12 cleanup EIO after sync is written and the assigned ID is recoverable") { root in
     try seed(root)
     let writer = try SegmentStore(root: root)
-    writer.testFailure = .cleanup
+    writer.inject(.cleanup)
     let failure = try writeFailure { try writer.append(kind: "window.changed", at: at(10), body: [:]) }
     try expect(failure.writeOutcome == .written && failure.eventID == 2)
     let reopened = try SegmentStore(root: root)
@@ -897,7 +897,7 @@ check("12 cleanup EIO after sync is written and the assigned ID is recoverable")
 
 check("12 first publication can be resolved without a displaced directory") { root in
     let writer = try SegmentStore(root: root)
-    writer.testFailure = .rootSync
+    writer.inject(.rootSync)
     let failure = try writeFailure { try writer.append(kind: "session.started", at: at(1), body: [:]) }
     try expect(failure.writeOutcome == .uncertain && failure.eventID == 1)
     let reopened = try SegmentStore(root: root)
@@ -909,7 +909,7 @@ check("12 first publication can be resolved without a displaced directory") { ro
 check("12 a rollover failure never reports the next event as published") { root in
     let writer = try SegmentStore(root: root)
     try writer.append(kind: "session.started", at: at(1), body: [:])
-    writer.testFailure = .rootSync
+    writer.inject(.rootSync)
     let failure = try writeFailure { try writer.append(kind: "window.changed", at: at(600), body: [:]) }
     try expect(failure.writeOutcome == .notWritten && failure.eventID == nil)
     let reopened = try SegmentStore(root: root)
@@ -921,11 +921,11 @@ check("12 a rollover failure never reports the next event as published") { root 
 
 check("12 suppression and close failures carry an outcome without an event ID") { root in
     let writer = try SegmentStore(root: root)
-    writer.testFailure = .rootSync
+    writer.inject(.rootSync)
     let firstError = try writeFailure { try writer.recordSuppressed(at: at(590)) }
     try expect(firstError.writeOutcome == .uncertain && firstError.eventID == nil)
     let reopened = try SegmentStore(root: root)
-    reopened.testFailure = .cleanup
+    reopened.inject(.cleanup)
     let stopError = try writeFailure { try reopened.close(at: at(10)) }
     try expect(stopError.writeOutcome == .written && stopError.eventID == nil)
     try expect(meta(root)["suppressedEventCount"] as? Int == 1 && bytes(url(root)).isEmpty)

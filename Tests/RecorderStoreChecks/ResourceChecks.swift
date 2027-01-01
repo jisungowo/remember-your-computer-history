@@ -9,8 +9,7 @@ func resourceChecks() {
     check("16 stage creation refused before first publication leaves an empty, reopenable archive") { root in
         for code in [ENOSPC, EDQUOT, EROFS] {
             let writer = try SegmentStore(root: root)
-            writer.testFailure = .createStage
-            writer.testErrno = code
+            writer.inject(.createStage, code: code)
             let failure = try writeFailure { try writer.append(kind: "session.started", at: at(0), body: [:]) }
             guard case let .writeFailed(.notWritten, 1, .io(cause)) = failure else { throw CheckFailure(line: #line) }
             try expect(cause == code && entries(root).isEmpty)
@@ -24,8 +23,7 @@ func resourceChecks() {
 
     check("16 an interrupted short write resumes at the remaining bytes exactly once") { root in
         let writer = try SegmentStore(root: root)
-        writer.testFailure = .write("events.jsonl", after: 13)
-        writer.testErrno = EINTR
+        writer.inject(.write("events.jsonl", after: 13), code: EINTR)
         try writer.append(kind: "window.changed", at: at(2), body: ["text": .string(marker)])
         try writer.close(at: at(4))
         try expect(rows(root).count == 1 && rows(root)[0]["text"] as? String == marker)
@@ -61,13 +59,11 @@ func resourceChecks() {
     check("16 quota and read-only failures on suppression and close retain the observed floor") { root in
         let active = try SegmentStore(root: root)
         try active.recordSuppressed(at: at(590))
-        active.testErrno = EDQUOT
-        active.testFailure = .write("metadata.json", after: 11)
+        active.inject(.write("metadata.json", after: 11), code: EDQUOT)
         let suppressed = try writeFailure { try active.recordSuppressed(at: at(599)) }
         try expect(suppressed.writeOutcome == .notWritten && suppressed.eventID == nil)
         let next = try SegmentStore(root: root)
-        next.testErrno = EROFS
-        next.testFailure = .rename
+        next.inject(.rename, code: EROFS)
         let stop = try writeFailure { try next.close(at: at(10)) }
         try expect(stop.writeOutcome == .notWritten && stop.eventID == nil && meta(root)["endedAt"] is NSNull)
         try SegmentStore(root: root).close(at: at(10))
@@ -80,13 +76,13 @@ func resourceChecks() {
         let body: [String: JSONValue] = ["text": .string(String(repeating: "合成🧪", count: 32_768))]
         try writer.append(kind: "window.changed", at: at(1), body: body)
         let original = try bytes(url(root))
-        writer.testCloneError = ENOTSUP
+        writer.inject(cloneError: ENOTSUP)
         try writer.append(kind: "window.changed", at: at(2), body: [:])
         let combined = try bytes(url(root))
         try expect(combined.starts(with: original) && rows(root).count == 2)
-        writer.testCloneError = EXDEV
+        writer.inject(cloneError: EXDEV)
         try writer.recordSuppressed(at: at(590))
-        writer.testCloneError = ENOSYS
+        writer.inject(cloneError: ENOSYS)
         try writer.close(at: at(2))
         try expect(bytes(url(root)) == combined && meta(root)["suppressedEventCount"] as? Int == 1 &&
                    meta(root)["endedAt"] as? String == "2026-01-01T00:09:50Z")
@@ -98,9 +94,7 @@ func resourceChecks() {
         let writer = try SegmentStore(root: root)
         try writer.append(kind: "window.changed", at: at(1), body: ["text": .string(String(repeating: "x", count: 200_000))])
         let original = try bytes(url(root))
-        writer.testCloneError = ENOTSUP
-        writer.testErrno = ENOSPC
-        writer.testFailure = .write("events.jsonl", after: 65_543)
+        writer.inject(.write("events.jsonl", after: 65_543), code: ENOSPC, cloneError: ENOTSUP)
         let failure = try writeFailure { try writer.append(kind: "window.changed", at: at(2), body: [:]) }
         try expect(failure.writeOutcome == .notWritten && failure.eventID == 2)
         guard let stage = try entries(root).first(where: { $0.hasPrefix(".mac-history-update.") }) else {
@@ -125,9 +119,7 @@ private func attempt(_ root: URL, _ code: Int32, _ label: String, _ point: Segme
     try seed(root)
     let payload = try bytes(url(root)), header = try bytes(url(root, first, "metadata.json"))
     let writer = try SegmentStore(root: root)
-    writer.testFailure = point
-    writer.testErrno = code
-    writer.testCloneError = cloneError
+    writer.inject(point, code: code, cloneError: cloneError)
     let failure = try writeFailure { try writer.append(kind: "window.changed", at: at(12), body: [:]) }
     guard case let .writeFailed(actual, id?, .io(reason)) = failure else { throw CheckFailure(line: #line) }
     try expect(actual == outcome && id == 2 && reason == code && failure.localizedDescription.contains(label))

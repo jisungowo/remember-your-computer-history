@@ -3,10 +3,13 @@ import Darwin
 
 /// One exclusive writer per segments directory. The caller supplies the directory itself.
 /// Dropping the instance releases its lock but deliberately does not fabricate a stop time.
-public final class SegmentStore: EventSink {
+/// After initialization every access to mutable state, including fault
+/// injection, takes mutex. Private write helpers run inside that same lock.
+public final class SegmentStore: EventSink, @unchecked Sendable {
     /// Relative paths and counts only. A successful open can still retain evidence
     /// of a damaged tail or interrupted publication. The verifier also reports it.
-    public private(set) var recoveryNotices: [String]
+    private var notices: [String]
+    public var recoveryNotices: [String] { mutex.withLock { notices } }
     /// Incomplete historical evidence at open. These are separate from actual repairs.
     public let openingWarnings: [String]
 
@@ -24,9 +27,17 @@ public final class SegmentStore: EventSink {
         case createStage, beforeRename, rename, rootSync, cleanup
         case write(String, after: Int), fileSync(String)
     }
-    var testFailure: TestFailure?
-    var testErrno: Int32 = EIO
-    var testCloneError: Int32?
+    private var testFailure: TestFailure?
+    private var testErrno: Int32 = EIO
+    private var testCloneError: Int32?
+
+    func inject(_ failure: TestFailure? = nil, code: Int32 = EIO, cloneError: Int32? = nil) {
+        mutex.withLock {
+            testFailure = failure
+            testErrno = code
+            testCloneError = cloneError
+        }
+    }
     #endif
 
     /// Resume only from a complete store, including its hidden recovery and ID
@@ -40,7 +51,7 @@ public final class SegmentStore: EventSink {
         let scan = try StoreScan(dir)
         guard scan.errors.isEmpty else { throw RecorderStoreError.inconsistentStore }
         self.root = dir
-        recoveryNotices = scan.notices
+        notices = scan.notices
         openingWarnings = scan.warnings
         segments = scan.segments
         newest = segments.keys.max()
@@ -241,7 +252,7 @@ public final class SegmentStore: EventSink {
             let displaced = try SegmentFiles(root, staging.name)
             guard displaced.version == old.version else { throw RecorderStoreError.changedOnDisk }
             if repaired != nil {
-                recoveryNotices.append(staging.name + ": retained tail repair")
+                notices.append(staging.name + ": retained tail repair")
             } else {
                 // Never recursively remove a directory. Retain anything unexpected, and
                 // always keep the entire original pair byte-for-byte after a tail repair.
