@@ -925,7 +925,33 @@ private func sharedBounds(_ store: Store) throws -> [String] {
     try PrivateFile.replace(file, with: Data(Store.line(new).utf8))
     guard try agrees(["new"]) else { return ["a cached range hid a replacement in another interval"] }
     try FileManager.default.removeItem(at: file)
-    return try agrees([]) ? [] : ["a deleted clipboard file survived in a time index"]
+    guard try agrees([]) else { return ["a deleted clipboard file survived in a time index"] }
+    #if !MAC_HISTORY_DISTRIBUTION
+    // Change the path while an old mapping is still being scanned. A nested
+    // reader sees the new file first. Finishing the old scan last must never
+    // make the next reader trust the old range for the new file.
+    for replacement: Data? in [try Data(Store.line(new).utf8), nil] {
+        try store.write(Array(repeating: old, count: 256), to: file)
+        let checkpoints = OSAllocatedUnfairLock(initialState: 0)
+        let during = OSAllocatedUnfairLock<[String]?>(initialState: nil)
+        var scanning = query
+        scanning.cancelled = {
+            guard checkpoints.withLock({ $0 += 1; return $0 == 4 }) else { return false }
+            do {
+                if let replacement { try PrivateFile.replace(file, with: replacement) }
+                else { try FileManager.default.removeItem(at: file) }
+                let hits = try ClipIndex.read(query, range).hits.compactMap(\.previewText)
+                during.withLock { $0 = hits }
+                return false
+            } catch { return true }
+        }
+        let earlier = try DesktopRows(scanning, interval: nil, domain: .clips)
+        let expected = replacement == nil ? [] : ["new"]
+        guard earlier.rows.count == 256, during.withLock({ $0 }) == expected, try agrees(expected)
+        else { return ["an unfinished scan confused the old and new files"] }
+    }
+    #endif
+    return []
 }
 
 /// Mechanism: an abandoned read must not populate the file time index with a prefix.
