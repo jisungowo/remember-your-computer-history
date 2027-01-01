@@ -44,11 +44,15 @@ enum Clipboard {
             if !value.isEmpty { values.insert(value) }
         }
         if let text { add(text) }
-        let strings = items.filter { $0.types.contains(.string) }
-        if strings.isEmpty && text == nil && types.contains(NSPasteboard.PasteboardType.string.rawValue) { return nil }
-        for item in strings {
-            guard let value = item.string(forType: .string) else { return nil }
-            add(value)
+        // Check the raw file representation too. A malformed value may
+        // be absent from the parsed URLs but echoed by the writer.
+        for type in [NSPasteboard.PasteboardType.string, .fileURL] {
+            let offering = items.filter { $0.types.contains(type) }
+            if offering.isEmpty && types.contains(type.rawValue) { return nil }
+            for item in offering {
+                guard let value = item.string(forType: type) else { return nil }
+                add(value)
+            }
         }
         for file in files {
             add(file.path)

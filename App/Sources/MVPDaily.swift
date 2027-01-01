@@ -455,6 +455,14 @@ final class DailyStatus {
                     "one of two files that cannot be read is counted and named as missing")
         // A marked copy keeps its time and application alone.
         let concealed = "org.nspasteboard.ConcealedType"
+        let invalid = file("not a file")
+        invalid.setString("", forType: .init(concealed))
+        invalid.setString("not a file", forType: .init(Clipboard.writer))
+        board.clearContents()
+        guard board.writeObjects([invalid]) else { throw PrivateFile.invalid }
+        let (unreadable, unsaved) = Clipboard.row(board)
+        try require(gaps(unsaved, "paths").first?.reason == .readFailed && !String(describing: unreadable).contains("not a file"),
+                    "the source cannot repeat a malformed protected file URL")
         board.clearContents()
         for (type, value) in [(NSPasteboard.PasteboardType.string.rawValue, "hunter22\n"), (concealed, ""), (Clipboard.page, "https://x.invalid/#hunter22"),
                               (Clipboard.writer, "hunter22"), ("org.nspasteboard.hunter22", "")] { board.setString(value, forType: .init(type)) }
