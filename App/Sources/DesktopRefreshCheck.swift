@@ -773,6 +773,21 @@ private func quiet(_ place: URL) async throws -> [String] {
     let live = at.live
     var bar = try await at.bar()
     at.expect(!live.warns && live.updateMessage.isEmpty && bar == (false, true), "status: all is well, and the bar is green")
+    // A change to the detail should not notify the entire settings view.
+    do {
+        @MainActor final class Changes { var detail = 0 }
+        let changes = Changes()
+        var broad = 0
+        let notice = live.objectWillChange.sink { broad += 1 }
+        withObservationTracking {
+            _ = live.counts.events
+            _ = live.counts.clips
+        } onChange: { MainActor.assumeIsolated { changes.detail += 1 } }
+        live.counts.events += 1
+        live.counts.clips += 1
+        notice.cancel()
+        at.expect(broad == 0 && changes.detail == 1, "status: only the detail observes the session counters")
+    }
     live.erase(Day.at("10:05") ..< Day.at("10:06"))
     bar = try await at.bar()
     at.expect(live.updateMessage.hasPrefix("已删除") && !live.warns && bar == (false, true), "status: what was cleared is said, and is no warning")
@@ -807,11 +822,13 @@ private func quiet(_ place: URL) async throws -> [String] {
     chmod(events.path, 0)
     keeper.tick()
     await keeper.task?.value
-    at.expect(keeper.isStuck && live.warns, "status: so is a cleanup that waits for statistics")
+    bar = try await at.bar()
+    at.expect(keeper.isStuck && live.warns && bar == (true, false), "status: so is a cleanup that waits for statistics")
     chmod(events.path, 0o600)
     keeper.tick()
     await keeper.task?.value
-    at.expect(!keeper.isStuck && !live.warns, "status: until they are kept")
+    bar = try await at.bar()
+    at.expect(!keeper.isStuck && !live.warns && bar == (false, true), "status: until they are kept")
     live.keepsStatistics = nil
     live.countsAtOnce = true
     try live.keep(days: 3000)

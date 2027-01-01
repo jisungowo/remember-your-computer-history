@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// The figures of quarters of an hour that are over, kept in a file for each
 /// day (UTC). They stay when the records go. What is made from them is the
@@ -390,8 +391,8 @@ extension Statistics {
 
 /// Keeps what is over, about once a minute and a little at a time, for as
 /// long as the app runs. Nobody is asked and nothing is sent.
-@MainActor
-final class StatisticsKeeper: ObservableObject {
+@MainActor @Observable
+final class StatisticsKeeper {
     let live: URL, store: StatisticsStore
     /// Only the app that writes the records keeps figures of them.
     var allowed: () -> Bool = { true }
@@ -400,7 +401,7 @@ final class StatisticsKeeper: ObservableObject {
     /// Everything before that is kept. Found out anew after a start.
     private(set) var through: Int64?
     /// Not all could be kept. It is tried again, and no records are deleted for being old until then.
-    @Published private(set) var isStuck = false
+    private(set) var isStuck = false
     private(set) var task: Task<Void, Never>?
     private var timer: Timer?
     /// Until what was counted in the old way is done. It is tried again with the next quarter, and nothing waits for it.

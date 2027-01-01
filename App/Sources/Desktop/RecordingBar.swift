@@ -94,7 +94,7 @@ struct RecordingBar: View {
         VStack(alignment:.leading,spacing:10) {
             Text(live.recordingTitle).font(.headline)
             if live.active {
-                Text(L("本次记录 \(live.count) 条 · 剪贴板 \(live.clipCount) 条","This session · \(live.count) events · \(live.clipCount) clipboard entries"))
+                Text(L("本次记录 \(live.counts.events) 条 · 剪贴板 \(live.counts.clips) 条","This session · \(live.counts.events) events · \(live.counts.clips) clipboard entries"))
             }
             if !live.note.isEmpty { Text(live.note) }
             if !live.updateMessage.isEmpty { Text(live.updateMessage).onDisappear { live.messageSeen() } }

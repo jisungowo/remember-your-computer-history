@@ -135,7 +135,13 @@ final class Live: ObservableObject {
     @Published private(set) var forgetful = false
     /// The session being written. Every other one can be read meanwhile.
     @Published private(set) var current: UUID?
-    @Published private(set) var clipCount = 0
+    // Only the open status detail needs the current numbers. Each change
+    // used to invalidate every view observing permission or setup state.
+    @MainActor @Observable final class SessionCounts {
+        var events = 0
+        var clips = 0
+    }
+    let counts = SessionCounts()
     @Published private(set) var limited = false
     /// What should be recorded and is not, in a word for the menu bar.
     @Published private(set) var trouble = ""
@@ -143,7 +149,7 @@ final class Live: ObservableObject {
     /// Where the statistics are, next to the summaries.
     var statistics: URL { root.deletingLastPathComponent().appendingPathComponent("Statistics") }
     /// Keeps them while the app runs. Set by the installed app only.
-    var keepsStatistics: StatisticsKeeper? { didSet { keepsStatistics?.allowed = { [weak self] in self?.active == true } } }
+    @Published var keepsStatistics: StatisticsKeeper? { didSet { keepsStatistics?.allowed = { [weak self] in self?.active == true } } }
     /// Set by the installed app only. Development copies never send anything.
     var summaries: Summaries? {
         // Without a session this one does not hold the records, and another copy of the app may.
@@ -164,7 +170,6 @@ final class Live: ObservableObject {
     @Published private(set) var phase = Phase.idle
     @Published private(set) var note = ""
     @Published private(set) var runs = [Run]()
-    @Published private(set) var count = 0
     /// What the system allows, and how it is asked for more. Only the checks
     /// put something else here.
     struct Access {
@@ -579,7 +584,7 @@ final class Live: ObservableObject {
             limited = needsAccessibility
             trouble = Self.trouble(missingAX: needsAccessibility, keyboard: capture.status.keyboard, unwritten: false)
             keyboardStatus = capture.status.keyboard
-            clipCount = 0
+            counts.clips = 0
             autoResume = paused && automatic
             pauseEnd = paused ? until ?? keptPause.until : nil
             current = run.id
@@ -592,7 +597,7 @@ final class Live: ObservableObject {
             }
             if paused { statusFile?.suspend("paused") } else { statusFile?.begin(after: copied) }
             note = needsAccessibility ? accessNote : ""
-            count = capture.status.eventCount
+            counts.events = capture.status.eventCount
             let clock = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
             }
@@ -607,7 +612,7 @@ final class Live: ObservableObject {
     private func refresh() {
         guard let session, phase != .stopping else { return }
         if keyboardStatus != session.status.keyboard { keyboardStatus = session.status.keyboard }
-        if count != session.status.eventCount { count = session.status.eventCount }
+        if counts.events != session.status.eventCount { counts.events = session.status.eventCount }
         if session.status.reason == .sinkFailure {
             stop()
             note = "写入出现问题。请保留原目录，收尾未确认。"
@@ -618,7 +623,7 @@ final class Live: ObservableObject {
             if keysNext, !missingAX { askForKeysNow() }
             if clipboardEnabled { dailyStatus.sampleClipboard() }
             guard statusFile === dailyStatus && phase == .recording else { return }
-            if clipCount != dailyStatus.clips { clipCount = dailyStatus.clips }
+            if counts.clips != dailyStatus.clips { counts.clips = dailyStatus.clips }
             let warning = warning(missingAX: missingAX, clipError: dailyStatus.clipError)
             let degraded = !warning.isEmpty || dailyStatus.systemError || keyboardStatus == .registrationFailed || keyboardStatus == .inputMonitoringDenied
             if limited != degraded { limited = degraded }
@@ -811,8 +816,8 @@ final class Live: ObservableObject {
             try store.close(at: end)
             statusFile?.capture = capture.mouseRegistration.totals
             statusFile?.suspend("stopped")
-            count = capture.status.eventCount
-            note = "已停止 · 写入 \(count) 条（含会话标记）"
+            counts.events = capture.status.eventCount
+            note = "已停止 · 写入 \(counts.events) 条（含会话标记）"
         } catch { statusFile?.suspend("error"); note = "已停止观察，文件收尾未确认。请保留原目录。" }
     }
 
