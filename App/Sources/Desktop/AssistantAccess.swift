@@ -112,20 +112,21 @@ private struct AssistantAccess: View {
         looking?.cancel()
         Task {
             let report = await live.editAssistants { [agents] in work(agents) }
-            // A second client can change a connection while this list is
-            // being read. Our own notification must not trigger another scan.
-            let revision = live.outside
-            // The previous activation may still be blocked in a filesystem
-            // lookup. Give this one serialized edit its own readback, off the
-            // main actor and independent of obsolete background listings.
-            let result = await Task.detached(priority: .userInitiated) { [agents] in Agents.Seen(agents) }.value
+            // A previous activation can still be blocked in a directory
+            // lookup. Read back this edit independently. If a second client
+            // changes settings meanwhile, only repeat the read, never the edit.
+            var revision: Int, result: Seen
+            repeat {
+                revision = live.outside
+                result = await Task.detached(priority: .userInitiated) { [agents] in Agents.Seen(agents) }.value
+            } while revision != live.outside
             show(result)
             live.assistantEdits.last = result
             // Publish the error, retry controls and checked values in one turn.
             feedback.left = report.left
-            live.assistantEdits.readbackVersion = live.outside == revision ? revision + 1 : nil
+            live.assistantEdits.readbackVersion = revision + 1
             if initial {
-                if seen?.chosen == true {
+                if result.chosen {
                     saved = true
                     proposal = nil
                 } else {

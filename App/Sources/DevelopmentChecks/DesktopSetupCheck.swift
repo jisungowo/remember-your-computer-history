@@ -273,6 +273,13 @@ func checkSetup(in parent: URL) async throws {
                         let reopened = press(view, button)
                         let readable = try await showsOthers(true)
                         expect(reopened && readable, "the returning tab can still see the list")
+                    } else {
+                        // The readback has passed Claude Code and Codex. A
+                        // different client now changes the first connection.
+                        expect(checkbox(view, Agent.claude.name)?.checked == true, "a second connection starts checked")
+                        _ = await live.editAssistants { agents.disconnect(.claude) }
+                        expect(!agents.connected(.claude), "the other client changed the test home")
+                        live.changedOutside()
                     }
                 }
                 try await wait {
@@ -280,6 +287,8 @@ func checkSetup(in parent: URL) async throws {
                     return live.outside != revision && checkbox(view, edit.name)?.enabled == true
                 }
                 if !english {
+                    expect(checkbox(view, Agent.claude.name)?.checked == false,
+                           "controls unlock with the second client's change reflected, even while the old activation is blocked")
                     stale.signal()
                     // Queue a barrier behind the released lookup before checking
                     // that it did not bring the old checked value back.
@@ -292,7 +301,7 @@ func checkSetup(in parent: URL) async throws {
                        feedback.contains(Words.provider.retry) == english && feedback.contains(L("详情", "Details")) == english,
                        "the current tab shows the final checkbox and any retry in \(language)")
                 let retained = try await showsOthers(true)
-                expect(retained && probes.listings == previous + 1, "edit completion preserves the open list in \(language)")
+                expect(retained && probes.listings == previous + (english ? 1 : 2), "edit completion preserves the open list in \(language)")
                 continue
             }
             if tab == .recording {
