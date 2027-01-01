@@ -70,7 +70,6 @@ private struct AssistantAccess: View {
     @State private var looking: Task<Void, Never>?
     fileprivate typealias Seen = Agents.Seen
     @State private var busy = false
-    @State private var more = false
     @State private var trouble = false
     @State private var saved = false
     @State private var visible = false
@@ -80,7 +79,6 @@ private struct AssistantAccess: View {
 
     private var first: Bool { done != nil }
     private var found: [Agents.Listing] { catalog.filter(\.found) }
-    private var others: [Agents.Listing] { catalog.filter { !$0.found } }
     private var columns: [GridItem] { Array(repeating: GridItem(.flexible(), alignment: .leading), count: 2) }
 
     /// What is on this Mac and in the settings of others is looked up aside.
@@ -191,16 +189,8 @@ private struct AssistantAccess: View {
                     ForEach(found, id: \.agent) { item in row(item) }
                 }.padding(Look.inset)
             }
-            if !first && !others.isEmpty {
-                Line()
-                // A disclosure group only answers to its small arrow.
-                More(text: Words.aiPrefs.otherSupportedAssistants, open: more) { more.toggle() }
-                    .accessibilityValue(more ? Words.history.expanded : Words.history.collapsed)
-                if more {
-                    LazyVGrid(columns: columns, spacing: 9) {
-                        ForEach(others, id: \.agent) { item in Text(item.agent.title).lineLimit(1) }
-                    }.font(.callout).foregroundStyle(.secondary).padding(.horizontal, Look.inset).padding(.bottom, Look.inset)
-                }
+            if !first {
+                OtherAssistants(items: catalog.filter { !$0.found }.map(\.agent), columns: columns)
             }
         }
     }
@@ -258,6 +248,26 @@ private struct AssistantAccess: View {
         // The window already reports app activation through outside.
         // An edit refreshes its own result before sending the same signal.
         .onReceive(live.$outside.dropFirst()) { _ in if visible && !busy { look() } }
+    }
+}
+
+/// Expanding the list needs no scan or update to the connection controls.
+private struct OtherAssistants: View {
+    let items: [Agent]
+    let columns: [GridItem]
+    @State private var expanded = false
+
+    var body: some View {
+        if !items.isEmpty {
+            Line()
+            More(text: Words.aiPrefs.otherSupportedAssistants, open: expanded) { expanded.toggle() }
+                .accessibilityValue(expanded ? Words.history.expanded : Words.history.collapsed)
+            if expanded {
+                LazyVGrid(columns: columns, spacing: 9) {
+                    ForEach(items, id: \.self) { item in Text(item.title).lineLimit(1) }
+                }.font(.callout).foregroundStyle(.secondary).padding(.horizontal, Look.inset).padding(.bottom, Look.inset)
+            }
+        }
     }
 }
 

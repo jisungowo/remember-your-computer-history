@@ -240,8 +240,7 @@ private struct RecordStrip:View {
         }
         StripPlot(points:points,measure:store.page == .clips ? .clipboard : .records,day:daily,
                   now:daily && store.day == 0 ? HistoryDay.seconds(store.now) : nil,
-                  bounds:daily && store.range != nil ? store.seconds(store.day) : nil,hovered:nil,
-                  probe:nil) { i in
+                  bounds:daily && store.range != nil ? store.seconds(store.day) : nil) { i in
             if daily { store.locateTime(i) } else { store.locateDay(days[i]) }
         }.id(RecordScope(store,store.page == .clips))
     }
@@ -277,33 +276,62 @@ private struct ActivityStrip:View {
         let list = points(day,days:days)
         let bounds = day && store.range != nil ? store.seconds(store.day) : nil
         let now = day && store.day == 0 ? HistoryDay.seconds(period?.span.upperBound ?? store.now) : nil
-        PointedStrip(store:store,pointed:store.pointed,points:list,day:day,now:now,bounds:bounds) { i in
+        StripPlot(points:list,measure:.duration,day:day,now:now,bounds:bounds,
+                  summary:day && store.page == .summary && bounds == nil ? store : nil) { i in
             if day { store.locateTime(i) } else { store.locateDay(days[i]) }
         }.id(request.span)
     }
 }
 
-private struct PointedStrip:View {
-    let store:DesktopStore
-    @ObservedObject var pointed:Pointed
-    let points:[StripPoint], day:Bool, now:Int?, bounds:Range<Int>?
-    let press:(Int)->Void
-    var body:some View {
-        let hovered = day && store.page == .summary ? (pointed.id ?? store.target).flatMap { id in
-            store.noteIndex.row(id)
-        } : nil
-        StripPlot(points:points,measure:.duration,day:day,now:now,bounds:bounds,hovered:hovered,probe:nil,press:press)
+/// The time under a note is independent of the axes, ticks, tooltips
+/// and accessibility buttons, even while the list scrolls under the mouse.
+private struct SummaryHighlight: View {
+    let store: DesktopStore
+    @ObservedObject var pointed: Pointed
+    let points: [StripPoint]
+    let unit, base: CGFloat
+
+    var body: some View {
+        let note = (pointed.id ?? store.target).flatMap { store.noteIndex.row($0) }
+        Canvas { g, _ in
+            guard let note else { return }
+            for (i, p) in points.enumerated() where note.start < p.span.upperBound && note.end > p.span.lowerBound {
+                p.draw(&g, index:i, count:points.count, unit:unit, base:base, top:900, day:true, on:true, dim:false)
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+private extension StripPoint {
+    func draw(_ g: inout GraphicsContext, index:Int, count:Int, unit:CGFloat, base:CGFloat,
+              top:CGFloat, day:Bool, on:Bool, dim:Bool) {
+        guard !future else { return }
+        let x = CGFloat(index) * unit
+        let gap:CGFloat = day ? 0.5 : count <= 7 ? 3 : 1
+        let w = max(1,unit-2*gap)
+        if on {
+            let rect = CGRect(x:x+gap,y:1,width:w,height:base-1)
+            g.fill(Path(roundedRect:rect,cornerRadius:day ? 1:2),with:.color(.accentColor.opacity(0.10)))
+        }
+        if let value, visible {
+            let h = min(base-2,max(3,CGFloat(value)/top*(base-2)))
+            let path = Path(roundedRect:CGRect(x:x+gap,y:base-h,width:w,height:h),cornerRadius:day ? 1.1:2)
+            g.fill(path,with:.color(on ? .accentColor : .secondary.opacity(dim ? 0.27:0.61)))
+        } else if !day && value == nil && !unavailable && !failed {
+            g.fill(Path(CGRect(x:x+unit/2,y:base-4,width:1,height:4)),with:.color(.secondary.opacity(0.5)))
+        }
     }
 }
 
 /// 移动鼠标只更新本图。所有跨度共用同一浮层和点击热区。
 private struct StripPlot:View {
-    let points:[StripPoint], measure:StripMeasure, day:Bool, now:Int?, bounds:Range<Int>?, hovered:Note?, probe:Int?
+    let points:[StripPoint], measure:StripMeasure, day:Bool, now:Int?, bounds:Range<Int>?
+    var summary:DesktopStore? = nil
     let press:(Int)->Void
     @State private var pointer:Int?
     private let base:CGFloat = 25
     private var active:Int? {
-        guard let i = probe ?? pointer, points.indices.contains(i), points[i].visible else {return nil}
+        guard let i = pointer, points.indices.contains(i), points[i].visible else {return nil}
         return i
     }
 
@@ -319,22 +347,8 @@ private struct StripPlot:View {
                 }
                 for (i,p) in points.enumerated() {
                     let x = CGFloat(i)*unit
-                    let on = i == selected || (bounds?.overlaps(i*900..<(i+1)*900) ?? hovered.map { $0.start < p.span.upperBound && $0.end > p.span.lowerBound } ?? false)
-                    let gap:CGFloat = day ? 0.5 : points.count <= 7 ? 3 : 1
-                    let w = max(1,unit-2*gap)
-                    if !p.future {
-                        if on {
-                            let rect = CGRect(x:x+gap,y:1,width:w,height:base-1)
-                            g.fill(Path(roundedRect:rect,cornerRadius:day ? 1:2),with:.color(.accentColor.opacity(0.10)))
-                        }
-                        if let value = p.value, p.visible {
-                            let h = min(base-2,max(3,CGFloat(value)/top*(base-2)))
-                            let path = Path(roundedRect:CGRect(x:x+gap,y:base-h,width:w,height:h),cornerRadius:day ? 1.1:2)
-                            g.fill(path,with:.color(on ? .accentColor : .secondary.opacity(bounds == nil ? 0.61:0.27)))
-                        } else if !day && p.value == nil && !p.unavailable && !p.failed {
-                            g.fill(Path(CGRect(x:x+unit/2,y:base-4,width:1,height:4)),with:.color(.secondary.opacity(0.5)))
-                        }
-                    }
+                    let on = i == selected || (bounds?.overlaps(i*900..<(i+1)*900) ?? false)
+                    p.draw(&g, index:i, count:points.count, unit:unit, base:base, top:top, day:day, on:on, dim:bounds != nil)
                     if day {
                         if !p.label.isEmpty {
                             g.fill(Path(CGRect(x:x,y:base,width:1,height:4)),with:.color(.secondary.opacity(0.5)))
@@ -346,8 +360,14 @@ private struct StripPlot:View {
                     }
                 }
                 g.fill(Path(CGRect(x:0,y:base,width:size.width,height:1)),with:.color(.secondary.opacity(0.3)))
+            }
+            .overlay(alignment:.topLeading) {
+                if let summary {
+                    SummaryHighlight(store:summary,pointed:summary.pointed,points:points,unit:unit,base:base)
+                }
                 if let now {
-                    g.fill(Path(CGRect(x:CGFloat(now)/900*unit,y:1,width:1.5,height:base)),with:.color(.red))
+                    Color.red.frame(width:1.5,height:base).offset(x:CGFloat(now)/900*unit,y:1)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
