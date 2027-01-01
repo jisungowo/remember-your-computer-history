@@ -26,6 +26,18 @@ enum Spans {
         }
         return out
     }
+    /// Concatenate chronological quarters without copying and sorting
+    /// all previous days again. A malformed order still uses the full merge.
+    static func append(_ next: [Span], to out: inout [Span]) {
+        for (i, one) in next.enumerated() where !one.isEmpty {
+            guard let last = out.last, one.lowerBound <= last.upperBound else { out.append(one); continue }
+            guard one.lowerBound >= last.lowerBound else {
+                out = merged(out + next[i...])
+                return
+            }
+            out[out.count - 1] = last.lowerBound..<max(last.upperBound, one.upperBound)
+        }
+    }
     static func both(_ a: [Span], _ b: [Span]) -> [Span] {
         var out = [Span](), i = 0, j = 0
         while i < a.count, j < b.count {
@@ -98,8 +110,8 @@ struct Timeline: Equatable, Sendable {
     }
     /// One that follows on this one.
     mutating func add(_ next: Timeline) {
-        present = Spans.merged(present + next.present)
-        away = Spans.merged(away + next.away)
+        Spans.append(next.present, to: &present)
+        Spans.append(next.away, to: &away)
         for one in next.shown {
             if let last = shown.last, last.front == one.front, last.span.upperBound == one.span.lowerBound { shown[shown.count - 1].span = last.span.lowerBound ..< one.span.upperBound } else { shown.append(one) }
         }

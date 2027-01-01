@@ -97,23 +97,34 @@ extension Statistics {
     /// Any time, up to now: what is kept of it, and the rest from the
     /// records, a day at a time and several at once.
     static func figures(_ live: URL, _ folder: URL, _ span: Range<Int64>, now: Date) -> Figures {
+        report(live, folder, span, now: now).figures
+    }
+
+    /// The chart needs the exact foreground intervals behind the totals,
+    /// not a new disk query for each column. The other readers drop them.
+    static func report(_ live: URL, _ folder: URL, _ span: Range<Int64>, now: Date) -> (figures: Figures, shown: [Timeline.Shown]) {
         let rule = rule(folder), now = Limits.micros(now), store = StatisticsStore(folder: folder)
+        let inventory = store.inventory
         // Nothing was recorded before the first session, however far back that is.
-        let begin = min(max(span.lowerBound, StatisticsStore.start(min(beginning(live) ?? .max / 2, store.beginning ?? .max))), span.upperBound)
+        let begin = min(max(span.lowerBound, StatisticsStore.start(min(beginning(live) ?? .max / 2, inventory.first?.day.lowerBound ?? .max))), span.upperBound)
         var parts = [(span: Range<Int64>, line: Timeline)](), others = [Figures.Other](), bare = [Range<Int64>]()
         if span.lowerBound < begin { parts.append((span.lowerBound ..< begin, Timeline(gaps: [.init(span: span.lowerBound ..< begin, why: .nothing)]))) }
         func blank(_ span: Range<Int64>, _ why: Timeline.Why) { parts.append((span, Timeline(gaps: [.init(span: span, why: why)]))) }
         // One file that cannot be read is said to be so, and is no reason to miss the others.
         var kept = [Range<Int64>]()
-        for day in days([begin ..< span.upperBound]) {
+        let requested = begin..<span.upperBound
+        let files = Dictionary(grouping: inventory.filter { $0.day.overlaps(requested) }, by: \.day)
+        var checked = [StatisticsStore.Quarter]()
+        for (date, entries) in files.sorted(by: { $0.key.lowerBound < $1.key.lowerBound }) {
+            let day = date.clamped(to: requested)
             do {
-                let all = try store.quarters(day), strange = try store.strange(day), complete = whole(all, live)
+                let (all, strange) = try store.contents(day, in: entries)
                 for one in all {
                     let part = one.span.clamped(to: day)
                     kept.append(part)
                     guard let line = one.line else { blank(part, one.state == .deleted ? .deleted : .unreadable); continue }
                     parts.append((part, line.part(part)))
-                    if !complete.contains(one.start) { bare.append(part) }
+                    checked.append(one)
                     guard one.minutes != rule.minutes else { continue }
                     if let last = others.last, last.minutes == one.minutes, last.span.upperBound == part.lowerBound { others[others.count - 1].span = last.span.lowerBound ..< part.upperBound } else { others.append(.init(span: part, minutes: one.minutes)) }
                 }
@@ -128,6 +139,10 @@ extension Statistics {
                 blank(day, .unreadable)
             }
         }
+        // Checking the basis reads the session sidecars. Do that once
+        // across the entire request, including its first and last quarters.
+        let complete = whole(checked, live)
+        for one in checked where !complete.contains(one.start) { bare.append(one.span.clamped(to: requested)) }
         let rest = days(Spans.without([begin ..< span.upperBound].filter { !$0.isEmpty }, Spans.merged(kept)))
         var done = [Made?](repeating: nil, count: rest.count)
         done.withUnsafeMutableBufferPointer { done in
@@ -140,7 +155,7 @@ extension Statistics {
         for part in parts.sorted(by: { $0.span.lowerBound < $1.span.lowerBound }) { line.add(part.line) }
         var out = Figures(line, span, rule: rule)
         (out.others, out.bare, out.unread) = (others, Spans.merged(bare), done.compactMap { $0?.unread }.reduce(Set()) { $0.union($1) }.count)
-        return out
+        return (out, line.shown)
     }
 }
 

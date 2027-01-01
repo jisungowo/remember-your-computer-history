@@ -35,23 +35,35 @@ struct StatisticsStore: Sendable {
     /// The day that a file is about.
     private static func start(of file: URL) -> Int64? { Query.date(String(file.lastPathComponent.dropLast(6)) + "T00:00:00Z").map(Limits.micros) }
 
-    /// The files that there are, the first day first.
-    var files: [URL] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".jsonl") }.sorted().map(folder.appendingPathComponent).filter { Self.start(of: $0) != nil }
+    /// One listing for a request. A later request (especially the check
+    /// immediately before a write) always obtains a fresh directory listing.
+    struct Entry {
+        let file: URL, day: Range<Int64>
     }
-    var beginning: Int64? { files.first.flatMap(Self.start) }
+    var inventory: [Entry] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.filter { $0.hasSuffix(".jsonl") }.sorted().compactMap { name in
+            let file = folder.appendingPathComponent(name)
+            guard let start = Self.start(of: file) else { return nil }
+            return Entry(file: file, day: start..<start + Self.day)
+        }
+    }
+    var files: [URL] { inventory.map(\.file) }
+    var beginning: Int64? { inventory.first?.day.lowerBound }
 
-    private func files(_ span: Range<Int64>) -> [(file: URL, day: Range<Int64>)] {
-        files.compactMap { file in Self.start(of: file).map { (file, $0 ..< $0 + Self.day) } }.filter { $0.day.overlaps(span) }
+    /// Read deletion markers, damaged lines and valid quarters from the
+    /// same bytes. An unplaceable line might cover the entire UTC day.
+    func contents(_ span: Range<Int64>, in entries: [Entry]? = nil) throws -> (quarters: [Quarter], strange: [Range<Int64>]) {
+        var quarters = [Quarter](), strange = [Range<Int64>]()
+        for entry in entries ?? inventory where entry.day.overlaps(span) {
+            let day = try read(entry.file)
+            quarters += day.quarters.filter { $0.span.overlaps(span) }
+            if !day.strange.isEmpty { strange.append(entry.day) }
+        }
+        return (quarters.sorted { $0.start < $1.start }, strange)
     }
 
-    /// In order. Throws where a file is there and cannot be read, which is not the same as none.
-    func quarters(_ span: Range<Int64>) throws -> [Quarter] {
-        try files(span).flatMap { try read($0.file).quarters }.filter { $0.span.overlaps(span) }.sorted { $0.start < $1.start }
-    }
-    /// Days with a line of which nobody knows what time it is about. It can
-    /// be one that the user deleted, so nothing there is made by itself.
-    func strange(_ span: Range<Int64>) throws -> [Range<Int64>] { try files(span).filter { try !read($0.file).strange.isEmpty }.map(\.day) }
+    func quarters(_ span: Range<Int64>) throws -> [Quarter] { try contents(span).quarters }
 
     private func read(_ file: URL) throws -> Day {
         guard let data = try? PrivateFile.read(file) else { throw Unreadable(file: file) }
@@ -198,7 +210,7 @@ extension Statistics {
         for part in days(spans) {
             do {
                 try autoreleasepool {
-                    guard try store.strange(part).isEmpty else { throw StatisticsStore.Unreadable(file: store.folder) }
+                    guard try store.contents(part).strange.isEmpty else { throw StatisticsStore.Unreadable(file: store.folder) }
                     try store.put(quarters(live, part, rule: rule(store.folder)), replacing: false)
                 }
             } catch { problem = problem ?? error }
@@ -304,7 +316,8 @@ extension Statistics {
         /// Looks once more whether all is as it was, and writes, with nobody in between.
         func carryOut(_ store: StatisticsStore, _ live: URL) throws {
             try StatisticsStore.alone {
-                guard try store.quarters(change.span) == seen, try store.strange(change.span) == strange else { throw StatisticsStore.Stale() }
+                let current = try store.contents(change.span)
+                guard current.quarters == seen, current.strange == strange else { throw StatisticsStore.Stale() }
                 if change.action != .delete {
                     guard Statistics.rule(store.folder).minutes == change.minutes, Statistics.whole(puts, live).count == puts.count else { throw StatisticsStore.Stale() }
                 }
@@ -318,7 +331,7 @@ extension Statistics {
         let from = StatisticsStore.start(max(asked.lowerBound, first)), end = StatisticsStore.start(now - 1) + StatisticsStore.quarter
         let span = from ..< max(from, StatisticsStore.start(min(asked.upperBound, now) - 1) + StatisticsStore.quarter)
         var out = Plan(change: Change(action: action, span: span, minutes: rule.minutes))
-        (out.seen, out.strange) = (try store.quarters(span), try store.strange(span))
+        (out.seen, out.strange) = try store.contents(span)
         for day in out.strange {
             // Nobody knows what such a line is about but the day.
             if action != .rule, span.lowerBound <= max(day.lowerBound, first), span.upperBound >= min(day.upperBound, end) { out.cleared.append(day) } else { out.change.strange += 1 }
