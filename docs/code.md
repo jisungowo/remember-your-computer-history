@@ -126,7 +126,7 @@
 
 以上是现有检查的子集。`ui` 和 `refresh` 都包含在 `desktop` 里，`audit` 包含在 `capture` 里。改升级和安装时可以运行 `./check.sh daily-update install package`。组名见 `./check.sh --help`。指定分组只报告这些组的结果。发版前仍跑一次不带参数的完整检查，再用 `App/release.sh` 生成并检验双架构安装包。
 
-常规 Swift 构建和 `./check.sh` 保留全部测试入口。`App/build.sh` 和 `App/release.sh` 编译应用时设置 `MAC_HISTORY_DISTRIBUTION=1`，SwiftPM 会跳过 `DevelopmentChecks` 目录及对应命令，手动发往模型的开发测试也不随包分发。安装前的自检、包内验收和现场诊断仍能运行。`/bin/bash App/release.sh --from` 使用已有程序，适合测试打包流程。
+常规 Swift 构建和 `./check.sh` 保留全部测试入口。`App/build.sh` 和 `App/release.sh` 编译应用时设置 `MAC_HISTORY_DISTRIBUTION=1`，SwiftPM 会跳过 `DevelopmentChecks` 目录及对应命令，手动发往模型的开发测试也不随包分发。安装前的自检、包内验收和现场诊断仍能运行。测试打包流程用 `./check.sh package`。已有调试版可直接用 `/bin/bash App/release.sh --from "$(swift build --show-bin-path)/MacHistory"`。省去 `--from` 和程序路径时，脚本会重新编译双架构发布包。
 
 | 检查 | 位置 |
 |---|---|

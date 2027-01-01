@@ -7,11 +7,16 @@ set -euo pipefail
 export MAC_HISTORY_DISTRIBUTION=1
 umask 022
 app_dir="$(cd "$(dirname "$0")" && pwd -P)" from=""
-if [[ "${1:-}" == --from ]]; then from="$2"; shift 2; fi
-if (( $# > 1 )); then
-    echo "用法：App/release.sh [已有输出目录]" >&2
-    exit 2
+release_usage() {
+    echo "用法为 /bin/bash App/release.sh [--from 已编译的可执行文件] [已有输出目录]"
+}
+if [[ "${1:-}" == --help ]]; then release_usage; exit 0; fi
+if [[ "${1:-}" == --from ]]; then
+    if [[ ! -f "${2:-}" || ! -x "${2:-}" ]]; then release_usage >&2; exit 2; fi
+    from="$2"
+    shift 2
 fi
+if (( $# > 1 )); then release_usage >&2; exit 2; fi
 output="${1:-$(mktemp -d /private/tmp/ch-release.XXXXXXXX)}"
 output="$(cd "$output" && pwd -P)"
 zip="$output/Mac-History.zip"
