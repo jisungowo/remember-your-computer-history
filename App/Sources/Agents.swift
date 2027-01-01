@@ -234,12 +234,14 @@ struct Agents: Sendable {
         return hint(in: file)
     }
     private func hint(in file: URL) -> Found {
-        do {
-            guard let text = try OthersFiles.read(file) else { return .nothing }
-            if OthersFiles.lines(text).contains(where: { Self.sentences.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) { return .ours }
-            // The user speaks of it in other words, or has changed the sentence.
-            return text.contains("mac_history_") || text.contains("mac-history") ? .other : .nothing
-        } catch { return .unclear }
+        do { return Self.hint(in: try OthersFiles.read(file)) }
+        catch { return .unclear }
+    }
+    private static func hint(in text: String?) -> Found {
+        guard let text else { return .nothing }
+        if OthersFiles.lines(text).contains(where: { sentences.contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) { return .ours }
+        // The user speaks of it in other words, or has changed the sentence.
+        return text.contains("mac_history_") || text.contains("mac-history") ? .other : .nothing
     }
 
     // MARK: Who there is
@@ -411,13 +413,22 @@ struct Agents: Sendable {
     /// The sentence alone. `expected`: the file that the user was told of.
     func addHint(_ agent: Agent, to expected: String? = nil) -> Report {
         var out = Report()
-        if hint(of: agent) == .unclear { out.left.append(englishReceipts ? "\(agent.receiptName): Couldn’t read \(hintFile(agent)). No reminder was added." : "\(agent.name)：\(hintFile(agent)) 读不了，那句提示没有加。") }
-        guard hint(of: agent) == .nothing, let file = instructions(agent) else { return out }
-        guard expected == nil || expected == short(file) else {
-            out.left.append(englishReceipts ? "\(agent.receiptName): The instructions moved from \(expected!) to \(short(file)). No reminder was added. Review and try again." : "\(agent.name)：它现在读的是 \(short(file))，不是刚才说的 \(expected!)，没有加。要加的话再选一次。")
-            return out
+        guard let file = instructions(agent) else { return out }
+        // A queued request may follow a disconnect. Recheck just before
+        // touching the instructions and edit the very text we verified.
+        guard connected(agent) else {
+            return Report(left: [englishReceipts ? "\(agent.receiptName): No active connection. No reminder was added." : "\(agent.name) 当前未接入，没有加提示。"])
         }
-        let old = try? OthersFiles.read(file), link = isLink(file)
+        let old: String?
+        do { old = try OthersFiles.read(file) }
+        catch {
+            return Report(left: [englishReceipts ? "\(agent.receiptName): Couldn’t read \(short(file)). No reminder was added." : "\(agent.name)：\(short(file)) 读不了，那句提示没有加。"])
+        }
+        guard Self.hint(in: old) == .nothing else { return out }
+        if let expected, expected != short(file) {
+            return Report(left: [englishReceipts ? "\(agent.receiptName): The instructions moved from \(expected) to \(short(file)). No reminder was added. Review and try again." : "\(agent.name)：它现在读的是 \(short(file))，不是刚才说的 \(expected)，没有加。要加的话再选一次。"])
+        }
+        let link = isLink(file)
         if (try? OthersFiles.write(OthersFiles.adding(Self.sentences[0], to: old ?? ""), to: file)) != nil {
             keep { kept in
                 kept.declined.remove(agent.rawValue)

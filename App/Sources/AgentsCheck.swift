@@ -321,6 +321,10 @@ private func checkOthers(_ parent: URL, _ require: (Bool, String) throws -> Void
     chmod(file(".pi/agent/AGENTS.override.md").path, 0o600)
     agents.keep { $0.declined = ["pi"] }
     try require(agents.connect(.pi).said.contains { $0.contains("没有加") } && text(".pi/agent/AGENTS.override.md") == "special\n" && agents.addHint(.pi).left.isEmpty && text(".pi/agent/AGENTS.override.md") == "special\n" + sentence + "\n", "who said no to it is not overruled, and can still choose it")
+    let queued = agents.hintFile(.pi)
+    _ = agents.disconnect(.pi)
+    try require(!agents.connected(.pi) && !agents.addHint(.pi, to: queued).left.isEmpty &&
+                text(".pi/agent/AGENTS.override.md") == "special\n", "a queued reminder cannot recreate instructions after disconnection")
     // A link to a file that is not there yet.
     agents = fresh()
     try files.createDirectory(at: file(".cursor"), withIntermediateDirectories: true)
