@@ -92,6 +92,7 @@ private struct AssistantAccess: View {
         self.seen = seen
         proposal = Agents.proposal(catalog, chosen: seen.chosen, keeping: proposal, without: refused)
         feedback.retry = feedback.retry.filter { agent, connect in catalog.contains { $0.agent == agent && $0.state == (connect ? .off : .on) } }
+        feedback.reopen.removeAll { agent in !catalog.contains { $0.agent == agent && $0.state == .on } }
     }
     /// What is on this Mac and in the settings of others is looked up aside.
     /// What was found last time is shown until then.
@@ -133,12 +134,13 @@ private struct AssistantAccess: View {
                     feedback.left.append(L("无法保存这次选择，请再试一次。", "Couldn’t save your choice. Try again."))
                 }
             }
+            var reopen = [Agent]()
             for (agent, connect) in requested {
-                let actual = catalog.first { $0.agent == agent }?.state
-                if actual == (connect ? .off : .on) { feedback.retry[agent] = connect }
-                else { feedback.retry[agent] = nil }
+                let actual = result.catalog.first { $0.agent == agent }?.state
+                feedback.retry[agent] = actual == (connect ? .off : .on) ? connect : nil
+                if connect && agent.restarts && actual == .on { reopen.append(agent) }
             }
-            feedback.reopen = requested.keys.filter { agent in agent.restarts && catalog.contains { $0.agent == agent && $0.state == .on } }.sorted { $0.title < $1.title }
+            feedback.reopen = reopen.sorted { $0.title < $1.title }
             live.assistantEdits.busy = false
             live.changedOutside()
             if initial && first && visible && feedback.left.isEmpty && feedback.retry.isEmpty { done?() }
@@ -299,9 +301,12 @@ private struct OtherAssistants: View {
 /// The one thing only the user can do.
 struct ReopenNote: View {
     let agents: [Agent]
-    var body: some View {
+    var message: String {
         let names = isEnglish ? agents.map(\.title).formatted(.list(type: .and).locale(interfaceLocale)) : agents.map(\.title).joined(separator: "、")
-        Text(L("\(names) 要重新打开一次才能查。", "Reopen \(names) to start searching."))
+        return L("\(names) 要重新打开一次才能查。", "Reopen \(names) to start searching.")
+    }
+    var body: some View {
+        Text(message)
             .font(Look.meta).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }

@@ -302,6 +302,31 @@ func checkSetup(in parent: URL) async throws {
                        "the current tab shows the final checkbox and any retry in \(language)")
                 let retained = try await showsOthers(true)
                 expect(retained && probes.listings == previous + (english ? 1 : 2), "edit completion preserves the open list in \(language)")
+
+                if !english {
+                    // A failed disconnect leaves the assistant connected, but
+                    // the user did not ask to reopen it to start searching.
+                    let path = home.appendingPathComponent(".cursor").path
+                    let before = live.outside
+                    guard agents.connected(.cursor), chmod(path, 0o500) == 0 else { throw PrivateFile.invalid }
+                    defer { chmod(path, 0o700) }
+                    guard press(view, Agent.cursor.name) else { throw PrivateFile.invalid }
+                    try await wait {
+                        view.layoutSubtreeIfNeeded()
+                        return live.outside != before && checkbox(view, Agent.cursor.name)?.enabled == true
+                    }
+                    let text = words(view)
+                    expect(checkbox(view, Agent.cursor.name)?.checked == true && text.contains(Words.provider.retry)
+                           && !text.contains(ReopenNote(agents: [.cursor]).message),
+                           "an unsuccessful disconnect offers retry without telling the user to reopen the assistant")
+                    guard chmod(path, 0o700) == 0, press(view, Words.provider.retry) else { throw PrivateFile.invalid }
+                    try await wait {
+                        view.layoutSubtreeIfNeeded()
+                        return checkbox(view, Agent.cursor.name)?.checked == false && !live.assistantEdits.busy
+                    }
+                    expect(!agents.connected(.cursor) && !words(view).contains(Words.provider.retry),
+                           "retrying a failed disconnect removes the connection and its retry action")
+                }
                 continue
             }
             if tab == .recording {
