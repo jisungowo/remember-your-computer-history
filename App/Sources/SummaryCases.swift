@@ -46,7 +46,9 @@ private final class Case {
         try PrivateFile.create(Data(rows.map { $0 + "\n" }.joined().utf8), at: at)
         return at
     }
+    /// Helper
     static func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: "2026-01-" + text + ":00Z")! }
+    /// Helper
     static func row(_ time: String, _ word: String = "Save", until seconds: Int = 0) -> String {
         #"{"id":1,"kind":"mouse.click","timestamp":"2026-01-\#(time):00Z","observed":{"at":"2026-01-\#(time):00Z","tick":0,"until":\#(seconds * 1_000_000)},"app":{"bundleIdentifier":"example.A"},"mouse":{"target":{"role":"AXButton","title":"\#(word)"}}}"#
     }
