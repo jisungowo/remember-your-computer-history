@@ -215,9 +215,8 @@ final class PressPins: @unchecked Sendable {
         var isPoint: Bool { if case .point = self { return true } else { return false } }
     }
     private final class Entry: @unchecked Sendable {
-        let done = DispatchGroup()
+        let done = PressHandoff.Completion()
         var pin: PressPin?
-        init() { done.enter() }
     }
     private struct Press {
         let app: AppInfo?
@@ -280,6 +279,7 @@ final class PressPins: @unchecked Sendable {
     private let report: @MainActor @Sendable (PinCheck) -> Void
     private let pasting: @MainActor @Sendable () -> Void
     private let lock = NSLock()
+    private let handoff = PressHandoff()
     private var entries: [UInt64: Entry] = [:]
     private var order: [UInt64] = []
     private var finished: [PinnedAction] = []
@@ -386,6 +386,7 @@ final class PressPins: @unchecked Sendable {
             order.removeAll()
             finished.removeAll()
         }
+        handoff.stop()
         for tap in taps.values { tap.remove() }
         taps.removeAll()
         session?()
@@ -396,11 +397,16 @@ final class PressPins: @unchecked Sendable {
     /// the open typed runs. Waits briefly for readings already under way.
     @MainActor
     func take(closing: Bool = false, waiting: Bool = false) -> [PinnedAction] {
-        if closing || waiting, let work {
-            let group = DispatchGroup()
-            // Behind whatever has arrived.
-            gate?.async(group: group) { [self] in work.async(group: group) { [self] in if closing { closeRuns(); closeScrolls() } } }
-            _ = group.wait(timeout: .now() + .milliseconds(200))
+        if closing || waiting, let work, let gate {
+            let done = PressHandoff.Completion()
+            // Behind whatever has arrived on both queues.
+            gate.async { [self] in
+                work.async { [self] in
+                    if closing { closeRuns(); closeScrolls() }
+                    handoff.finish(done)
+                }
+            }
+            _ = handoff.wait(for: done, until: .now() + .milliseconds(200))
         } else if closing { closeRuns(); closeScrolls() }
         return lock.withLock {
             defer { finished.removeAll() }
@@ -433,8 +439,8 @@ final class PressPins: @unchecked Sendable {
     @MainActor
     func pin(for stamp: UInt64) -> PressPin? {
         guard let entry = lock.withLock({ entries[stamp] }),
-              entry.done.wait(timeout: .now() + .milliseconds(400)) == .success else { return nil }
-        return lock.withLock { entry.pin }
+              handoff.wait(for: entry.done, until: .now() + .milliseconds(400)) else { return nil }
+        return lock.withLock { stopped ? nil : entry.pin }
     }
 
     private func note(_ check: PinCheck) {
@@ -931,7 +937,7 @@ final class PressPins: @unchecked Sendable {
         }
         guard accepted else { return }
         queue { [self, entry] in
-            defer { entry?.done.leave() }
+            defer { if let entry { handoff.finish(entry.done) } }
             guard active else { return }
             if let entry { press(sample, button: button, app: app, entry: entry) }
             else { release(sample, button: button, app: app) }
@@ -1015,16 +1021,10 @@ final class PressPins: @unchecked Sendable {
         guard work != nil else { return processAt(point) }
         if windows.first?.pid == getpid() { return getpid() }
         guard windows.contains(where: { $0.pid == getpid() || $0.layer == Self.bar }) else { return processAt(point) }
-        final class Answer: @unchecked Sendable { var pid: pid_t? }
-        let answer = Answer(), done = DispatchSemaphore(value: 0)
-        let limit = DispatchTime.now() + 1
-        DispatchQueue.main.async { [weak self] in
-            defer { done.signal() }
-            guard let self, self.active, DispatchTime.now() < limit else { return }
-            answer.pid = self.processAt(point)
+        return handoff.owner { [weak self] in
+            guard let self, self.active else { return nil }
+            return self.processAt(point)
         }
-        // The main thread can wait for this queue as well, though never for long.
-        return done.wait(timeout: limit) == .success ? answer.pid : nil
     }
 
     private static func process(at point: CGPoint) -> pid_t? {

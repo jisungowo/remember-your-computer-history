@@ -161,6 +161,8 @@ func receiverChecks(_ app: FixtureApplication) throws {
             try check("\(name): asked on the right thread, \(asked.main)", main == nil ? asked.main.isEmpty : asked.main.count == 2 && asked.main.allSatisfy { $0 == main })
         }
 
+        try overlappingPressChecks()
+        try interruptedPressChecks()
         try retiredPressChecks()
 
         // The control does not name its window, but hangs in one, which is not the one in front.
@@ -326,6 +328,52 @@ func unreadChecks(_ app: FixtureApplication) throws {
         try check("a window that is left out is not read on purpose, which is no failure", session.unread == nil)
         try session.stop()
     }
+}
+
+/// Spec: capture.md 共同字段, 排除
+/// Mechanism: the regular observer can ask for the result of a background
+/// hit test while that hit test needs the main thread to consult AppKit.
+@MainActor
+private func overlappingPressChecks() throws {
+    let config = CaptureConfiguration(bundleIdentifiers: [bundle], recordActions: true, settlesBursts: true)
+    let calls = OSAllocatedUnfairLock(initialState: [Bool]())
+    let reader = PressPins(policy: .init(configuration: config, titles: TitlePolicy(exclusions: [], browsersOnly: true)),
+                           ready: {}, report: { _ in })
+    defer { reader.stop() }
+    // Another window overlaps the recorder. The point belongs to an
+    // excluded process, so only a negative answer may reach the observer.
+    reader.windowsAt = { _ in [(1, 0, 1), (getpid(), 0, 2)] }
+    reader.processAt = { _ in calls.withLock { $0.append(Thread.isMainThread) }; return 1 }
+    let event = try mouseValue(.leftMouseDown)
+    reader.receive(.leftMouseDown, event, app: nil)
+    let pin = reader.pin(for: event.timestamp)
+    let atPress = calls.withLock { $0 }
+    reader.receive(.leftMouseDown, try mouseValue(.leftMouseDown), app: nil)
+    _ = reader.take(closing: true)
+    let atClose = calls.withLock { $0 }
+    settle(0.04)
+    try check("a press over the recorder still has its exclusion at mouse down",
+              pin?.unnamed == true && pin?.missing.isEmpty == true && atPress == [true])
+    try check("closing drains the last lookup on the main thread and no lookup runs twice",
+              atClose == [true, true] && calls.withLock { $0 } == atClose)
+}
+
+/// A main-thread ownership check can deliver a change of state. Ending
+/// capture during the final lookup must win over the original pause.
+/// Spec: capture.md 排除
+@MainActor
+private func interruptedPressChecks() throws {
+    let sink = Sink(), session = daily(sink)
+    try session.start(pollingInterval: nil)
+    let send = try session.watchOwnSessionPress(queued: true, windows: { [1, getpid()] }) { _ in
+        MainActor.assumeIsolated { try? session.stop() }
+        return 1
+    }
+    send(.leftMouseDown, try mouseValue(.leftMouseDown))
+    session.pause()
+    settle(0.04)
+    try check("stopping from an ownership check cannot be undone by a pending pause",
+              session.status.state == .stopped && sink.rows("session.ended").count == 1 && sink.rows("mouse.click").isEmpty)
 }
 
 /// The first window lookup is already in progress when capture pauses.

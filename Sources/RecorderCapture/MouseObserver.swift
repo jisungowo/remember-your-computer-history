@@ -469,7 +469,13 @@ final class MouseObserver {
         switch type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             reset()
+            let generation = registration.generation
             let pin = inactive == nil ? pinned?(stamp) : nil
+            // Resolving ownership can reenter AppKit and retire this tap.
+            guard registration.accepts(targetPID: facts.target, generation: generation) else {
+                registration.countStale(generation)
+                return
+            }
             let hit: (element: AXUIElement, window: AXUIElement, allowed: Bool, button: Bool)
             if let pin {
                 // Already read at the press, with its title and site
@@ -484,6 +490,10 @@ final class MouseObserver {
                       let live = try? SystemNode.hit(allowed: allowed, app: app, window: scope, at: point, ownWindow: ownWindow,
                                                      inactive: inactive, allowsTitle: { allowsTitle($0, app) }) else {
                     registration.count(.downMiss)
+                    return
+                }
+                guard registration.accepts(targetPID: facts.target, generation: generation) else {
+                    registration.countStale(generation)
                     return
                 }
                 hit = live

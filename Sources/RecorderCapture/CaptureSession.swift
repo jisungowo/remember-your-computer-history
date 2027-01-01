@@ -357,8 +357,14 @@ public final class CaptureSession {
     }
 
     public func pause() {
-        guard active else { return }
-        if !writing { settlePinned(all: true, closing: true); try? endRepeats() }
+        guard active, !stopping else { return }
+        let started = revision
+        if !writing {
+            settlePinned(all: true, closing: true)
+            guard started == revision else { return }
+            try? endRepeats()
+            guard started == revision else { return }
+        }
         stopPins()
         revision &+= 1
         status.state = .paused
@@ -580,8 +586,11 @@ public final class CaptureSession {
             try nobodyInFront(at: time, certain: AppInfo.otherInFront(in: configuration))
             return
         }
-        if event != nil { settleTyped() }
-        if let event, event.pid != app.pid || event.window != windowKey { return }
+        if let event {
+            let started = revision
+            settleTyped()
+            guard started == revision, collecting, event.pid == app.pid, event.window == windowKey else { return }
+        }
         outcome = .cancelled
         try observe(app: app, action: event?.action, localWindow: ownWindow, selectionNotice: selectionNotice,
                     events: event?.events ?? [], at: time, mouseResult: event == nil ? nil : { outcome = $0 }) {
@@ -1631,14 +1640,18 @@ public final class CaptureSession {
 
     private func collectPinned(closing: Bool = false, waiting: Bool = false) {
         guard let pins else { return }
-        pinnedQueue += pins.take(closing: closing, waiting: waiting)
+        // An AppKit ownership check during take can retire the reader.
+        let ready = pins.take(closing: closing, waiting: waiting)
+        guard self.pins === pins else { return }
+        pinnedQueue += ready
         schedulePinned()
     }
 
     /// A typed run precedes the press or command that closed it.
     private func settleTyped() {
-        guard configuration.recordKeyboardText, pins != nil else { return }
+        guard configuration.recordKeyboardText, let pins else { return }
         collectPinned(waiting: true)
+        guard self.pins === pins else { return }
         settlePinned(textOnly: true)
     }
 
@@ -1659,8 +1672,9 @@ public final class CaptureSession {
     /// gestures that belong elsewhere and can no longer be matched there.
     private func settlePinned(all: Bool = false, textOnly: Bool = false, closing: Bool = false,
                               before window: WindowKey? = nil) {
+        let started = revision
         collectPinned(closing: closing)
-        guard !pinnedQueue.isEmpty, collecting else { return }
+        guard started == revision, !pinnedQueue.isEmpty, collecting else { return }
         let ready = pinnedQueue.filter {
             textOnly ? $0.isText : all || ($0.pin.window.map(WindowKey.system) != window)
         }
@@ -1668,7 +1682,7 @@ public final class CaptureSession {
         defer { schedulePinned() }
         pinnedQueue.removeAll { action in ready.contains { $0.stamp == action.stamp } }
         for action in ready {
-            guard collecting else { return }
+            guard started == revision, collecting else { return }
             // The reading itself checked the title, the site and the control.
             // The review adds password fields elsewhere in the window, which
             // do not withhold it here.
