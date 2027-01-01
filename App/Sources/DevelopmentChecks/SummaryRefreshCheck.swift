@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 func denseDay(_ place: URL) async throws -> [String] {
     let folder = place.appendingPathComponent("Mac History/Data.noindex/Memory/resources")
+    let compact = (1...6).map { "example.Compact\($0)" }
     let many = (1...28).map { "example.Application\($0)" }
     let at = try Reading(place) { _ in
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -14,7 +15,8 @@ func denseDay(_ place: URL) async throws -> [String] {
             let start = HistoryDay.start(-2, 7 * 3600 + index * 900)
             let summary = String(repeating: "You compared both reports, checked the figures and marked the differences. ", count: index == 46 ? 7 : 1)
             let detail = index == 5 || index == 47 ? String(repeating: "\nCompare the two reports.", count: 72) : ""
-            let apps = index == 47 ? many.joined(separator: ", ") : "com.apple.finder, com.apple.Safari"
+            let names = index == 47 ? many : (index == 46 ? compact : ["com.apple.finder", "com.apple.Safari"])
+            let apps = names.joined(separator: ", ")
             let text = "---\ntitle: Check \(index)\ndescription: \(summary)\napplications: [\(apps)]\n---\nSection \(index)\(detail)"
             try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, start)))
         }
@@ -28,9 +30,10 @@ func denseDay(_ place: URL) async throws -> [String] {
     try await at.until { store.shown.count == 48 && words(view).contains(Words.summaries.showMore) }
     guard store.shown.count == 48 else { throw PrivateFile.invalid }
     let appNames = words(view)
-    at.expect(appNames.contains(Words.summaries.viewCountApps(count: 2)) &&
-              appNames.contains(Words.summaries.viewCountApps(count: many.count)) &&
-              appNames.contains(many.map(App.name).joined(separator: Words.catchup.separator)),
+    at.expect([compact, many].allSatisfy { list in
+        appNames.contains(Words.summaries.viewCountApps(count: list.count)) &&
+            appNames.contains(list.map(App.name).joined(separator: Words.catchup.separator))
+    },
               "summaries: compact and scrolling icon lists name their apps even beyond the right edge")
     // Simulate a local day boundary with exactly the same files. The
     // heading list and the statistics strip must agree about the new day.
@@ -187,11 +190,12 @@ private func narrowDay(_ at: Reading) async throws {
     try await at.ready(visible)
     let key = "intro/" + note.id
     let before = store.rowFrames[note.id]?.height ?? 0
-    store.openParts.insert(key)
-    try await at.ready { (store.rowFrames[note.id]?.height ?? 0) > before + 30 }
+    guard let view = at.window.contentView else { throw PrivateFile.invalid }
+    let didOpen = press(view, Words.summaries.showMore)
+    try await at.ready { store.openParts.contains(key) && (store.rowFrames[note.id]?.height ?? 0) > before + 30 }
     let expanded = store.rowFrames[note.id]?.height ?? 0
     let depth = at.depth(note.id) ?? -999
-    at.expect(visible() && before > 0 && expanded > before + 30,
+    at.expect(didOpen && visible() && before > 0 && expanded > before + 30,
               "summaries: expanding a later row keeps it in view in a narrow window")
     store.openNote(updated)
     try await at.ready { store.reading.document != nil && store.scroller != nil }
@@ -204,8 +208,8 @@ private func narrowDay(_ at: Reading) async throws {
     at.expect(visible() && abs((at.depth(note.id) ?? -999) - depth) < 1 &&
               store.openParts.contains(key) && resized < expanded,
               "summaries: returning after resize keeps the expanded row in place")
-    store.openParts.remove(key)
-    try await at.pass(0.16)
+    let didClose = press(view, Words.summaries.showLess)
+    try await at.ready { !store.openParts.contains(key) }
     at.window.setContentSize(NSSize(width:460, height:480))
     func restored() -> Bool {
         abs((store.rowFrames[note.id]?.height ?? 0) - before) < 1 &&
@@ -213,7 +217,7 @@ private func narrowDay(_ at: Reading) async throws {
     }
     try await at.until(restored)
     try await at.pass(0.16)
-    at.expect(restored(), "summaries: the next resize keeps the row in place at its narrow height")
+    at.expect(didClose && restored(), "summaries: the next resize keeps the row in place at its narrow height")
     at.window.setContentSize(NSSize(width:480, height:600))
 }
 
