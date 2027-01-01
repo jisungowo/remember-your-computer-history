@@ -55,6 +55,17 @@ private final class Home {
         let app = place.home.appendingPathComponent("Build \(build) \(UUID().uuidString.prefix(4)).app"), program = InstallPlace.program(app)
         try FileManager.default.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: Bundle.main.executableURL!, to: program)
+        // The source-built candidate must work after the release build tree is gone.
+        let resources = app.appendingPathComponent("Contents/Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Agent")
+        for name in ["Summarizer", "WorkItems", "SuggestionDecision", "Everywhere"] {
+            let file = name + ".md"
+            let from = Bundle.main.bundleURL.pathExtension == "app"
+                ? Bundle.main.bundleURL.appendingPathComponent("Contents/Resources").appendingPathComponent(file)
+                : source.appendingPathComponent(file)
+            try FileManager.default.copyItem(at: from, to: resources.appendingPathComponent(file))
+        }
         let info: [String: Any] = ["CFBundleIdentifier": Signing.bundle, "CFBundleExecutable": "MacHistory", "CFBundleShortVersionString": "1.\(build).0", "CFBundleVersion": String(build), "LSUIElement": true]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
         if signed { try signing.sign(app) }

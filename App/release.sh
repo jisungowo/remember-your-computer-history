@@ -14,8 +14,8 @@ fi
 output="${1:-$(mktemp -d /private/tmp/ch-release.XXXXXXXX)}"
 output="$(cd "$output" && pwd -P)"
 zip="$output/Mac-History.zip"
-if [[ -e "$zip" ]]; then
-    echo "$zip 已存在，请换一个空目录。" >&2
+if [[ -e "$zip" || -L "$zip" || -e "$zip.sha256" || -L "$zip.sha256" ]]; then
+    echo "目标压缩包或校验文件已存在，请换一个空目录。" >&2
     exit 1
 fi
 scratch="$(mktemp -d /private/tmp/ch-package.XXXXXXXX)"
@@ -38,20 +38,29 @@ if [[ -n "$from" ]]; then cp "$from" "$program"; else
     lipo -create "${programs[@]}" -output "$program"
     strip -x "$program" 2>/dev/null
     lipo "$program" -verify_arch arm64 x86_64
+    # Exercise only the files that ship. A missing resource must not fall
+    # back to the compiler's source location during the package check.
+    mv "$scratch/source" "$scratch/build-source"
 fi
 bundle="$scratch/Mac History.app"
 /bin/bash "$app_dir/assemble.sh" "$program" "$bundle"
 codesign --force --sign - --timestamp=none "$bundle" 2>/dev/null
 codesign --verify --deep --strict "$bundle"
-if [[ -z "$from" ]] && LC_ALL=C grep -rlF -e "$HOME" -e "$(id -un)" -e "$(scutil --get LocalHostName 2>/dev/null || hostname -s)" "$bundle" >&2; then
-    echo "包里有这台 Mac 的用户名、主目录或电脑名，没有打出来。" >&2
-    exit 1
+if [[ -z "$from" ]]; then
+    if LC_ALL=C grep -rlF -e "$HOME" -e "$(id -un)" -e "$(scutil --get LocalHostName 2>/dev/null || hostname -s)" "$bundle" >&2; then
+        echo "包里有这台 Mac 的用户名、主目录或电脑名，没有打出来。" >&2
+        exit 1
+    elif [[ $? != 1 ]]; then
+        echo "无法检查包里有没有本机信息，已停止打包。" >&2
+        exit 1
+    fi
 fi
 ditto -c -k --norsrc --noextattr --noacl --keepParent "$bundle" "$scratch/Mac-History.zip"
 
 # The very file that goes out, as somebody would get it.
 ditto -x -k "$scratch/Mac-History.zip" "$trial"
 (cd "$trial" && "$trial/Mac History.app/Contents/MacOS/MacHistory" --check-session package) >&2
+(cd "$scratch" && shasum -a 256 Mac-History.zip > Mac-History.zip.sha256)
 mv "$scratch/Mac-History.zip" "$zip"
-(cd "$output" && shasum -a 256 Mac-History.zip > Mac-History.zip.sha256)
+mv "$scratch/Mac-History.zip.sha256" "$zip.sha256"
 printf '%s\n' "$zip"
