@@ -2,42 +2,6 @@ import Combine
 import Foundation
 import RecorderStore
 
-/// A time in which every finished window gets a summary without a further
-/// word: summaries were on, or the user asked for all of it.
-struct SummarySpan: Equatable {
-    let from: Date
-    /// Nil as long as they are on.
-    var to: Date?
-    var asked = false
-
-    /// A window counts as part of it if it ended while they were on.
-    func holds(_ window: Range<Date>) -> Bool {
-        from < window.upperBound && to.map { window.upperBound <= $0 } != false
-    }
-
-    /// One in a line.
-    static func read(_ text: String) -> [SummarySpan] {
-        text.split(separator: "\n").compactMap { line in
-            let words = line.split(separator: " ").map(String.init), times = words.prefix(2).map { ISO8601DateFormatter().date(from: $0) }
-            guard let first = times.first, let from = first, !times.contains(nil) else { return nil }
-            return SummarySpan(from: from, to: times.count == 2 ? times[1] : nil, asked: words.count == 3 && words[2] == "asked")
-        }
-    }
-    static func text(_ spans: [SummarySpan]) -> String {
-        spans.map { ([SummaryInput.stamp($0.from)] + ($0.to.map { [SummaryInput.stamp($0)] } ?? []) + ($0.asked ? ["asked"] : [])).joined(separator: " ") + "\n" }.joined()
-    }
-}
-
-/// A window whose summary the user deleted. It is not written on its own any
-/// more. Only the user has it written again.
-struct LeftOut: Codable, Equatable {
-    let level: SummaryLevel
-    let from, to: Date
-    func covers(_ level: SummaryLevel, _ window: Range<Date>) -> Bool {
-        self.level == level && window.lowerBound < to && window.upperBound > from
-    }
-}
-
 /// Writes a summary of every finished quarter of an hour with activity, and
 /// one of every finished quarter of a day. Nothing is kept in memory that matters: each
 /// pass looks at the files, so a restart continues where it stopped.
@@ -524,13 +488,6 @@ final class Summaries: ObservableObject {
         tick()
     }
 
-    /// Windows that nobody writes unless the user asks for it.
-    struct Missing: Equatable, Sendable {
-        /// The whole windows that are in the time that was named, or touch it.
-        let from, to: Date
-        var short = [Date](), long = [Date]()
-        var isEmpty: Bool { short.isEmpty && long.isEmpty }
-    }
     /// By the records themselves, as they are looked for when they are written.
     /// Nil if it cannot be told.
     func missing(_ from: Date, _ to: Date) async -> Missing? {
@@ -538,24 +495,6 @@ final class Summaries: ObservableObject {
         let live = live, resources = resources, activity = activity, now = clock(), empty = empty
         return await Task.detached { Self.missing(from, to, live: live, resources: resources, spans: spans, leftOut: leftOut, empty: empty, now: now, activity: activity) }.value
     }
-    nonisolated static func missing(_ from: Date, _ to: Date, live: URL, resources: URL, spans: [SummarySpan], leftOut: [LeftOut], empty: Set<Date> = [], now: Date, activity: SummaryActivity) -> Missing {
-        let begin = from < Date(timeIntervalSince1970: 0) ? from : SummaryLevel.short.start(from), last = SummaryLevel.short.start(min(to, now))
-        let end = last < min(to, now) ? min(SummaryLevel.short.end(last), SummaryLevel.short.start(now)) : last
-        guard begin < end else { return Missing(from: begin, to: max(begin, end)) }
-        let asked = [SummarySpan(from: begin, to: end, asked: true)]
-        func due(_ spans: [SummarySpan]) -> Due { Self.due(live: live, resources: resources, spans: spans, now: now, leftOut: leftOut, empty: empty, activity: activity) }
-        let all = due(spans + asked), own = due(spans)
-        let short = all.short.filter { !own.short.contains($0) }, files = SummaryFile.list(resources)
-        // A long one that is there once its short ones are.
-        let whole = Set(short.map { SummaryLevel.long.start($0) } + all.long.map(\.start)).filter { start in
-            let window = SummaryLevel.long.window(start)
-            return !own.long.contains { $0.start == start } && !files.contains { $0.level == .long && $0.start == start } && asked[0].holds(window) && now >= window.upperBound.addingTimeInterval(settling) &&
-                !spans.contains { $0.holds(window) } && !leftOut.contains { $0.covers(.long, window) }
-        }
-        let ends = short.map { SummaryLevel.short.end($0) } + whole.map { SummaryLevel.long.end($0) }
-        return Missing(from: begin < Date(timeIntervalSince1970: 0) ? (short + whole).min() ?? begin : begin, to: ends.max() ?? end, short: short, long: whole.sorted())
-    }
-
     /// About how many there are from before, by the names of the files and by
     /// what was copied. Some turn out to have no activity. Worked out aside.
     func roughly() -> @Sendable () -> Int {
@@ -623,63 +562,6 @@ final class Summaries: ObservableObject {
             }
         }
         return out
-    }
-
-    enum Job: Sendable {
-        case short(Date), long(Date, end: Date, [SummaryFile])
-        var level: SummaryLevel { if case .short = self { return .short } else { return .long } }
-        var start: Date { switch self { case .short(let start), .long(let start, _, _): return start } }
-        var window: Range<Date> { if case .long(let start, let end, _) = self { return start ..< end } else { return SummaryLevel.short.window(start) } }
-        var key: String { level.rawValue + " " + SummaryInput.stamp(start) }
-    }
-
-    /// The last rows of a window can still be on their way.
-    private nonisolated static let settling = 60.0
-
-    /// All that is over and has to be written, the oldest first, whether or not it is its turn.
-    struct Due: Sendable {
-        var short = [Date]()
-        var long = [Job]()
-    }
-    nonisolated static func due(live: URL, resources: URL, spans: [SummarySpan], held: Bool = false, now: Date, leftOut: [LeftOut] = [], empty: Set<Date> = [], activity: SummaryActivity) -> Due {
-        let files = SummaryFile.list(resources), long = SummaryFile.Longs(files), parts = files.filter { $0.level != .long }
-        let done = Set(parts.map(\.start))
-        func over(_ level: SummaryLevel, _ window: Range<Date>) -> Bool { now >= window.upperBound.addingTimeInterval(settling) && !leftOut.contains { $0.covers(level, window) } }
-        func wanted(_ level: SummaryLevel, _ window: Range<Date>) -> Bool {
-            guard over(level, window) else { return false }
-            return spans.contains { ($0.asked || !held) && $0.holds(window) }
-        }
-        let seen = activity.windows(live, now: now) { !done.contains($0) && !empty.contains($0) && wanted(.short, SummaryLevel.short.window($0)) }, away = activity.away(live, seen)
-        var out = Due(short: seen.filter { !away.contains($0) })
-        func within(_ window: Range<Date>) -> [SummaryFile] { parts.filter { window.contains($0.start) } }
-        // After a change of the time zone the same time is in other windows.
-        for start in Set(parts.filter { long.around($0).isEmpty }.map { SummaryLevel.long.start($0.start) }) {
-            let window = SummaryLevel.long.window(start)
-            if wanted(.long, window) { out.long.append(.long(start, end: window.upperBound, within(window))) }
-        }
-        // One that was written before a short one inside of it was there is written once more, with it.
-        var late = Set<String>()
-        for part in parts {
-            let around = long.around(part)
-            guard let one = around.first, !around.contains(where: { $0.holds(part) }), late.insert(one.id).inserted else { continue }
-            let window = one.start ..< one.end
-            if over(.long, window), !held || spans.contains(where: { $0.asked && $0.holds(window) }) { out.long.append(.long(one.start, end: one.end, within(window))) }
-        }
-        out.long.sort { $0.start < $1.start }
-        return out
-    }
-
-    /// The latest first, so that what was left behind does not keep what is
-    /// new. A long window waits for its short ones, but not for ever.
-    nonisolated static func next(_ due: Due, now: Date, waiting: [String: Date]) -> Job? {
-        func tried(_ job: Job, by time: Date) -> Bool { waiting[job.key].map { $0 <= time } ?? true }
-        let ready = due.short.last { tried(.short($0), by: now) }
-        let whole = due.long.last { job in
-            let open = due.short.filter(job.window.contains)
-            // One that is tried again in a moment belongs to it as well.
-            return tried(job, by: now) && (open.isEmpty || (now.timeIntervalSince(job.window.upperBound) > 7200 && !open.contains { tried(.short($0), by: now.addingTimeInterval(900)) }))
-        }
-        return [whole, ready.map(Job.short)].compactMap { $0 }.max { $0.window.upperBound < $1.window.upperBound }
     }
 
     private static let unwritable = "摘要目录无法写入。", unknown = "你删掉过哪些摘要，记着的清单读不出来。为了不把它们写回来，摘要先停着。"

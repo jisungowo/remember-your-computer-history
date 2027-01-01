@@ -25,6 +25,42 @@ extension SummaryFile {
     }
 }
 
+/// Spec: processing.md 什么时候写
+/// Spec: processing.md 摘要
+@MainActor
+private func checkWindowSelection(_ folder: URL, _ require: (Bool, Int) throws -> Void) throws {
+    let start = Query.date("2026-01-01T00:00:00Z")!, now = start.addingTimeInterval(86400 * 14)
+    let live = folder.appendingPathComponent("Records")
+    let memory = folder.appendingPathComponent("Memory")
+    try FileManager.default.createDirectory(at:memory, withIntermediateDirectories:true)
+    // Duplicate starts are distinct files. Include the last quarter of one
+    // window and the first of the next, then leave most of the days empty.
+    for quarter in [0, 1, 23, 23, 24, 25, 28, 136, 300, 960, 981] {
+        let url = memory.appendingPathComponent(SummaryFile.name(.short,start.addingTimeInterval(Double(quarter*900))))
+        try PrivateFile.create(Data("Test".utf8), at:url)
+    }
+    let parts = SummaryFile.list(memory)
+    let due = Summaries.due(live:live, resources:memory, spans:[SummarySpan(from:start)], now:now, activity:SummaryActivity())
+    let expected = Set(parts.map { SummaryLevel.long.start($0.start) })
+    try require(due.short.isEmpty && due.long.map(\.start) == expected.sorted(), #line)
+    for job in due.long {
+        guard case .long(_,_,let included) = job else { throw PrivateFile.invalid }
+        let wanted = parts.filter { job.window.contains($0.start) }
+        try require(included.map(\.id).sorted() == wanted.map(\.id).sorted(), #line)
+    }
+
+    // A retry 15 minutes away still blocks the overview, one at the
+    // upper boundary of the window belongs to the next period.
+    let inside = start.addingTimeInterval(20700), end = start.addingTimeInterval(21600)
+    let job = Summaries.Job.long(start,end:end,[])
+    let pending = Summaries.Due(short:[inside,end],long:[job])
+    var wait = [Summaries.Job.short(inside).key:now.addingTimeInterval(900),
+                Summaries.Job.short(end).key:now.addingTimeInterval(900)]
+    try require(Summaries.next(pending, now:now, waiting:wait) == nil, #line)
+    wait[Summaries.Job.short(inside).key] = now.addingTimeInterval(901)
+    try require(Summaries.next(pending, now:now, waiting:wait)?.key == job.key, #line)
+}
+
 /// `--check-session summaries`. Synthetic records and a scripted writer.
 /// Never contacts a model.
 /// Spec: architecture.md 承诺
@@ -39,6 +75,7 @@ func checkSummaries(in parent: URL) async throws {
             throw PrivateFile.invalid
         }
     }
+    try checkWindowSelection(parent.appendingPathComponent("Schedule"), require)
     let files = FileManager.default
     let live = parent.appendingPathComponent("Live"), memory = parent.appendingPathComponent("Memory")
     let run = live.appendingPathComponent(UUID().uuidString), later = live.appendingPathComponent(UUID().uuidString)

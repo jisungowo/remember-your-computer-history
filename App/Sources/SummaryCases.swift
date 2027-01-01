@@ -501,7 +501,7 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
         try doubt.write("segments/2026-01-05T10-10-00Z/events.jsonl", [Case.row("05T10:16", "All the same")], in: odd)
         try doubt.write("clipboard.jsonl", [#"{"kind":"clipboard.text","text":"All the same","timestamp":"2026-01-05T10:31:00Z"}"#], in: odd)
         try doubt.click(["05T10:02"])
-        let about = doubt.live.appendingPathComponent(odd.uuidString + "/run.json"), whole = try PrivateFile.read(about)
+        let about = doubt.live.appendingPathComponent(odd.uuidString + "/run.json")
         try change(about)
         var given = ""
         doubt.script.during = { given += doubt.handed }
@@ -698,7 +698,8 @@ func checkCases(in root: URL, _ require: (Bool, Int) throws -> Void) async throw
     late.script.inputs = []
     last.ready = { if last.writtenForCheck.count == 2 { last.enabled = false } }
     await late.run(last, until: at("05T16:00"))
-    try require(late.sent == ["05T10:00"] && last.writtenForCheck.map(\.level) == [.long, .short] || last.writtenForCheck.map(\.level) == [.short, .long], #line)
+    let visibleLevels = last.writtenForCheck.map(\.level)
+    try require(late.sent == ["05T10:00"] && (visibleLevels == [.long, .short] || visibleLevels == [.short, .long]), #line)
     last.ready = {}
     last.enabled = true
     await late.run(last, until: at("05T16:10"))
