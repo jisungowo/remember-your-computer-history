@@ -153,9 +153,16 @@ func checkHandover(in parent: URL) async throws {
         let old = CaptureSession(configuration: CaptureConfiguration(bundleIdentifiers: ["com.apple.TextEdit"], recordContent: true), sink: store, source: .inProcess(bundleIdentifier: "com.apple.TextEdit") { allowed })
         try old.start(at: now, pollingInterval: nil, initiallyPaused: paused)
         log.write(paused ? "paused" : "running", force: true)
+        var saved = try DailyPreferences(run: run)
+        saved.keepDays = 30
+        try saved.save(root)
         var gone = false
         live.instance = { _, _, _ in
             ({ gone }, {
+                if !paused {
+                    saved.keepDays = nil
+                    guard (try? saved.save(root)) != nil else { return false }
+                }
                 log.suspend("stopping")
                 guard (try? old.stop(at: Date())) != nil, (try? store.close(at: Date())) != nil else { return false }
                 log.suspend("stopped")
@@ -169,9 +176,6 @@ func checkHandover(in parent: URL) async throws {
         let script = Script()
         var began = 0
         guard let request = DailyUpdate.Request(["123", "20", run.id.uuidString, UUID().uuidString.lowercased()]) else { throw PrivateFile.invalid }
-        var saved = try DailyPreferences(run: run)
-        saved.keepDays = 30
-        try saved.save(root)
         let state = await live.succeed(request, idle: false) {
             began += live.active && gone && live.pausedByUser == paused ? 1 : 100
             let next = Summaries(live: live.root, memory: memory, instructions: { ("Write.", "test") }, choice: (saved: { true }, save: { _ in })) { _, input in

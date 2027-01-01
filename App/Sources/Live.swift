@@ -509,7 +509,6 @@ final class Live: ObservableObject {
         moveRecords()
         // The wait for termination yields to the UI. Restore only the
         // scope associated with this update before preparing the new writer.
-        selectDaily()
         apply(update.scope)
         startSession(after: update)
         guard active else {
@@ -544,6 +543,9 @@ final class Live: ObservableObject {
             if let update {
                 guard preferences == update.scope,
                       latestRun() == update.previous else { throw PrivateFile.invalid }
+                // Retention can change without a new run. The previous
+                // writer could still save it until it relinquished this lock.
+                if let saved = try DailyPreferences.load(root) { keepDays = saved.keepDays }
             }
             let transition = try update?.finish(root, now: now)
             let paused = transition?.paused ?? begin
