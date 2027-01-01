@@ -630,7 +630,7 @@ func checkbox(_ view: NSView, _ label: String) -> (enabled: Bool, checked: Bool)
     _ = walk(view) { item, ask in
         guard ask("accessibilityLabel") as? String == label,
               ask("accessibilityRole") as? String == "AXCheckBox",
-              item.responds(to: Selector("isAccessibilityEnabled")),
+              item.responds(to: #selector(NSAccessibilityProtocol.isAccessibilityEnabled)),
               let enabled = item.value(forKey: "accessibilityEnabled") as? Bool,
               let value = ask("accessibilityValue") as? NSNumber else { return false }
         result = (enabled, value.boolValue)
@@ -647,7 +647,7 @@ func press(_ view: NSView, _ label: String) -> Bool {
         guard ask("accessibilityLabel") as? String == label,
               let role = ask("accessibilityRole") as? String, role == "AXButton" || role == "AXLink" || role == "AXCheckBox",
               item.responds(to: action) else { return false }
-        if item.responds(to: Selector("isAccessibilityEnabled")),
+        if item.responds(to: #selector(NSAccessibilityProtocol.isAccessibilityEnabled)),
            item.value(forKey: "accessibilityEnabled") as? Bool == false { return false }
         _ = item.perform(action)
         return true
