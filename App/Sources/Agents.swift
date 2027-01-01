@@ -222,6 +222,9 @@ struct Agents: Sendable {
     private func registered(_ agent: Agent) -> String? {
         guard let file = settings(agent), let text = try? OthersFiles.read(file) else { return nil }
         if agent.place.toml { return AgentTable(text)?.registration }
+        return registration(in: text, for: agent)
+    }
+    private func registration(in text: String, for agent: Agent) -> String? {
         guard let entry = member(text, of: agent) ?? nil else { return nil }
         return (try? JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys, .fragmentsAllowed])).map { String(decoding: $0, as: UTF8.self) }
     }
@@ -375,7 +378,7 @@ struct Agents: Sendable {
         case .ours: break
         case .nothing:
             if let program = program(agent) { _ = run(program, ["mcp", "add"] + agent.scope + [Self.entry, "--", executable, "--mcp"]) }
-            if server(of: agent) == .nothing { register(agent, true) }
+            if server(of: agent) == .nothing { register(agent) }
             if server(of: agent) == .ours {
                 let now = registered(agent)
                 keep { $0.added[agent.rawValue] = now }
@@ -437,7 +440,7 @@ struct Agents: Sendable {
             else if added == nil { out.left.append(englishReceipts ? "\(agent.receiptName): Kept the existing \(Self.entry) registration in \(short(file)). Mac History did not add it." : "\(agent.name)：同名的 MCP 登记 \(Self.entry) 不是这个应用加的，保留了，在 \(short(file))。") }
             else if added != registered(agent) { out.left.append(englishReceipts ? "\(agent.receiptName): Kept the edited \(Self.entry) registration in \(short(file))." : "\(agent.name)：MCP 登记 \(Self.entry) 在应用加上以后被改过，保留了，在 \(short(file))。") } else {
                 if let program = program(agent) { _ = run(program, ["mcp", "remove"] + agent.scope + [Self.entry]) }
-                if server(of: agent) != .nothing { register(agent, false) }
+                if let added { register(agent, removing: added) }
                 if server(of: agent) == .nothing { keep { $0.added[agent.rawValue] = nil } } else { out.left.append(englishReceipts ? "\(agent.receiptName): Couldn’t remove the \(Self.entry) registration in \(short(file))." : "\(agent.name)：MCP 登记 \(Self.entry) 没有去掉，在 \(short(file))。") }
             }
         }
@@ -469,23 +472,33 @@ struct Agents: Sendable {
     }
 
     /// Without a program of its own that does it, or where that did not work.
-    private func register(_ agent: Agent, _ on: Bool) {
+    /// Read again after a command. It may have changed the entry even
+    /// when it failed. Only the entry we remember can be removed.
+    private func register(_ agent: Agent, removing expected: String? = nil) {
+        let on = expected == nil
         guard let file = settings(agent), let old = try? OthersFiles.read(file) ?? "" else { return }
         if agent.place.toml {
             // Only where the whole is understood.
             guard let now = AgentTable(old), now.present != on else { return }
             let fresh = !exists(file) && !isLink(file), table = "\n[mcp_servers.\(Self.entry)]\ncommand = \"\(executable)\"\nargs = [\"--mcp\"]\n"
             if on {
-                guard (try? OthersFiles.write(old + (old.isEmpty || old.utf8.last == 10 ? "" : "\n") + table, to: file)) != nil, fresh else { return }
+                // Preserve a missing final newline on a round trip too.
+                let suffix = old.isEmpty || old.utf8.last == 10 ? table : String(table.dropLast())
+                guard (try? OthersFiles.write(old + suffix, to: file)) != nil, fresh else { return }
                 keep { $0.made.insert(file.path) }
                 return
             }
-            guard let new = now.removingRegistration() else { return }
+            guard now.registration == expected, let new = now.removingRegistration() else { return }
             let alone = kept.made.contains(file.path) && !new.contains { !$0.isWhitespace }
             guard (alone ? try? FileManager.default.removeItem(at: file) : try? OthersFiles.write(new, to: file)) != nil else { return }
             keep { $0.made.remove(file.path) }
             return
         }
+        if on {
+            if !old.allSatisfy(\.isWhitespace) {
+                guard let current = member(old, of: agent), current == nil else { return }
+            }
+        } else if registration(in: old, for: agent) != expected { return }
         // One mark for each object that was made for it, and one for the file.
         let fresh = !exists(file) && !isLink(file), comments = agent.place.comments, all = OthersFiles.object(old, comments: comments) ?? [:]
         var path = path(agent, in: all), there = 0, holder = all

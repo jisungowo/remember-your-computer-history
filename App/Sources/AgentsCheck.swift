@@ -120,6 +120,28 @@ func checkAgents(in parent: URL) throws {
     let real = agents("two", only: [])
     _ = real.connect(.codex)
     try require(real.connected(.codex) && real.disconnect(.codex).left.isEmpty && String(contentsOf: codex, encoding: .utf8) == mine + inside, "only the table itself is taken out")
+    let noNewline = "model = \"m\""
+    try Data(noNewline.utf8).write(to: codex)
+    _ = real.connect(.codex)
+    try require(real.connected(.codex) && real.disconnect(.codex).left.isEmpty && String(contentsOf: codex, encoding: .utf8) == noNewline,
+                "the final newline is left as it was")
+
+    // Another program edits the entry after the initial ownership check.
+    for (agent, file, original, changed) in [
+        (Agent.codex, codex, mine, mine + header + invocation + "enabled = false\n"),
+        (.claude, claude, "{}", #"{"mcpServers":{"mac-history":{"command":"/elsewhere","args":["--mcp"]}}}"#)
+    ] {
+        let old = try Data(contentsOf: file)
+        try Data(original.utf8).write(to: file)
+        _ = real.connect(agent)
+        let other = Agents(home: home, executable: program, skill: skill("two"), shared: home, program: { _ in "example" }, run: { _, _ in
+            try? Data(changed.utf8).write(to: file)
+            return false
+        })
+        try require(real.connected(agent) && !other.disconnect(agent).left.isEmpty && String(contentsOf: file, encoding: .utf8) == changed,
+                    "a fallback never removes the changed registration for \(agent.rawValue)")
+        try old.write(to: file)
+    }
     // Its own program does not take it away.
     try Data(mine.utf8).write(to: codex)
     _ = agents("two", only: []).connect(.codex)
