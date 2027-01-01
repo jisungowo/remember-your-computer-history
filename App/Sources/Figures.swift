@@ -15,6 +15,7 @@ struct Figures: Equatable, Sendable {
     var unknown: Int64 = 0
     /// One without a break, however often the application changed.
     var stretches = [Range<Int64>]()
+    let awayStretches: [Range<Int64>]
     /// The one with the most time first.
     var apps = [App](), sites = [Site]()
     /// While somebody was present: something that is not recorded was in front, or nobody knows what.
@@ -38,6 +39,7 @@ struct Figures: Equatable, Sendable {
         (self.span, self.rule) = (span, rule)
         // A window that could not be read for a moment happens all the time. That is only summed up.
         func isBrief(_ gap: Timeline.Gap) -> Bool { gap.why == .partly && gap.span.upperBound - gap.span.lowerBound < 10_000_000 }
+        awayStretches = line.away
         (stretches, gaps, open) = (line.present, line.gaps.filter { !isBrief($0) }, line.open)
         brief = line.gaps.filter(isBrief).map(\.span)
         (present, away) = (Spans.total(line.present), Spans.total(line.away))

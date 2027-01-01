@@ -266,9 +266,7 @@ private struct ActivityStrip:View {
                 spoken = HistoryDay.full(i)
             }
             let seconds = period?.duration(span)
-            let unavailable = span.isEmpty || (period.map { row in
-                row.missingThroughout(span) != nil || (row.present == 0 && row.away == 0 && row.unknown > 0)
-            } ?? false)
+            let unavailable = span.isEmpty || (period?.unavailable(span) ?? false)
             return StripPoint(span:span,value:seconds,unavailable:unavailable,failed:failed,
                               future:span.lowerBound >= now,label:StripPoint.tick(day:day,index:i,count:days.count),spoken:spoken)
         }

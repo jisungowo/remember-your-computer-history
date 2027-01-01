@@ -83,7 +83,7 @@ struct StatPeriod: Sendable {
     let gaps: [StatGap], brief: Int, unreadable: Int
     let unrecorded: Int, unnamed: Int, provisionalFrom: Date?, differentRules: Bool, changed: Bool
 
-    private var active = DurationIndex()
+    private var active = DurationIndex(), inactive = DurationIndex()
     private var foreground = [String: DurationIndex]()
     let rules: [(span: Range<Date>, minutes: Int)]
     let changedRanges: [Range<Date>]
@@ -106,6 +106,7 @@ struct StatPeriod: Sendable {
         sites = value.sites.map { StatUse(id: $0.site, seconds: seconds($0.time), site: true) }
         gaps = value.gaps.reversed().map { StatGap(span: dates($0.span), reason: $0.why.rawValue, missing: $0.missing.sorted()) }
         for stretch in value.stretches { active.add(stretch) }
+        for stretch in value.awayStretches { inactive.add(stretch) }
         for item in shown {
             guard case .app(let app, let site) = item.front else { continue }
             foreground["app/" + app, default: DurationIndex()].add(item.span)
@@ -130,6 +131,16 @@ struct StatPeriod: Sendable {
         let bounds = limits.from..<limits.to
         if let focus { return Self.seconds(foreground[focus.key]?.time(in: bounds) ?? 0) }
         return Self.seconds(active.time(in: bounds))
+    }
+
+    /// A pause and a deletion can cover a whole column together.
+    /// Even a fraction of a second of known presence or absence counts.
+    func unavailable(_ range: Range<Date>) -> Bool {
+        let measured = range.clamped(to: span)
+        guard !measured.isEmpty else { return false }
+        let edges = Limits(measured)
+        let part = edges.from..<edges.to
+        return active.time(in: part) == 0 && inactive.time(in: part) == 0
     }
 
     /// 仅在同一个原因覆盖整个已过去的区间时，用这个原因说明数据不可用。

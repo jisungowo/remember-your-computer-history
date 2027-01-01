@@ -34,7 +34,7 @@ struct StackChart: View {
         func item(_ i:Int, _ span:Range<Date>, _ label:String, _ title:String) -> Column {
             let value = period?.duration(span)
             let use = selected.flatMap { period?.duration(span, focus: $0) }
-            let unavailable = period?.missingThroughout(span) != nil
+            let unavailable = period?.unavailable(span) ?? false
             return Column(index:i, span:span, label:label, title:title, total:value, highlight:use,
                           unavailable:unavailable, future:span.isEmpty || span.lowerBound >= now)
         }

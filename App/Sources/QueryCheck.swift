@@ -1028,6 +1028,17 @@ private func desktopFigures(_ store: Store) throws -> [String] {
           period.duration(Limits.date(0)..<Limits.date(2_000_000), focus: period.apps[1]) == 1,
           period.duration(Limits.date(0)..<Limits.date(1_000_000), focus: period.apps[1]) == 0,
           period.duration(Limits.date(1_490_000)..<Limits.date(2_000_000), focus: period.apps[1]) == 0 else { return ["statistics were capped or rounded before grouping"] }
+    let line = Timeline(away: [60_000_000..<60_100_000],
+                        gaps: [.init(span: 0..<30_000_000, why: .paused),
+                               .init(span: 30_000_000..<60_000_000, why: .deleted)])
+    let gaps = StatPeriod(Figures(line, span, rule: AwayRule()), shown: [])
+    let missing = Limits.date(0)..<Limits.date(60_000_000)
+    guard gaps.unavailable(missing), gaps.missingThroughout(missing) == nil,
+          gaps.missingThroughout(Limits.date(0)..<Limits.date(30_000_000))?.reason == Timeline.Why.paused.rawValue,
+          !gaps.unavailable(gaps.span), !period.unavailable(Limits.date(0)..<Limits.date(1_000_000)),
+          !gaps.unavailable(Limits.date(120_000_000)..<Limits.date(180_000_000)) else {
+        return ["unknown time was mistaken for zero activity or for a single reason"]
+    }
     return []
 }
 
