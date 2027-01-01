@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// `--check-session query`. Synthetic records in the forms of every version.
 /// Each group has a folder of its own.
@@ -23,6 +24,7 @@ func checkQuery(in parent: URL) throws {
 private let queries: [(String, @MainActor (Store) throws -> [String])] = [
     ("rows come in the order they were observed, whatever file they are in", order),
     ("a clock that was set back hides nothing", setBack),
+    ("an interrupted scan cannot hide later rows from the next query", interruptedScan),
     ("the desktop filters before paging and preserves ties across sessions", desktopRows),
     ("a list says once what repeats, and what was put back is not the latest copy", folded),
     ("only consecutive clipboard changes can put an earlier value back, even in a filtered list", neighbors),
@@ -857,6 +859,24 @@ private func desktopRows(_ store: Store) throws -> [String] {
     let settled = RecordSource.settled(items)
     guard settled.map(\.ref) == [items[0], items[2], items[1], items[3]].map(\.ref) else { return ["what was put back stands above what is newer"] }
     return []
+}
+
+/// Mechanism: an abandoned read must not populate the file time index with a prefix.
+@MainActor
+private func interruptedScan(_ store: Store) throws -> [String] {
+    let prefix: Row = ["kind": "clipboard.text", "timestamp": "2026-01-01T00:00:01Z", "text": "early"]
+    let end: Row = ["kind": "clipboard.text", "timestamp": "2026-01-01T00:00:15Z", "text": "late"]
+    try store.session([:], clips: Array(repeating: prefix, count: 512) + [end])
+    let passes = OSAllocatedUnfairLock(initialState: 0)
+    var query = store.query
+    query.cancelled = { passes.withLock { $0 += 1; return $0 >= 5 } }
+    do {
+        _ = try DesktopRows(query, interval: nil, domain: .clips)
+        return ["an interrupted scan returned a partial answer"]
+    } catch is CancellationError {}
+    let start = Query.date("2026-01-01T00:00:14Z")!
+    let next = try ClipIndex.read(store.query, start..<start.addingTimeInterval(2))
+    return next.total == 1 && next.hits.first?.previewText == "late" ? [] : ["interrupted scan hid the rest of a file"]
 }
 
 /// Spec: access.md 给 AI 的说明

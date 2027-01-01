@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The window reads the same source as the recorder and the AI tools. Tests
 /// can bind it to their private home without starting another application.
@@ -30,15 +31,21 @@ enum DesktopQuery {
     }
 
     static func read<T>(_ work: @escaping (Query) throws -> T) async throws -> T {
-        let query = get()
-        let task = Task.detached(priority: .userInitiated) {
+        // GCD file readers do not inherit Swift task cancellation.
+        let stop = OSAllocatedUnfairLock(initialState: false)
+        var query = get()
+        query.cancelled = { stop.withLock { $0 } }
+        let task = Task.detached(priority: .userInitiated) { [query] in
             try Task.checkCancellation()
             let answer = try work(query)
             try Task.checkCancellation()
             return answer
         }
         do {
-            return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+            return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: {
+                stop.withLock { $0 = true }
+                task.cancel()
+            })
         } catch let failure as Query.Problem { throw Failure.error(failure.code) }
     }
 

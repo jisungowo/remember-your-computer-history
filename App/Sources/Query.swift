@@ -19,6 +19,8 @@ struct Query {
     let summaries: URL
     var zone = TimeZone.current
     var now: () -> Date = { Date() }
+    /// The window can abandon scans whose results are no longer needed.
+    var cancelled: @Sendable () -> Bool = { false }
 
     static var installed: Query {
         let data = InstallPlace.real.data
@@ -67,6 +69,7 @@ struct Query {
         }
         var out = [Session]()
         for name in names.sorted() where UUID(uuidString: name)?.uuidString == name && (only ?? name) == name {
+            if cancelled() { throw CancellationError() }
             let folder = root.appendingPathComponent(name)
             guard let run = Self.run(in: folder) else {
                 issues.unreadableSessions += 1
@@ -187,6 +190,7 @@ struct Query {
         found.withUnsafeMutableBufferPointer { found in
             nonisolated(unsafe) let found = found
             DispatchQueue.concurrentPerform(iterations: files.count) { index in
+                guard !cancelled() else { return }
                 let (session, place) = files[index], url = session.files[place]
                 let bounds: Observations?
                 if indexTimes, let stamp = Observations.stamp(url) {
@@ -202,11 +206,14 @@ struct Query {
                     found[index] = Scan(session: session, index: place, data: Data(), issues: Issues(unreadableFiles: missing ? 0 : 1))
                     return
                 }
-                found[index] = Self.look(session, place, data, file: index, ask, limits, needle, includeSystem, bounds, folding)
+                // Only a complete pass establishes bounds for future queries.
+                guard let result = look(session, place, data, file: index, ask, limits, needle, includeSystem, bounds, folding) else { return }
+                found[index] = result
                 if let bounds { Observations.known.setObject(bounds, forKey: url as NSURL) }
             }
         }
         let scans = found.compactMap { $0 }
+        guard scans.count == files.count, !cancelled() else { throw CancellationError() }
         issues = scans.reduce(issues) { $0 + $1.issues }
         return (scans, Self.ordered(Dictionary(grouping: scans.flatMap(\.hits)) { scans[$0.file].session.id }), issues)
     }
@@ -220,6 +227,8 @@ struct Query {
         for hits in sessions.values {
             let counted = hits.allSatisfy { $0.tick != nil }
             let own = hits.sorted { (counted ? $0.tick! : $0.seen.from, $0.file, $0.number) < (counted ? $1.tick! : $1.seen.from, $1.file, $1.number) }
+            // No cross-session merge (or second sort) for a single session.
+            if sessions.count == 1 { return own }
             guard let first = own.first else { continue }
             var at = Int64.max
             for (place, hit) in own.enumerated().reversed() {
@@ -232,12 +241,13 @@ struct Query {
 
     /// What was looked at does not depend on what was looked for. Otherwise
     /// the difference would tell something about the rows that are held back.
-    private static func look(_ session: Session, _ place: Int, _ data: Data, file: Int, _ ask: Ask, _ limits: Limits, _ needle: Needle?, _ includeSystem: Bool, _ bounds: Observations?, _ folding: Bool) -> Scan {
+    private func look(_ session: Session, _ place: Int, _ data: Data, file: Int, _ ask: Ask, _ limits: Limits, _ needle: Needle?, _ includeSystem: Bool, _ bounds: Observations?, _ folding: Bool) -> Scan? {
         var scan = Scan(session: session, index: place, data: data)
         var trail = ClipboardTrail(), earlier = 0, previous = 0
         var number = 0, offset = 0, damaged = 0
         for line in Rows(data) {
             number += 1
+            if number.isMultiple(of: 64), cancelled() { return nil }
             let range = offset ..< offset + line.count
             offset += line.count
             defer { earlier = previous; previous = range.lowerBound }
