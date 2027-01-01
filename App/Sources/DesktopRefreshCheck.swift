@@ -787,7 +787,7 @@ private func longWeek(_ at: Reading, folder: URL) async throws {
     at.expect(store.offset(entry.start) == -6 && atNote(), "summaries: returning in a long week keeps the same note (\(at.depth(i) ?? -999) of \(prior))")
     guard let scroll = store.pageMarker?.enclosingScrollView else { throw PrivateFile.invalid }
     store.locateDay(-8)
-    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object:scroll)
+    NotificationQueue.default.enqueue(Notification(name: NSScrollView.willStartLiveScrollNotification, object: scroll), postingStyle: .now)
     at.y += 60
     try await at.pass(0.2)
     at.expect(abs((at.depth(i) ?? -999) - prior + 60) < 1, "summaries: scrolling by hand cancels a pending jump")

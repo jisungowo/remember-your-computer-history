@@ -159,7 +159,7 @@ func checkSetup(in parent: URL) async throws {
                     continue
                 }
                 let before = probes.listings
-                NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+                NotificationQueue.default.enqueue(Notification(name: NSApplication.didBecomeActiveNotification, object: NSApp), postingStyle: .now)
                 for _ in 0..<100 where probes.listings == before { try await pass(0.02) }
                 try await pass(0.16)
                 let stillOpen = try await showsOthers(true)
