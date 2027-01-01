@@ -79,7 +79,6 @@ enum Words {
         static var `scrolls`: String { isEnglish ? "Scrolls" : "滚动" }
         static var `charactersTyped`: String { isEnglish ? "Characters typed" : "输入字符数" }
         static var `websites`: String { isEnglish ? "Websites" : "网站" }
-        static func `showTop`(listCount: String, name: String) -> String { isEnglish ? "Show top \(listCount) \(name)" : "显示前 \(listCount) 个\(name)" }
         static func `showAll`(listCount: String, name: String) -> String { isEnglish ? "Show all \(listCount) \(name)" : "显示全部 \(listCount) 个\(name)" }
         static var `showLess`: String { isEnglish ? "Show less" : "收起" }
         static var `separator`: String { isEnglish ? ", " : "，" }
@@ -93,8 +92,6 @@ enum Words {
         static var `noRecords`: String { isEnglish ? "No records" : "无记录" }
         static var `noDetails`: String { isEnglish ? "No details" : "暂无明细" }
         static func `clearHighlightForFocuslabel`(focusLabel: String) -> String { isEnglish ? "Clear highlight for \(focusLabel)" : "取消高亮 \(focusLabel)" }
-        static var `loadingDetails`: String { isEnglish ? "Loading details" : "正在读取明细" }
-        static var `someDetailsUnavailable`: String { isEnglish ? "Some details unavailable" : "部分明细不可用" }
         static func `valueMin`(value: String) -> String { isEnglish ? "\(value) min" : "\(value) 分" }
         static var `min`: String { isEnglish ? "7.5 min" : "7.5 分" }
         static func `valueHr`(value: String) -> String { isEnglish ? "\(value) hr" : "\(value) 小时" }

@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// 默认只读一次整段统计。点按应用或网站，再逐柱查对应时段的真实前台用时。
+/// 总时长和选中应用或网站的每一列都来自同一次读取。
 struct StackChart: View {
     let store: DesktopStore
-    @ObservedObject var source: StatsSource
     let period: StatPeriod?
     @State private var pointer: Int?
     @State private var pinned: Int?
@@ -13,10 +12,10 @@ struct StackChart: View {
 
     private struct Column {
         let index: Int, span: Range<Date>, label: String, title: String
-        let total: Int?, highlight: Int?, unavailable: Bool, future: Bool, failed: Bool
+        let total: Int?, highlight: Int?, unavailable: Bool, future: Bool
         var hasUsage: Bool { !future && !unavailable && (total ?? 0) > 0 }
     }
-    private struct Breakdown: Equatable {
+    private struct Selection: Equatable {
         let request: StatsRequest, loaded: Bool, focus: String?
     }
     private var day: Bool { store.scale == .day }
@@ -33,23 +32,20 @@ struct StackChart: View {
         let now = period?.span.upperBound ?? store.now
         let selected = focus
         func item(_ i:Int, _ span:Range<Date>, _ label:String, _ title:String) -> Column {
-            let piece = period == nil ? nil : source.cached(span)
-            let value = piece?.present ?? period?.duration(span)
-            let use = selected.flatMap { value == 0 ? 0 : piece?.focused($0) }
-            // 只有整格都无法判断时才以“无记录”替代零值。部分缺失的区间和原因在统计详情中。
-            let unavailable = piece.map { $0.present == 0 && $0.away == 0 && $0.unknown > 0 } ??
-                (period?.missingThroughout(span) != nil)
-            let failed = source.failed.contains(span) || (selected != nil && piece != nil && use == nil)
+            let value = period?.duration(span)
+            let use = selected.flatMap { period?.duration(span, focus: $0) }
+            let unavailable = period?.missingThroughout(span) != nil
             return Column(index:i, span:span, label:label, title:title, total:value, highlight:use,
-                          unavailable:unavailable, future:span.isEmpty || span.lowerBound >= now, failed:failed)
+                          unavailable:unavailable, future:span.isEmpty || span.lowerBound >= now)
         }
         if day {
             let bounds = store.minutesSpan(store.day), step = self.step
+            let grid = HistoryDay.grid(store.day)
             let ids = bounds.lowerBound / step ..< (bounds.upperBound+step-1) / step
             let spacing = max(1,(ids.count + (quarter ? 5 : 7)) / (quarter ? 6 : 8))
             return ids.map { i in
                 let lo = max(i * step,bounds.lowerBound), hi = min((i+1)*step,bounds.upperBound)
-                let span = HistoryDay.statRange(store.day,lo,hi)
+                let span = grid.range(day: store.day, from: lo, to: hi)
                 let label = quarter ? HistoryDay.clock(lo) : String(format:"%02d",lo / 3600)
                 let end = max(span.lowerBound,min(span.upperBound,now))
                 return item(i,span,(i - ids.lowerBound) % spacing == 0 ? label : "",HistoryDay.span(span.lowerBound,end))
@@ -67,11 +63,10 @@ struct StackChart: View {
 
     var body: some View {
         let items = columns()
-        let key = Breakdown(request:StatsRequest(store),loaded:period != nil,focus:items.isEmpty ? nil : focus?.key)
+        let key = Selection(request:StatsRequest(store),loaded:period != nil,focus:items.isEmpty ? nil : focus?.key)
         let top = day ? step : max(14400,((items.compactMap(\.total).max() ?? 0) + 7199) / 7200 * 7200)
-        let needed = items.filter { !$0.future && !$0.failed && !$0.unavailable && ($0.total == nil || (focus != nil && $0.highlight == nil)) }.map(\.span)
         VStack(spacing:3) {
-            legend(loading: period != nil && !needed.isEmpty, failed: items.contains(where:\.failed))
+            legend
             if !items.isEmpty {
                 GeometryReader { box in
                     let unit = max(1,(box.size.width-axis)/CGFloat(items.count))
@@ -82,8 +77,9 @@ struct StackChart: View {
                     .contentShape(Rectangle())
                     .onContinuousHover {
                         if case .active(let p) = $0, p.x >= 0, p.x < box.size.width-axis {
-                            pointer = Int(p.x/unit)
-                        } else { pointer = nil }
+                            let index = Int(p.x/unit)
+                            if pointer != index { pointer = index }
+                        } else if pointer != nil { pointer = nil }
                     }
                     .gesture(select(items,unit:unit))
                     .contextMenu { if day { RangeActions(store:store) } }
@@ -101,17 +97,13 @@ struct StackChart: View {
                     return item.title + " " + (item.unavailable ? Words.statistics.noRecords : time.map(usageTime) ?? Words.statistics.noDetails)
                 }.joined(separator:Words.statistics.separator))
             }
-        }.task(id:key) {
-            if key.loaded {
-                if key.focus == nil, store.focus != nil { store.focus = nil }
-                await source.breakdown(needed,for:key.request)
-            }
-        }.onChange(of:key) { _, _ in
+        }.onChange(of:key, initial: true) { _, selection in
+            if selection.loaded, selection.focus == nil, store.focus != nil { store.focus = nil }
             pointer = nil; drag = nil; pinned = nil
         }
     }
 
-    private func legend(loading:Bool,failed:Bool) -> some View {
+    private var legend: some View {
         HStack(spacing:6) {
             if let focus, store.visibleStatFocus != focus.key {
                 Button { store.focus = nil } label: {
@@ -127,8 +119,6 @@ struct StackChart: View {
                     .fontWeight(.medium).foregroundStyle(.secondary)
             }
             Spacer(minLength:2)
-            if loading { ProgressView().controlSize(.mini).accessibilityLabel(Words.statistics.loadingDetails) }
-            else if failed { Text(Words.statistics.someDetailsUnavailable).font(.caption).foregroundStyle(.secondary) }
         }.font(.callout).lineLimit(1).frame(height:19)
     }
 
@@ -167,9 +157,6 @@ struct StackChart: View {
         }
         bar(c.total ?? 0,focus == nil ? tint.opacity(0.79) : Color.secondary.opacity(0.25))
         if let value = c.highlight { bar(value,tint) }
-        if c.failed || (period != nil && (c.total == nil || focus != nil && c.highlight == nil)) {
-            g.fill(Path(ellipseIn:CGRect(x:left+unit/2-1.5,y:tall-4,width:3,height:3)),with:.color(.secondary))
-        }
     }
 
     private func select(_ all:[Column],unit:CGFloat) -> some Gesture {
@@ -204,17 +191,16 @@ struct StackChart: View {
             if c.unavailable {
                 Text(Words.statistics.noRecords).foregroundStyle(.secondary)
             } else {
-                let pending = c.failed || source.issue != nil ? Words.statistics.unavailable : Words.statistics.loading
                 if let focus {
                     HStack {
                         Text(verbatim:focus.label).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength:2)
-                        Text(c.highlight.map(usageTime) ?? pending).fixedSize()
+                        Text(c.highlight.map(usageTime) ?? Words.statistics.loading).fixedSize()
                     }.foregroundStyle(tint)
                 }
                 HStack {
                     Text(Words.statistics.usage2); Spacer()
-                    Text(c.total.map(usageTime) ?? pending)
+                    Text(c.total.map(usageTime) ?? Words.statistics.loading)
                 }
             }
         }.font(.caption).padding(7).frame(width:184,alignment:.leading)

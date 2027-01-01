@@ -53,7 +53,9 @@ enum DesktopQuery {
         try await read { query in
             let now = query.now()
             guard let span = Statistics.whole(range.lowerBound, range.upperBound, now: now) else { throw Failure.invalid }
-            return StatPeriod(Statistics.figures(query.root, query.statistics, span, now: now))
+            let result = Statistics.report(query.root, query.statistics, span, now: now)
+            try Task.checkCancellation()
+            return StatPeriod(result.figures, shown: result.shown)
         }
     }
 }

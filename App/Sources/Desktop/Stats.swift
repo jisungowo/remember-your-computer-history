@@ -2,7 +2,7 @@ import SwiftUI
 
 struct StatsPage: View {
     @Bindable var store: DesktopStore
-    @ObservedObject private var source: StatsSource
+    private let source: StatsSource
     init(store: DesktopStore) { self.store = store; source = store.stats }
 
     var body: some View {
@@ -41,10 +41,10 @@ struct StatsPage: View {
                     Text(Words.statistics.noUsageTimesAvailable).foregroundStyle(.secondary)
                 }
                 if !p.apps.isEmpty {
-                    Rank(store:store, list:p.apps, sites:false, omitted:p.omittedApps, all:$store.expandedApps)
+                    Rank(store:store, list:p.apps, sites:false, all:$store.expandedApps)
                 }
                 if !p.sites.isEmpty {
-                    Rank(store:store, list:p.sites, sites:true, omitted:p.omittedSites, all:$store.expandedSites)
+                    Rank(store:store, list:p.sites, sites:true, all:$store.expandedSites)
                 }
                 if !noActions || p.present > 0 { actions(p) }
             }.id(store.interval)
@@ -87,7 +87,7 @@ struct StatsPage: View {
 
 private struct Rank: View {
     let store: DesktopStore
-    let list: [StatUse], sites: Bool, omitted: Int
+    let list: [StatUse], sites: Bool
     @Binding var all:Bool
 
     var body: some View {
@@ -102,9 +102,7 @@ private struct Rank: View {
             }.padding(.vertical,3)
             if list.count > count {
                 Line(left: Look.inset)
-                let caption = omitted > 0
-                    ? Words.statistics.showTop(listCount: "\(list.count)", name: isEnglish ? name.lowercased() : name)
-                    : Words.statistics.showAll(listCount: "\(list.count)", name: isEnglish ? name.lowercased() : name)
+                let caption = Words.statistics.showAll(listCount: "\(list.count)", name: isEnglish ? name.lowercased() : name)
                 // 这是列表末尾的操作，箭头表示会展开或收起的方向。
                 Button {
                     all.toggle()

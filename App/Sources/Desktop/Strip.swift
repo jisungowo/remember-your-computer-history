@@ -3,7 +3,7 @@ import SwiftUI
 /// 每页记住日期范围。点日内刻度只移动阅读位置。
 struct TimeHead: View {
     let store: DesktopStore
-    @ObservedObject private var source: StatsSource
+    private let source: StatsSource
     @State private var calendar = false
     @State private var editSpan = false
     init(store:DesktopStore) { self.store = store; source = store.stats }
@@ -66,12 +66,12 @@ struct TimeHead: View {
                     .pickerStyle(.segmented).labelsHidden().controlSize(.regular).fixedSize()
             }
             if store.page == .stats {
-                StackChart(store:store, source:source, period:period)
+                StackChart(store:store, period:period)
             } else if store.days.count <= 60 && !(store.page == .raw && store.target != nil) {
                 if store.page == .clips || store.page == .raw {
                     RecordStrip(store:store)
                 } else {
-                    ActivityStrip(store:store,source:source,period:period,request:request)
+                    ActivityStrip(store:store, period:period, request:request, failed:source.request == request && source.issue != nil)
                 }
             }
             if store.page == .raw && store.target == nil {
@@ -144,6 +144,41 @@ struct RangeActions: View {
 
 /// 夏令时跳过的时刻在本地日历里可能不存在。使用空区间代表这一格。
 extension HistoryDay {
+    /// The quarter-hour edges are the same across redraws and pages.
+    /// Compute wall-clock edges with the calendar, including missing or
+    /// repeated hours, instead of stepping forward by 900 seconds.
+    struct Grid {
+        let edges: [Date]
+        let slots: [(span: Range<Date>, label: String)]
+
+        init(day: Int) {
+            let dates = (0...96).map { HistoryDay.start(day, $0 * 900) }
+            edges = dates
+            slots = zip(dates, dates.dropFirst()).map { begin, end in
+                let span = begin..<max(begin, end)
+                return (span, HistoryDay.span(span.lowerBound, span.upperBound))
+            }
+        }
+
+        func range(day: Int, from lo: Int, to hi: Int) -> Range<Date> {
+            func edge(_ s: Int) -> Date {
+                if s.isMultiple(of: 900), edges.indices.contains(s / 900) { return edges[s / 900] }
+                return HistoryDay.start(day, s)
+            }
+            let start = edge(lo)
+            return start..<max(start, edge(hi))
+        }
+    }
+
+    @MainActor private static var current: (date: Date, grid: Grid)?
+    @MainActor static func grid(_ d: Int) -> Grid {
+        let today = date(d)
+        if let current, current.date == today { return current.grid }
+        let grid = Grid(day: d)
+        current = (today, grid)
+        return grid
+    }
+
     static func statRange(_ d: Int, _ lo: Int, _ hi: Int) -> Range<Date> {
         let begin = start(d,lo)
         return begin..<max(begin,start(d,hi))
@@ -163,7 +198,7 @@ private enum StripMeasure {
 }
 
 private struct StripPoint {
-    let span:Range<Date>, slice:Range<Date>
+    let span:Range<Date>
     let value:Int?
     let unavailable:Bool, failed:Bool, future:Bool
     let label:String, spoken:String
@@ -190,13 +225,18 @@ private struct RecordStrip:View {
     var body:some View {
         let daily = store.scale == .day, days = store.days
         let counts = store.recordBins()
+        let grid = daily ? HistoryDay.grid(store.day) : nil
         let points = (daily ? Array(0..<96) : days).map { i -> StripPoint in
-            let range = daily ? i*900..<(i+1)*900 : store.seconds(i)
-            let span = HistoryDay.statRange(daily ? store.day : i,range.lowerBound,range.upperBound)
-            return StripPoint(span:span,slice:span,value:counts[i] ?? 0,unavailable:false,failed:false,
+            let span: Range<Date>
+            if let grid { span = grid.slots[i].span }
+            else {
+                let range = store.seconds(i)
+                span = HistoryDay.statRange(i, range.lowerBound, range.upperBound)
+            }
+            return StripPoint(span:span,value:counts[i] ?? 0,unavailable:false,failed:false,
                               future:span.lowerBound >= store.now,
                               label:StripPoint.tick(day:daily,index:i,count:days.count),
-                              spoken:daily ? HistoryDay.span(span.lowerBound,span.upperBound) : HistoryDay.full(i))
+                              spoken:grid?.slots[i].label ?? HistoryDay.full(i))
         }
         StripPlot(points:points,measure:store.page == .clips ? .clipboard : .records,day:daily,
                   now:daily && store.day == 0 ? HistoryDay.seconds(store.now) : nil,
@@ -209,31 +249,27 @@ private struct RecordStrip:View {
 
 private struct ActivityStrip:View {
     let store: DesktopStore
-    @ObservedObject var source:StatsSource
     let period:StatPeriod?
     let request:StatsRequest
+    let failed:Bool
 
     private func points(_ day:Bool, days:[Int]) -> [StripPoint] {
         let now = period?.span.upperBound ?? store.now
+        let grid = day ? HistoryDay.grid(store.day) : nil
         return (day ? Array(0..<96) : days).map { i in
-            let span:Range<Date>, slice:Range<Date>, spoken:String
-            if day {
-                span = HistoryDay.statRange(store.day,i*900,(i+1)*900)
-                slice = HistoryDay.statRange(store.day,i/4*3600,(i/4+1)*3600)
-                spoken = HistoryDay.span(span.lowerBound,span.upperBound)
+            let span:Range<Date>, spoken:String
+            if let grid {
+                (span, spoken) = grid.slots[i]
             } else {
                 let r = store.minutesSpan(i)
                 span = HistoryDay.statRange(i,r.lowerBound,r.upperBound)
-                slice = span
                 spoken = HistoryDay.full(i)
             }
-            let part = source.cached(slice) ?? period
-            let seconds = part?.duration(span)
-            let unavailable = span.isEmpty || (part.map { row in
+            let seconds = period?.duration(span)
+            let unavailable = span.isEmpty || (period.map { row in
                 row.missingThroughout(span) != nil || (row.present == 0 && row.away == 0 && row.unknown > 0)
             } ?? false)
-            let failed = source.request == request && (source.issue != nil || source.failed.contains(slice))
-            return StripPoint(span:span,slice:slice,value:seconds,unavailable:unavailable,failed:failed,
+            return StripPoint(span:span,value:seconds,unavailable:unavailable,failed:failed,
                               future:span.lowerBound >= now,label:StripPoint.tick(day:day,index:i,count:days.count),spoken:spoken)
         }
     }
@@ -241,21 +277,11 @@ private struct ActivityStrip:View {
     var body:some View {
         let day = store.scale == .day, days = store.days
         let list = points(day,days:days)
-        let ready:StatsRequest? = period == nil ? nil : request
         let bounds = day && store.range != nil ? store.seconds(store.day) : nil
         let now = day && store.day == 0 ? HistoryDay.seconds(period?.span.upperBound ?? store.now) : nil
         PointedStrip(store:store,pointed:store.pointed,points:list,day:day,now:now,bounds:bounds) { i in
             if day { store.locateTime(i) } else { store.locateDay(days[i]) }
         }.id(request.span)
-        .task(id:ready) {
-            guard let ready else { return }
-            // 统计最多返回 100 段。日内缺明细时按小时补，避免对每根 15 分钟柱单独查询。
-            var needed = [Range<Date>]()
-            for p in list where !p.future && !p.unavailable && !p.failed && p.value == nil && p.slice != needed.last {
-                needed.append(p.slice)
-            }
-            await source.breakdown(needed,for:ready)
-        }
     }
 }
 

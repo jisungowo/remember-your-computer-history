@@ -1021,9 +1021,13 @@ private func desktopFigures(_ store: Store) throws -> [String] {
     figures.present = 980_000
     figures.bare = [span]
     figures.others = [Figures.Other(span: span, minutes: 15)]
-    let period = StatPeriod(figures)
+    let shown = figures.stretches.map { Timeline.Shown(span: $0, front: .app("example.1", site: "example.1")) }
+    let period = StatPeriod(figures, shown: shown)
     guard period.apps.count == 130, period.rules.first?.minutes == 15, period.changedRanges == [period.span],
-          period.duration(Limits.date(0)..<Limits.date(2_000_000)) == 1 else { return ["statistics were capped or rounded before grouping"] }
+          period.duration(Limits.date(0)..<Limits.date(2_000_000)) == 1,
+          period.duration(Limits.date(0)..<Limits.date(2_000_000), focus: period.apps[1]) == 1,
+          period.duration(Limits.date(0)..<Limits.date(1_000_000), focus: period.apps[1]) == 0,
+          period.duration(Limits.date(1_490_000)..<Limits.date(2_000_000), focus: period.apps[1]) == 0 else { return ["statistics were capped or rounded before grouping"] }
     return []
 }
 

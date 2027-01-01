@@ -37,22 +37,59 @@ struct StatGap: Sendable {
     }
 }
 
+/// The timeline contains disjoint intervals in chronological order. The
+/// accumulated duration at the two edges gives the exact time in a column.
+private struct DurationIndex: Sendable {
+    private var parts = [(span: Range<Int64>, before: Int64)]()
+    private var total: Int64 = 0
+    private var ordered = true
+
+    mutating func add(_ span: Range<Int64>) {
+        guard !span.isEmpty else { return }
+        if let last = parts.last, span.lowerBound < last.span.upperBound { ordered = false }
+        parts.append((span, total))
+        total += span.upperBound - span.lowerBound
+    }
+
+    private func through(_ time: Int64) -> Int64 {
+        var low = 0, high = parts.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if parts[mid].span.upperBound <= time { low = mid + 1 } else { high = mid }
+        }
+        guard low < parts.count else { return total }
+        let part = parts[low]
+        return part.before + max(0, time - part.span.lowerBound)
+    }
+
+    func time(in span: Range<Int64>) -> Int64 {
+        // An out-of-order file still has the same semantics as Figures.
+        guard ordered else {
+            return parts.reduce(0) { sum, part in
+                let clipped = part.span.clamped(to: span)
+                return sum + (clipped.upperBound - clipped.lowerBound)
+            }
+        }
+        return through(span.upperBound) - through(span.lowerBound)
+    }
+}
+
 /// Read the complete shared figures. Only round once, after adding up all the intersecting stretches.
 struct StatPeriod: Sendable {
     let span: Range<Date>, present: Int, away: Int, unknown: Int, longest: Int, rule: Int
-    let apps: [StatUse], sites: [StatUse], omittedApps: Int, omittedSites: Int
+    let apps: [StatUse], sites: [StatUse]
     let counts: [String:Int], clips: Int, unreadClips: Int
-    let stretches: [(span: Range<Date>, seconds: Int)], omittedStretches: Int
-    let gaps: [StatGap], omittedGaps: Int, brief: Int, unreadable: Int
+    let stretches: [(span: Range<Date>, seconds: Int)]
+    let gaps: [StatGap], brief: Int, unreadable: Int
     let unrecorded: Int, unnamed: Int, provisionalFrom: Date?, differentRules: Bool, changed: Bool
 
-    let figures: Figures
+    private var active = DurationIndex()
+    private var foreground = [String: DurationIndex]()
     let rules: [(span: Range<Date>, minutes: Int)]
     let changedRanges: [Range<Date>]
 
     private static func seconds(_ micros: Int64) -> Int { Int((Double(micros) / 1_000_000).rounded()) }
-    init(_ value: Figures) {
-        figures = value
+    init(_ value: Figures, shown: [Timeline.Shown]) {
         func dates(_ range: Range<Int64>) -> Range<Date> { Limits.date(range.lowerBound)..<Limits.date(range.upperBound) }
         let seconds = Self.seconds
         span = dates(value.span)
@@ -68,7 +105,12 @@ struct StatPeriod: Sendable {
         apps = value.apps.map { StatUse(id: $0.app, seconds: seconds($0.time), site: false) }
         sites = value.sites.map { StatUse(id: $0.site, seconds: seconds($0.time), site: true) }
         gaps = value.gaps.reversed().map { StatGap(span: dates($0.span), reason: $0.why.rawValue, missing: $0.missing.sorted()) }
-        (omittedApps, omittedSites, omittedStretches, omittedGaps) = (0, 0, 0, 0)
+        for stretch in value.stretches { active.add(stretch) }
+        for item in shown {
+            guard case .app(let app, let site) = item.front else { continue }
+            foreground["app/" + app, default: DurationIndex()].add(item.span)
+            if let site { foreground["site/" + site, default: DurationIndex()].add(item.span) }
+        }
         brief = seconds(Spans.total(value.brief))
         unreadable = value.unread
         unrecorded = seconds(value.unrecorded)
@@ -80,17 +122,16 @@ struct StatPeriod: Sendable {
         changed = !changedRanges.isEmpty
     }
 
-    func duration(_ range: Range<Date>) -> Int? {
+    func duration(_ range: Range<Date>, focus: StatUse? = nil) -> Int {
         let part = range.clamped(to: span)
-        if part.isEmpty { return 0 }
-        if part == span { return present }
+        guard !part.isEmpty else { return 0 }
+        if focus == nil, part == span { return present }
         let limits = Limits(part)
         let bounds = limits.from..<limits.to
-        return Self.seconds(figures.stretches.reduce(0) { sum, stretch in
-            let clipped = stretch.clamped(to: bounds)
-            return sum + clipped.upperBound - clipped.lowerBound
-        })
+        if let focus { return Self.seconds(foreground[focus.key]?.time(in: bounds) ?? 0) }
+        return Self.seconds(active.time(in: bounds))
     }
+
     /// 仅在同一个原因覆盖整个已过去的区间时，用这个原因说明数据不可用。
     func missingThroughout(_ range: Range<Date>) -> StatGap? {
         let measured = range.clamped(to:span)
@@ -99,11 +140,7 @@ struct StatPeriod: Sendable {
     }
     func use(_ key: String?) -> StatUse? {
         guard let key else { return nil }
-        return (apps + sites).first { $0.key == key }
-    }
-    func focused(_ row: StatUse) -> Int? {
-        if let value = use(row.key) { return value.seconds }
-        return (row.site ? omittedSites : omittedApps) == 0 ? 0 : nil
+        return (key.hasPrefix("site/") ? sites : apps).first { $0.key == key }
     }
 }
 
@@ -116,24 +153,26 @@ struct StatsRequest: Equatable {
     }
 }
 
-@MainActor final class StatsSource: ObservableObject {
-    @Published private(set) var request: StatsRequest?
-    @Published private(set) var period: StatPeriod?
-    @Published private(set) var issue: String?
-    @Published private(set) var slices = [Range<Date>:StatPeriod]()
-    @Published private(set) var failed = Set<Range<Date>>()
-    private var cache = [Range<Date>:StatPeriod]()
-    private var version = -1
+/// A range and all of its columns belong to a single version. Keep a
+/// previous result visible during refresh, but never reuse it for a new one.
+@MainActor @Observable final class StatsSource {
+    private(set) var request: StatsRequest?
+    private(set) var period: StatPeriod?
+    private(set) var issue: String?
+    @ObservationIgnored private var ticket = UUID()
+    @ObservationIgnored private var version = -1
+    @ObservationIgnored private var cache = [(span: Range<Date>, period: StatPeriod)]()
 
     func invalidate() {
+        ticket = UUID()
         request = nil
         period = nil
         issue = nil
-        cache.removeAll()
-        slices.removeAll()
-        failed.removeAll()
+        cache = []
     }
+
     func forget(_ gone: (Range<Date>) -> Bool) -> Bool {
+        cache.removeAll { gone($0.span) }
         guard let request, gone(request.span) else { return false }
         invalidate()
         return true
@@ -143,81 +182,36 @@ struct StatsRequest: Equatable {
         request == StatsRequest(store) ? period : nil
     }
 
-    // 跨范围浏览时，沿用同一批次读到的完整小时或整天。鼠标移动不触发查询。
-    func cached(_ span:Range<Date>) -> StatPeriod? { slices[span] ?? cache[span] }
-
-    private func fetch(_ range: Range<Date>) async throws -> StatPeriod {
-        if let known = cache[range] { return known }
-        try Task.checkCancellation()
-        let read = version, loaded = try await DesktopQuery.stats(range)
-        try Task.checkCancellation()
-        if version == read {
-            if cache.count >= 128 { cache.removeAll(keepingCapacity:true) }
-            cache[range] = loaded
-        }
-        return loaded
-    }
-
-    /// A newer version of the same figures takes the place of the ones shown
-    /// once all of it is there, with the columns that were looked at.
-    private func renew(_ next: StatsRequest, _ version: Int) async {
-        do {
-            try await Task.sleep(for: .milliseconds(100))
-            let value = try await DesktopQuery.stats(next.span)
-            var parts = [Range<Date>:StatPeriod]()
-            while let range = slices.keys.first(where: { parts[$0] == nil }) { parts[range] = try await DesktopQuery.stats(range) }
-            guard request == next, !Task.isCancelled else { return }
+    func load(_ next: StatsRequest, version: Int, now: Date,
+              read: (Range<Date>) async throws -> StatPeriod = DesktopQuery.stats) async {
+        guard !Task.isCancelled else { return }
+        let mine = UUID()
+        ticket = mine
+        if self.version != version {
+            cache = []
             self.version = version
-            cache = parts.merging([next.span:value]) { $1 }
-            period = value; slices = parts; issue = nil
-            failed.removeAll()
-        } catch {
-            guard request == next, !Task.isCancelled else { return }
-            // Old figures do not pass for new ones.
-            period = nil; issue = error.localizedDescription
         }
-    }
-
-    func load(_ next: StatsRequest, version: Int, now: Date) async {
-        if next == request && period != nil {
-            if version != self.version { await renew(next, version) }
+        if next != request {
+            request = next
+            period = nil
+        }
+        issue = nil
+        guard next.span.lowerBound < now, !next.span.isEmpty else { period = nil; return }
+        if let known = cache.first(where: { $0.span == next.span }) {
+            if period == nil { period = known.period }
             return
         }
-        if version != self.version { cache.removeAll(); self.version = version }
-        request = next; issue = nil; period = cache[next.span]
-        slices.removeAll(); failed.removeAll()
-        guard period == nil, next.span.lowerBound < now, !next.span.isEmpty else { return }
         do {
-            try await Task.sleep(for: .milliseconds(100))
-            let value = try await fetch(next.span)
-            if request == next, !Task.isCancelled { period = value }
+            let value = try await read(next.span)
+            guard ticket == mine, !Task.isCancelled else { return }
+            // A few nearby visits can share the most recent snapshot.
+            if cache.count == 4 { cache.removeFirst() }
+            cache.append((next.span, value))
+            period = value
         } catch {
-            if request == next, !Task.isCancelled { issue = error.localizedDescription }
-        }
-    }
-
-    /// 默认复用整段结果，只有高亮应用或网站、或整段明细不全时才读各柱。
-    func breakdown(_ ranges: [Range<Date>], for key: StatsRequest) async {
-        guard !ranges.isEmpty, key == request else { return }
-        try? await Task.sleep(for: .milliseconds(170))
-        // 并发最多两次，留出查询名额给原始记录与搜索。页面切换时一起取消。
-        let pending = ranges.reversed().filter { slices[$0] == nil }
-        for i in stride(from:0, to:pending.count, by:2) {
-            guard key == request, !Task.isCancelled else { return }
-            async let first: Void = slice(pending[i], key)
-            if i + 1 < pending.count { await slice(pending[i+1],key) }
-            await first
-        }
-    }
-
-    private func slice(_ range: Range<Date>, _ key: StatsRequest) async {
-        do {
-            var value: StatPeriod, read: Int
-            repeat { read = version; value = try await fetch(range) } while version != read
-            guard key == request, !Task.isCancelled else { return }
-            slices[range] = value; failed.remove(range)
-        } catch {
-            if key == request, !Task.isCancelled { failed.insert(range) }
+            guard ticket == mine, !Task.isCancelled else { return }
+            period = nil
+            issue = error.localizedDescription
         }
     }
 }

@@ -95,6 +95,22 @@ func checkDesktop(in parent: URL) async throws {
     try require(store.records.apps.count == 2 && !store.pages.contains(.raw), "changing day preserves multiple filters")
     store.visit(.summary)
     try require(store.day == -3 && store.byTopic, "returning keeps the summary date and view")
+    // Compare the display cache with normal wall-clock navigation. Include
+    // a clock change where the system time zone observes one.
+    var calendarDays = [0, -3]
+    if let change = HistoryDay.calendar.timeZone.nextDaylightSavingTimeTransition(after: Date(timeIntervalSince1970: 1_730_000_000)) {
+        calendarDays.append(HistoryDay.offset(change))
+        if let next = HistoryDay.calendar.timeZone.nextDaylightSavingTimeTransition(after: change.addingTimeInterval(86_400)) {
+            calendarDays.append(HistoryDay.offset(next))
+        }
+    }
+    for day in calendarDays + [0] {
+        let grid = HistoryDay.grid(day)
+        try require(grid.slots.count == 96 && grid.slots.indices.allSatisfy { i in
+            grid.slots[i].span == HistoryDay.statRange(day, i * 900, (i + 1) * 900)
+        } && grid.range(day: day, from: 3660, to: 7260) == HistoryDay.statRange(day, 3660, 7260),
+                    "the shared clock grid and navigation use the same local day and partial hours")
+    }
     let start = HistoryDay.start(-3, 9*3600)
     let resources = summaries.resources
     try FileManager.default.createDirectory(at:resources,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])

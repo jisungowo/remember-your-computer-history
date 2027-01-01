@@ -461,6 +461,18 @@ func checkFigures(in root: URL) async throws {
     /// Cut anywhere, kept or not: the pieces are the whole.
     func same(_ day: Day, _ from: String, _ to: String, _ cuts: [String], _ line: Int = #line) throws {
         let whole = day.figures(from, to), edges = [from] + cuts + [to], parts = zip(edges, edges.dropFirst()).map { day.figures($0, $1) }
+        // Every chart column, including an application or site crossing
+        // its edge, must match a separately issued statistics query.
+        let report = Statistics.report(day.live, day.statistics, whole.span, now: Day.at("23:00"))
+        let period = StatPeriod(report.figures, shown: report.shown)
+        for (start, part) in zip(edges, parts) {
+            let span = Day.at(start)..<Limits.date(part.span.upperBound)
+            try require(period.duration(span) == Int((Double(part.present) / 1_000_000).rounded()), line)
+            for row in period.apps + period.sites {
+                let time = row.site ? part.sites.first(where: { $0.site == row.id })?.time : part.apps.first(where: { $0.app == row.id })?.time
+                try require(period.duration(span, focus: row) == Int((Double(time ?? 0) / 1_000_000).rounded()), line)
+            }
+        }
         for name in Set(whole.counts.keys) { try require(parts.reduce(0) { $0 + ($1.counts[name] ?? 0) } == whole.counts[name], line) }
         for app in whole.apps { try require(parts.reduce(0) { $0 + $1.time(app.app) * 1 } == whole.time(app.app), line) }
         for site in whole.sites { try require(parts.reduce(0) { $0 + ($1.sites.first { $0.site == site.site }?.time ?? 0) } == site.time, line) }

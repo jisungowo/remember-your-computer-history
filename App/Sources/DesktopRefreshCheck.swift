@@ -417,10 +417,16 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     at.expect(first.rule == 3 && first.present > 0, "statistics: by the rule as it is (\(first.present) s)")
     store.focus = "app/example.A"
     try await at.pass()
-    let height = at.height, columns = store.stats.slices.count
+    let height = at.height
+    let segment = Day.at("10:00")..<Day.at("10:15")
+    func selected() -> Int? {
+        guard let shown = store.stats.shown(store), let app = shown.use(store.focus) else { return nil }
+        return shown.duration(segment, focus: app)
+    }
+    let column = selected()
     try await at.comeBack()
     at.expect(at.lowest >= height - 1, "statistics: coming back does not take them away meanwhile (at least \(at.lowest) of \(height))")
-    at.expect(columns > 0 && store.stats.slices.count == columns && store.focus == "app/example.A", "statistics: nor what is picked out in the chart (\(store.stats.slices.count) of \(columns))")
+    at.expect(column == 360 && selected() == column && store.focus == "app/example.A", "statistics: the focused app still accounts for two three-minute stretches (\(selected() ?? -1) s)")
 
     let spoken = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
     NSApp.accessibilitySetValue(true, forAttribute: spoken)
@@ -434,6 +440,35 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     try await at.pass()
     let second = store.stats.shown(store)
     at.expect(changed.contains("awayAfterMinutes") && second?.rule == 10 && (second?.present ?? 0) > first.present, "statistics: another rule, set by an AI, shows in the open window (\(second?.present ?? -1) s)")
+    guard let second else { return at.problems }
+    let request = StatsRequest(store)
+    let source = StatsSource()
+    var suspended: CheckedContinuation<StatPeriod, Never>?
+    let late = Task {
+        await source.load(request, version: 1, now: store.now) { _ in
+            await withCheckedContinuation { suspended = $0 }
+        }
+    }
+    try await at.until { suspended != nil }
+    guard let suspended else {
+        late.cancel()
+        at.expect(false, "statistics: the controlled read started")
+        return at.problems
+    }
+    // Erase and then open the very same range. Even the same request
+    // and version must not let the old read restore a deleted result.
+    let dropped = source.forget { $0.overlaps(segment) }
+    await source.load(request, version: 1, now: store.now) { _ in second }
+    suspended.resume(returning: first)
+    await late.value
+    var reads = 0
+    await source.load(request, version: 1, now: store.now) { _ in reads += 1; return first }
+    at.expect(dropped && reads == 0 && source.period?.rule == second.rule,
+              "statistics: a late result cannot overwrite the replacement or its cache")
+    await source.load(request, version: 2, now: store.now) { _ in throw DesktopQuery.Failure.invalid }
+    at.expect(source.period == nil && source.issue != nil, "statistics: a failed refresh cannot expose stale data")
+    await source.load(request, version: 2, now: store.now) { _ in first }
+    at.expect(source.period?.rule == first.rule && source.issue == nil, "statistics: retry reads a fresh snapshot")
     let changedHere = try await at.ask("update_settings", ["awayAfterMinutes": 15])
     try await at.pass(0.4)
     let setting = words(control.contentView!)
@@ -444,10 +479,10 @@ private func statisticsFollow(_ place: URL) async throws -> [String] {
     let deleted = try await at.ask("delete_statistics", span)
     try await at.pass()
     let third = store.stats.shown(store)
-    at.expect(deleted.contains("deletedQuarters") && (third?.present ?? .max) < (second?.present ?? 0), "statistics: what an AI deletes is gone from the open window (\(third?.present ?? -1) s, \(deleted.prefix(80)))")
+    at.expect(deleted.contains("deletedQuarters") && (third?.present ?? .max) < second.present, "statistics: what an AI deletes is gone from the open window (\(third?.present ?? -1) s, \(deleted.prefix(80)))")
     let remade = try await at.ask("recompute_statistics", span.merging(["by": "records"]) { own, _ in own })
     try await at.pass()
-    at.expect(remade.contains("remadeQuarters") && store.stats.shown(store)?.present == second?.present, "statistics: and what it has made again is back (\(store.stats.shown(store)?.present ?? -1) s, \(remade.prefix(80)))")
+    at.expect(remade.contains("remadeQuarters") && store.stats.shown(store)?.present == second.present, "statistics: and what it has made again is back (\(store.stats.shown(store)?.present ?? -1) s, \(remade.prefix(80)))")
     return at.problems
 }
 
