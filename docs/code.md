@@ -132,7 +132,7 @@
 
 `python3 -B Tests/spec_index.py` 检查每项都写了、写的节都存在，`check.sh` 会先跑它；加 `--list` 按节列出有哪些检查，哪一节还没有。
 
-耗时较长的诊断按改动单独运行。`swift run recorder-capture-checks --cut-click` 逐个打断点击后的读取，核对暂停、恢复、停止和重启的边界。`swift run recorder-capture-checks --ax-limits` 检查大文本、宽控件树和密码框。这两项不计入默认的 `capture` 组。
+耗时较长的诊断按改动单独运行。`swift run recorder-capture-checks --cut-click` 在点击后前两轮检查的每次回调中分别暂停或停止，另在最后一轮内容读取时检查暂停、停止、恢复和重启。`swift run recorder-capture-checks --ax-limits` 检查大文本、宽控件树和密码框。这两项不计入默认的 `capture` 组。
 
 `Tests/RecorderE2E/` 用隐藏窗口走完采集、写文件、读回。`check.sh` 只跑默认的那组；`swift run recorder-e2e --system-ax` 用系统辅助功能接口读本进程的窗口，`--soak` 和 `--soak-long` 模拟连续 6 小时和 7 天，查占用和漏放。这三个要在没有安全输入时单独运行。
 

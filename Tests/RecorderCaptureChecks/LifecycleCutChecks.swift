@@ -75,6 +75,7 @@ func lifecycleCuts(_ app: FixtureApplication, path: String) throws {
                     names.append(label)
                     guard index == names.count else { return }
                     cut = true
+                    if followup && (committed != 2 || !label.contains("AXHelp")) { error = true }
                     do {
                         if mode == "normal" {
                             // Positive control changes the field at the same batch.
