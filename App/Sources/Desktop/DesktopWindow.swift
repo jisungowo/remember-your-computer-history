@@ -202,8 +202,24 @@ final class Shell: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
             field.selectText(nil)
         }
     }
+    // A width change can wrap text on every row above the visible
+    // summary. Take the position before SwiftUI remeasures the day.
+    private final class PageHost: NSHostingView<MainView> {
+        override func setFrameSize(_ size: NSSize) {
+            guard window != nil, frame.width > 0, size.width != frame.width else {
+                super.setFrameSize(size)
+                return
+            }
+            let store = rootView.store
+            let timeline = store.page == .summary && store.query.isEmpty && store.reader == nil && !store.byTopic
+            if timeline { store.keepPlace() }
+            super.setFrameSize(size)
+            if timeline { store.settle() }
+        }
+    }
+
     private func buildWindow() {
-        let host = NSHostingView(rootView:MainView(store:store))
+        let host = PageHost(rootView:MainView(store:store))
         host.sceneBridgingOptions = []
         window.contentView = host
         window.contentMinSize = NSSize(width: 460, height: 405)

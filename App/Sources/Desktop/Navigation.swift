@@ -31,9 +31,9 @@ enum Dialog: Int, Identifiable {
 }
 
 extension DesktopStore {
-    func snapshot(query: String? = nil) -> Location {
+    func snapshot() -> Location {
         let landing = reader == nil ? records.selection ?? anchor ?? target : (readerSection.isEmpty ? "top" : readerSection)
-        let visibleList = (query ?? self.query).isEmpty && reader == nil
+        let visibleList = query.isEmpty && reader == nil
         let position = readingPosition(track:visibleList, preferring:landing)
         // Save the parent while the loaded index is still available. A visit
         // to a different range can evict both the index and its child pages.
@@ -42,8 +42,8 @@ extension DesktopStore {
             saved.landing = recordParent(of: id)
         }
         return Location(page: page, scale: scale, custom: custom, day: day, range: range, exact: exact, focus: focus,
-                 query: query ?? self.query, target: page == .summary && reader == nil ? nil : target, term: term, records: saved, toggles: readerToggles,
-                 parts: openParts, reader:reader, section:readerSection, search:search, anchor: !self.query.isEmpty && query == nil ? search.selection : landing,
+                 query: query, target: page == .summary && reader == nil ? nil : target, term: term, records: saved, toggles: readerToggles,
+                 parts: openParts, reader:reader, section:readerSection, search:search, anchor: query.isEmpty ? landing : search.selection,
                  byTopic:byTopic,openedTopics:openedTopics,position:position,recordDate:recordDate)
     }
     func restore(_ old: Location) {

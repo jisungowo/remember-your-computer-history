@@ -102,9 +102,14 @@ final class DesktopStore {
         finding = false
         if !query.isEmpty { query = "" }
     }
-    var query = "" { didSet {
-        if oldValue != query && !restoring {
-            if oldValue.isEmpty { beforeSearch.append(snapshot(query:"")) }
+    var query = "" {
+        willSet {
+            // Capture the visible scroller before the first character
+            // replaces the reader or the list with the search results.
+            if !restoring && query.isEmpty && !newValue.isEmpty { beforeSearch.append(snapshot()) }
+        }
+        didSet {
+            guard oldValue != query && !restoring else { return }
             if query.isEmpty, let before = beforeSearch.popLast() {
                 restore(before)
             } else {
@@ -114,7 +119,7 @@ final class DesktopStore {
                 target = nil; term = ""
             }
         }
-    } }
+    }
     var records: RecordsState
     var target: String?
     var term = ""

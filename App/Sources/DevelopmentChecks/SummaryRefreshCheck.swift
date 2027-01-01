@@ -12,7 +12,8 @@ func denseDay(_ place: URL) async throws -> [String] {
         for index in 0..<48 {
             let start = HistoryDay.start(-2, 7 * 3600 + index * 900)
             let summary = String(repeating: "You compared both reports, checked the figures and marked the differences. ", count: index == 46 ? 7 : 1)
-            let text = "---\ntitle: Check \(index)\ndescription: \(summary)\napplications: [com.apple.finder, com.apple.Safari]\n---\nSection \(index)"
+            let detail = index == 5 || index == 47 ? String(repeating: "\nCompare the two reports.", count: 72) : ""
+            let text = "---\ntitle: Check \(index)\ndescription: \(summary)\napplications: [com.apple.finder, com.apple.Safari]\n---\nSection \(index)\(detail)"
             try PrivateFile.create(Data(text.utf8), at: folder.appendingPathComponent(SummaryFile.name(.short, start)))
         }
     }
@@ -100,17 +101,20 @@ func denseDay(_ place: URL) async throws -> [String] {
               "summaries: returning restores the exact row and reading position (\(at.y) of \(y))")
 
     store.openNote(last)
-    try await at.until { store.reading.document != nil }
-    let new = "---\ntitle: New\ndescription: It arrived while you were reading.\n---\nText"
+    try await searchWhileReading(at, note: last, overDay: true)
+    let new = "---\ntitle: New\ndescription: It arrived while you were reading.\napplications: [com.apple.finder]\n---\nText"
     let addition = SummaryFile.name(.short, HistoryDay.start(-2, 20 * 3600))
     try PrivateFile.create(Data(new.utf8), at:folder.appendingPathComponent(addition))
+    let plain = "---\ntitle: Plain\ndescription: No application icons.\napplications: []\n---\nText"
+    let shorter = SummaryFile.name(.short, HistoryDay.start(-2, 19 * 3600 + 2700))
+    try PrivateFile.create(Data(plain.utf8), at:folder.appendingPathComponent(shorter))
     store.reload(.notes)
-    try await at.until { store.notes.count == 49 && !store.loading }
+    try await at.until { store.notes.count == 50 && !store.loading }
     store.back()
     try await at.until { reached() && abs((at.depth(last.id) ?? -999) - (depth ?? 0)) < 1 }
     try await at.pass(0.24)
-    at.expect(store.notes.count == 49 && reached() && at.y > y && abs((at.depth(last.id) ?? -999) - (depth ?? 0)) < 1,
-              "summaries: a new note while reading preserves the row instead of the old distance from the top")
+    at.expect(store.notes.count == 50 && store.shown.prefix(2).map(\.title) == ["New", "Plain"] && reached() && at.y > y && abs((at.depth(last.id) ?? -999) - (depth ?? 0)) < 1,
+              "summaries: new notes of different heights while reading preserve the row instead of the old distance from the top")
     store.locateTime(32)
     store.locateTime(72)
     let latest = store.shown.first { $0.start == HistoryDay.start(-2, 18 * 3600) }
@@ -119,19 +123,91 @@ func denseDay(_ place: URL) async throws -> [String] {
     try await at.pass(0.16)
     at.expect(latestVisible() && store.anchor == latest?.id, "summaries: the latest of two rapid requests wins")
     store.query = "Check 47"
-    try await at.until { !store.results.busy && !store.results.notes.isEmpty }
+    func matching() -> Bool { !store.results.busy && store.results.notes.first?.note.title == "Check 47" }
+    try await at.ready(matching)
     guard let hit = store.results.notes.first else { throw PrivateFile.invalid }
     store.openFound(hit)
     try await at.until { store.reading.document != nil && store.scroller != nil && words(view).contains(hit.note.title) }
-    at.expect(store.reader?.id == hit.id && words(view).contains(hit.note.title) && attachedRows().count < 48,
+    at.expect(store.reader?.id == hit.id && words(view).contains(hit.note.title) && store.pageMarker?.window == nil,
               "summaries: opening a search result does not build the day behind the reader")
+    try await searchWhileReading(at, note: hit.note, overDay: false)
     store.back()
-    try await at.until { store.query == "Check 47" && !store.results.busy && !store.results.notes.isEmpty }
+    try await at.until { store.query == "Check 47" && matching() }
     store.closeSearch()
     try await at.until { store.reader == nil && store.query.isEmpty && latestVisible() }
     at.expect(latestVisible(), "summaries: closing the search returns to the day")
+    try await narrowDay(at)
     try await longWeek(at, folder: folder)
     return at.problems
+}
+
+/// Spec: interface.md 在哪里
+@MainActor
+private func searchWhileReading(_ at: Reading, note: Note, overDay: Bool) async throws {
+    let store = at.store
+    let offset: CGFloat = 400
+    try await at.ready { store.reading.document != nil && at.canScroll(to: offset) }
+    at.y = offset
+    try await at.ready { abs(at.y - offset) < 1 }
+    let behind = store.pageMarker?.enclosingScrollView?.contentView.bounds.minY
+    at.expect(overDay ? abs((behind ?? offset) - offset) > 100 : behind == nil,
+              "summaries: the reader and the day have independent positions")
+    store.query = "Check 12"
+    try await at.ready { !store.results.busy && store.results.notes.contains { $0.note.title == "Check 12" } }
+    store.back()
+    try await at.ready { store.query.isEmpty && store.reader?.id == note.id && at.canScroll(to: offset) }
+    at.expect(abs(at.y - offset) < 1,
+              "summaries: closing search restores the reader at \(offset), got \(at.y) (day behind: \(overDay))")
+}
+
+/// Spec: interface.md 能有什么, 在哪里
+@MainActor
+private func narrowDay(_ at: Reading) async throws {
+    let store = at.store
+    // A long introduction far below the initial viewport. The reader
+    // changes width before we return, so a fixed scroll offset won't work.
+    guard let note = store.shown.first(where: { $0.start == HistoryDay.start(-2, 14 * 3600) })
+        else { throw PrivateFile.invalid }
+    let detail = String(repeating: "Revisit the report and compare both columns. ", count: 10)
+    let text = "---\ntitle: A comparison\ndescription: \(detail)\napplications: [com.apple.finder]\n---\nBoth reports"
+    try PrivateFile.replace(note.url, with:Data(text.utf8))
+    at.window.setContentSize(NSSize(width:460, height:480))
+    store.reload(.notes)
+    try await at.ready { !store.loading && store.noteIndex[note.id]?.title == "A comparison" }
+    guard let updated = store.noteIndex[note.id], updated.detail.count > 400 else { throw PrivateFile.invalid }
+    store.locateTime(14 * 4)
+    func visible() -> Bool { (0..<260).contains(at.depth(note.id) ?? -1) }
+    try await at.ready(visible)
+    let key = "intro/" + note.id
+    let before = store.rowFrames[note.id]?.height ?? 0
+    store.openParts.insert(key)
+    try await at.ready { (store.rowFrames[note.id]?.height ?? 0) > before + 30 }
+    let expanded = store.rowFrames[note.id]?.height ?? 0
+    let depth = at.depth(note.id) ?? -999
+    at.expect(visible() && before > 0 && expanded > before + 30,
+              "summaries: expanding a later row keeps it in view in a narrow window")
+    store.openNote(updated)
+    try await at.ready { store.reading.document != nil && store.scroller != nil }
+    at.window.setContentSize(NSSize(width:680, height:560))
+    try await at.pass(0.12)
+    store.back()
+    try await at.until { abs((at.depth(note.id) ?? -999) - depth) < 1 }
+    try await at.pass(0.16)
+    let resized = store.rowFrames[note.id]?.height ?? 0
+    at.expect(visible() && abs((at.depth(note.id) ?? -999) - depth) < 1 &&
+              store.openParts.contains(key) && resized < expanded,
+              "summaries: returning after resize keeps the expanded row in place")
+    store.openParts.remove(key)
+    try await at.pass(0.16)
+    at.window.setContentSize(NSSize(width:460, height:480))
+    func restored() -> Bool {
+        abs((store.rowFrames[note.id]?.height ?? 0) - before) < 1 &&
+            abs((at.depth(note.id) ?? -999) - depth) < 1
+    }
+    try await at.until(restored)
+    try await at.pass(0.16)
+    at.expect(restored(), "summaries: the next resize keeps the row in place at its narrow height")
+    at.window.setContentSize(NSSize(width:480, height:600))
 }
 
 /// Spec: interface.md 能有什么, 在哪里

@@ -144,31 +144,6 @@ private struct EmptySummaries: View {
     }
 }
 
-/// Keep the current day mounted during a short trip into the reader.
-/// A direct link into a note must never construct a list behind it.
-struct SummaryDay: View {
-    let store: DesktopStore
-    @State private var mounted: Range<Date>?
-
-    var body: some View {
-        let note = store.reader, interval = store.interval
-        VStack(alignment: .leading, spacing: 0) {
-            if note == nil || mounted == interval {
-                SummaryBlock(store: store)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(height: note == nil ? nil : 0, alignment: .top)
-                    .opacity(note == nil ? 1 : 0)
-                    .accessibilityHidden(note != nil)
-                    .allowsHitTesting(note == nil)
-                    .disabled(note != nil)
-                    .onChange(of: interval, initial: true) { _, range in mounted = range }
-                    .onDisappear { mounted = nil }
-            }
-            if let note { ReaderView(store: store, note: note) }
-        }
-    }
-}
-
 struct SummaryBlock: View {
     let store: DesktopStore
 
@@ -195,15 +170,26 @@ struct SummaryBlock: View {
     }
 
     private func timeline(_ entries:[Note]) -> some View {
-        VStack(alignment:.leading,spacing:0) {
-            rows(entries[...], on:HistoryDay.date(store.day, relativeTo:store.today))
+        let midnight = HistoryDay.date(store.day, relativeTo:store.today)
+        // Keep the first few introductions out of the lazy height
+        // estimate. Expanding and collapsing one must not shift the
+        // scroll range of the rest of the day.
+        let lead = entries.prefix(8)
+        return VStack(alignment:.leading,spacing:0) {
+            rows(lead, on:midnight)
+            if entries.count > lead.count {
+                LazyVStack(alignment:.leading,spacing:0) {
+                    rows(entries[...], on:midnight, skipping:lead.count)
+                }
+            }
         }
     }
 
     // A single stack entry per note keeps the same identity when a
     // heading, introduction or group of children opens or closes.
-    private func rows(_ entries:ArraySlice<Note>, on midnight:Date) -> some View {
-        ForEach(Array(zip(entries.indices, entries)), id:\.1.id) { i, n in
+    private func rows(_ entries:ArraySlice<Note>, on midnight:Date, skipping:Int = 0) -> some View {
+        let part = entries.dropFirst(skipping)
+        return ForEach(Array(zip(part.indices, part)), id:\.1.id) { i, n in
             VStack(alignment:.leading,spacing:0) {
                 let details = n.long ? store.noteIndex.children(of: n, in: store.interval) : []
                 let first = i == entries.startIndex

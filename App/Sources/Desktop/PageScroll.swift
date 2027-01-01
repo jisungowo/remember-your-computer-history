@@ -108,6 +108,7 @@ private extension NSScrollView {
 struct PageNavigation: ViewModifier {
     let store: DesktopStore
     let scroll: ScrollViewProxy
+    let active: Bool
     @State private var previous = 0
     @State private var manualTick: Int?
     private struct Request: Equatable {
@@ -125,14 +126,14 @@ struct PageNavigation: ViewModifier {
                               query:store.query, reader:store.query.isEmpty ? store.reader?.id : nil, tick:store.scrollTick)
         content
             .onReceive(NotificationCenter.default.publisher(for: NSScrollView.willStartLiveScrollNotification)) { event in
-                guard let view = event.object as? NSScrollView, view === store.scroller else { return }
+                guard active, let view = event.object as? NSScrollView, view === store.scroller else { return }
                 manualTick = store.scrollTick
                 store.scrollID = ""
                 store.reading.pendingY = nil
                 store.place = nil
             }
             .task(id: request) {
-                guard !Task.isCancelled, request.tick == store.scrollTick else { return }
+                guard active, !Task.isCancelled, request.tick == store.scrollTick else { return }
                 // A new page without an explicit target starts at the top.
                 // Never ask the proxy to go there as well as restoring a row.
                 let explicit = previous != request.tick
@@ -155,7 +156,7 @@ struct PageNavigation: ViewModifier {
         let anchor: UnitPoint? = top ? .top : (selected ? UnitPoint(x:0.5, y:0.25) : nil)
         // A lazy container may first need the enclosing day, then the
         // destination itself.
-        let timeline = store.page == .summary && store.scale != .day && store.reader == nil &&
+        let timeline = store.page == .summary && store.reader == nil &&
             store.query.isEmpty && !store.byTopic
         let note = timeline ? store.noteIndex.row(id) : nil
         let parent = note.flatMap { item in
@@ -168,11 +169,11 @@ struct PageNavigation: ViewModifier {
         // After a long jump, LazyVStack can replace its height estimates
         // even if the requested view existed. Check the destination after
         // layout has had a turn, stopping when two positions agree.
-        let acrossDays = date || day != nil
-        let count = acrossDays ? 6 : 3
+        let lazyRows = date || day != nil
+        let count = lazyRows ? 6 : 3
         var previousY: CGFloat?
         for pass in 0..<count {
-            if pass == 0 || !acrossDays { await Task.yield() }
+            if pass == 0 || !lazyRows { await Task.yield() }
             else { await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } } }
             guard !Task.isCancelled, tick == store.scrollTick, id == store.scrollID else { return }
             store.scroller?.window?.contentView?.layoutSubtreeIfNeeded()
@@ -195,13 +196,13 @@ struct PageNavigation: ViewModifier {
                     // Two requests for the same offset are not evidence that
                     // the first one held. A lazy section may have moved again
                     // between passes as its children became visible.
-                    if !acrossDays || previousY == reached && bounds.minY == reached { return }
+                    if !lazyRows || previousY == reached && bounds.minY == reached { return }
                     previousY = reached
                     continue
                 }
             }
             previousY = nil
-            if pass == 0, let day {
+            if pass == 0, store.scale != .day, let day {
                 scroll.scrollTo("day\(max(day, store.days.first ?? day))", anchor:.top)
             } else if pass == 1, let parent {
                 scroll.scrollTo(parent.id, anchor:.top)

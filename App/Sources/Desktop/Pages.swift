@@ -80,6 +80,61 @@ struct Hover<Content: View>: View {
 }
 
 
+/// The reader has its own scroll position. Leave a day in place if this
+/// window actually showed it, but do not build a list for a direct link.
+private struct PageStack: View {
+    let store: DesktopStore
+    @State private var mounted: Range<Date>?
+
+    var body: some View {
+        let note = store.query.isEmpty ? store.reader : nil
+        let day = store.query.isEmpty && store.page == .summary && store.scale == .day && !store.byTopic
+            ? store.interval : nil
+        ZStack {
+            if note == nil || day != nil && mounted == day {
+                surface(active:note == nil) {
+                    if !store.query.isEmpty { SearchResults(store: store) }
+                    else {
+                        switch store.page {
+                        case .summary: SummaryBlock(store:store)
+                        case .stats: StatsPage(store:store)
+                        case .clips: ClipsBlock(store:store)
+                        case .raw: RawBlock(store:store)
+                        case .ai: IdeasBlock(store:store)
+                        }
+                    }
+                }
+                .opacity(note == nil ? 1 : 0)
+                .accessibilityHidden(note != nil)
+                .allowsHitTesting(note == nil)
+                .disabled(note != nil)
+                .onChange(of:day, initial:true) { _, current in mounted = current }
+                .onDisappear { mounted = nil }
+            }
+            if let note {
+                surface(reader:true) { ReaderView(store:store, note:note) }
+            }
+        }
+    }
+
+    private func surface<Content:View>(active:Bool = true, reader:Bool = false,
+                                        @ViewBuilder content: @escaping () -> Content) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(spacing:0) {
+                    Color.clear.frame(height:0).id("top").background {
+                        if !reader { PageScrollMark(store:store) }
+                    }
+                    VStack(alignment:.leading,spacing:Look.section) { content() }
+                        .padding(.horizontal,Look.edge).padding(.vertical,Look.inset)
+                        .frame(maxWidth:Look.width).frame(maxWidth:.infinity)
+                }.coordinateSpace(.named("page"))
+            }
+            .modifier(PageNavigation(store:store, scroll:scroll, active:active))
+        }
+    }
+}
+
 struct MainView: View {
     @Bindable var store: DesktopStore
     var body: some View {
@@ -93,29 +148,7 @@ struct MainView: View {
                 }
                 if store.page != .ai && store.reader == nil { TimeHead(store: store); Divider() }
             }
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(spacing:0) {
-                        Color.clear.frame(height:0).id("top").background(PageScrollMark(store:store))
-                        VStack(alignment: .leading, spacing: Look.section) {
-                        if !store.query.isEmpty { SearchResults(store: store) }
-                        else if store.page == .summary && store.scale == .day && !store.byTopic {
-                            SummaryDay(store: store)
-                        } else if let note = store.reader { ReaderView(store:store, note:note) }
-                        else {
-                            switch store.page {
-                            case .summary: SummaryBlock(store: store)
-                            case .stats: StatsPage(store: store)
-                            case .clips: ClipsBlock(store: store)
-                            case .raw: RawBlock(store: store)
-                            case .ai: IdeasBlock(store: store)
-                            }
-                        }
-                    }.padding(.horizontal,Look.edge).padding(.vertical,Look.inset).frame(maxWidth:Look.width).frame(maxWidth: .infinity)
-                    }.coordinateSpace(.named("page"))
-                }
-                .modifier(PageNavigation(store:store, scroll:scroll))
-            }.background(Color(nsColor: .textBackgroundColor))
+            PageStack(store:store).background(Color(nsColor: .textBackgroundColor))
             Divider()
             RecordingBar(store:store)
         }.frame(minWidth: 440, minHeight: 360)
