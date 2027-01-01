@@ -5,37 +5,49 @@ import Foundation
 /// Match their evidence for a short time, without retaining the selected text.
 struct RecentSelections {
     struct Sample {
-        let control: AnyHashable
-        let range: NSRange?
-        let digest: SHA256.Digest
+        let pid: pid_t
+        let tick: Int64
+        let control: AnyHashable?
+        var range: NSRange?
+        let digest: SHA256.Digest?
 
-        init?(control: AnyHashable?, text: String?, range: NSRange?) {
-            guard let control, let text, !text.isEmpty else { return nil }
+        init(pid: pid_t, tick: Int64, control: AnyHashable?, text: String?, range: NSRange?) {
+            self.pid = pid
+            self.tick = tick
             self.control = control
             self.range = range
             // String equality would fold canonically equivalent characters.
-            digest = SHA256.hash(data: Data(text.utf8))
+            if let text, !text.isEmpty, control != nil {
+                digest = SHA256.hash(data: Data(text.utf8))
+            } else { digest = nil }
         }
     }
 
-    private var written = [(pid: pid_t, sample: Sample?, time: Date)]()
+    private var written = [Sample]()
 
-    func includes(_ sample: Sample?, in pid: pid_t, at time: Date = Date()) -> Bool {
-        guard let sample else { return false }
-        let since = time.addingTimeInterval(-3)
-        for (app, previous, writtenAt) in written.reversed() where writtenAt > since && app == pid {
-            // Some controls supply the text but not its position.
-            if let prior = previous, prior.control == sample.control, prior.digest == sample.digest,
-               prior.range == nil || sample.range == nil || prior.range == sample.range { return true }
-            // A change, including a recorded clear, ends the previous
-            // selection. A late reading can still match the earlier one.
-            if writtenAt <= time { return false }
+    mutating func matches(_ sample: Sample?) -> Bool {
+        guard let sample, let control = sample.control, let digest = sample.digest else { return false }
+        // Either reader can be late. Only adjacent observations of this
+        // app can match, never across another selection or a clear.
+        let before = written.lastIndex { $0.pid == sample.pid && $0.tick <= sample.tick }
+        let after = written.firstIndex { $0.pid == sample.pid && $0.tick > sample.tick }
+        for case let index? in [before, after] {
+            let previous = written[index]
+            guard abs(previous.tick - sample.tick) < 3_000_000,
+                  previous.control == control, previous.digest == digest else { continue }
+            if let a = previous.range, let b = sample.range, a != b { continue }
+            // One control may only report the text. Once either reader
+            // supplies the position, a later move can be distinguished.
+            if previous.range == nil { written[index].range = sample.range }
+            return true
         }
         return false
     }
 
-    mutating func remember(_ sample: Sample?, in pid: pid_t) {
-        written.append((pid, sample, Date()))
+    mutating func remember(_ sample: Sample?) {
+        guard let sample else { return }
+        let insertion = written.firstIndex { $0.tick > sample.tick } ?? written.endIndex
+        written.insert(sample, at: insertion)
         if written.count > 8 { written.removeFirst() }
     }
 }

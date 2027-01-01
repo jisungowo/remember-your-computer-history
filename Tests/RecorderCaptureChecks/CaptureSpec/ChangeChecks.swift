@@ -12,6 +12,7 @@ import RecorderStore
 func changeChecks(_ app: FixtureApplication) throws {
     try withHiddenWindow(app) { fixture in
         app.fixtureFocus = fixture.text
+        try delayedReadings()
         try selectionChanges(app, fixture)
         /// Each step changes the field, then waits for the reading or the end of the burst.
         @MainActor func edit(_ start: String, _ steps: [(String, TimeInterval)], keys: [String] = []) throws -> Sink {
@@ -121,6 +122,29 @@ func changeChecks(_ app: FixtureApplication) throws {
         try session.stop()
         try check("nor does a selection of it", !picked.rows("selection.changed").isEmpty && (try !picked.contains("abcdefgh")))
     }
+}
+
+/// Mechanism: a whole batch can arrive after its observations have finished.
+/// Spec: capture.md 记录项, 共同字段
+@MainActor
+private func delayedReadings() throws {
+    var history = RecentSelections()
+    func accepted(_ offset: Int?, _ step: Int64) -> Bool {
+        let sample = RecentSelections.Sample(pid: 1, tick: step * 100_000, control: "editor",
+                                            text: "word", range: offset.map { NSRange(location: $0, length: 4) })
+        guard !history.matches(sample) else { return false }
+        history.remember(sample)
+        return true
+    }
+    try check("delayed delivery preserves a return to an earlier selection",
+              accepted(0, 1) && accepted(5, 2) && accepted(0, 3) && !accepted(0, 4))
+    history = RecentSelections()
+    try check("a reading without a position cannot hide two known positions",
+              accepted(nil, 1) && !accepted(0, 2) && accepted(5, 3))
+    history = RecentSelections()
+    try check("late observations match only their neighbors, within the coalescing window",
+              accepted(5, 6) && accepted(0, 2) && !accepted(0, 1) && !accepted(5, 5) &&
+              accepted(0, 7) && accepted(0, 40))
 }
 
 /// Spec: capture.md 记录项, 共同字段

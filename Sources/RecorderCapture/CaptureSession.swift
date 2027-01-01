@@ -1613,7 +1613,7 @@ public final class CaptureSession {
     private func repetition(_ action: PinnedAction, selected: RecentSelections.Sample?, closing: Bool) -> Repetition {
         switch action.kind {
         case .selectedText:
-            return selections.includes(selected, in: action.pin.app.pid, at: action.time) ? .written : .new
+            return selections.matches(selected) ? .written : .new
         case .field:
             // The regular observer reads the focused editor as well.
             guard editor.tracks(action.pin.element) else { return .new }
@@ -1691,7 +1691,8 @@ public final class CaptureSession {
             guard Date().timeIntervalSince(action.time) < 15 else { mouseRegistration.recordPin(.dropExpired); continue }
             let selected: RecentSelections.Sample?
             if case let .selectedText(text, range) = action.kind {
-                selected = .init(control: action.pin.element, text: text, range: range)
+                selected = .init(pid: action.pin.app.pid, tick: action.facts.seen.tick,
+                                 control: action.pin.element, text: text, range: range)
             } else { selected = nil }
             switch repetition(action, selected: selected, closing: closing) {
             case .written: mouseRegistration.recordPin(.matched); continue
@@ -1712,7 +1713,7 @@ public final class CaptureSession {
                 // Rows stay in time order. A late gesture moves by less
                 // than its own delay.
                 let time = max(action.time, lastRow ?? action.time)
-                let generation = revision
+                let generation = revision, before = status.eventCount
                 let body = pinnedBody(action, labelled: labelled)
                 var facts = action.facts
                 facts.missing = action.pin.missing + action.ends.flatMap(\.missing)
@@ -1737,7 +1738,7 @@ public final class CaptureSession {
                     try append(pinnedKind(action), facts, at: time, body: body)
                 }
                 if action.isInput { acted() }
-                if let selected, generation == revision { selections.remember(selected, in: action.pin.app.pid) }
+                if generation == revision, status.eventCount != before { selections.remember(selected) }
                 if case .field = action.kind, editor.tracks(action.pin.element) {
                     editor.remember(action.pin.fields["value"], keepValue: canCompareInput)
                 }
@@ -3237,6 +3238,7 @@ public final class CaptureSession {
         if frame.target != nil, frame.selection?.nonempty == true || clearing || (caret && context != nil),
            frame.selection != selection?.state || (!caret && hint != selectionHint) {
             let sample = configuration.settlesBursts ? RecentSelections.Sample(
+                pid: app.pid, tick: (frame.read?.upperBound ?? time).tick,
                 control: frame.selectedState?.target ?? hint?.target,
                 text: frame.selection?.text, range: frame.selection?.range) : nil
             let activity: Activity?
@@ -3245,14 +3247,12 @@ public final class CaptureSession {
             } else if clearing, keyboard != nil, let before = selection?.value, let value, before != value {
                 activity = .observedSelection("valueChange")
             } else {
-                activity = selections.includes(sample, in: app.pid) ? nil : .selection
+                activity = selections.matches(sample) ? nil : .selection
             }
             if let activity {
                 let generation = revision, before = status.eventCount
                 try write(activity)
-                if configuration.settlesBursts, generation == revision, status.eventCount != before {
-                    selections.remember(sample, in: app.pid)
-                }
+                if generation == revision, status.eventCount != before { selections.remember(sample) }
             }
         }
         guard collecting else { return }
