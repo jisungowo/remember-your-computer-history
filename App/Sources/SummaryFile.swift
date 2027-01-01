@@ -74,7 +74,7 @@ struct SummaryFile: Identifiable, Equatable {
             seconds = info.st_ctimespec.tv_sec
             nanos = info.st_ctimespec.tv_nsec
         }
-        var key: NSString { "\(device)/\(inode)/\(size)/\(seconds)/\(nanos)" as NSString }
+        var key: String { "\(device)/\(inode)/\(size)/\(seconds)/\(nanos)" }
     }
 
     /// The check and the read refer to the same open file. A link at
@@ -148,13 +148,13 @@ struct SummaryFile: Identifiable, Equatable {
             return (Self(url, identity, revision:revision, window:nil), false)
         }
         let window = identity.level == .long ? Window(text) : nil
-        if let window { windows.setObject(window, forKey:revision.key) }
+        if let window { windows.store(window, for: revision.key) }
         return (Self(url, identity, revision:revision, window:window, head:head(text)), true)
     }
 
     /// A long summary says which quarters it covers. The scheduler often
     /// needs only these dates. Cache them by file revision, with a bound.
-    private final class Window {
+    private struct Window: Sendable {
         let end: Date?
         let parts: Set<Date>?
         init(_ text: String) {
@@ -172,17 +172,13 @@ struct SummaryFile: Identifiable, Equatable {
         }
     }
 
-    private static let windows: NSCache<NSString, Window> = {
-        let cache = NSCache<NSString, Window>()
-        cache.countLimit = 4096
-        return cache
-    }()
+    private static let windows = SnapshotCache<String, Window>(count: 4096)
 
     private static func window(_ url: URL, revision: Revision) -> Window? {
-        if let hit = windows.object(forKey:revision.key) { return hit }
+        if let hit = windows.value(for: revision.key) { return hit }
         guard let text = read(url, headerOnly:true, matching:revision) else { return nil }
         let result = Window(text)
-        windows.setObject(result, forKey:revision.key)
+        windows.store(result, for: revision.key)
         return result
     }
 

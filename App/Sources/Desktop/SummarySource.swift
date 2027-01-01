@@ -29,14 +29,9 @@ struct Note: Identifiable, Hashable, Sendable {
 }
 
 enum Notes {
-    private static let bodies: NSCache<NSString, NSString> = {
-        let cache = NSCache<NSString, NSString>()
-        cache.countLimit = 32
-        cache.totalCostLimit = 2_000_000
-        return cache
-    }()
+    private static let bodies = SnapshotCache<String, String>(count: 32, cost: 2_000_000)
 
-    static func invalidate() { bodies.removeAllObjects() }
+    static func invalidate() { bodies.clear() }
 
     /// The window already owns the sorted headings. Check each file against
     /// that immutable snapshot. Never trust a directory date for edits made
@@ -71,13 +66,13 @@ enum Notes {
     static func body(_ note: Note) -> String? {
         guard let mark = note.file.revision, note.readable, mark == SummaryFile.Revision(note.url) else { return nil }
         let key = mark.key
-        if let text = bodies.object(forKey: key) { return text as String }
+        if let text = bodies.value(for: key) { return text }
         guard let text = note.file.text, mark == SummaryFile.Revision(note.url) else { return nil }
         let result: String
         if text.hasPrefix("---\n"), let close = text.range(of: "\n---\n") {
             result = String(text[close.upperBound...])
         } else { result = text }
-        bodies.setObject(result as NSString, forKey: key, cost: result.utf8.count)
+        bodies.store(result, for: key, cost: result.utf8.count)
         return result
     }
 

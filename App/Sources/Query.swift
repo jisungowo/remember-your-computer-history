@@ -159,21 +159,21 @@ struct Query: Sendable {
     /// File names cannot establish a latest observation, especially for a
     /// session's single clipboard log. Cache only the bounds actually seen.
     /// A write or replacement makes its earlier bounds unusable.
-    private final class Observations {
+    private struct Observations: Sendable {
         let stamp: String
         var first = Int64.max, last = Int64.min
-        init(stamp: String) { self.stamp = stamp }
+
+        mutating func include(_ seen: Seen) {
+            first = min(first, seen.from)
+            last = max(last, seen.to)
+        }
 
         static func stamp(_ url: URL) -> String? {
             var info = stat()
             guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
             return "\(info.st_ino) \(info.st_size) \(info.st_ctimespec.tv_sec) \(info.st_ctimespec.tv_nsec)"
         }
-        static let known: NSCache<NSURL, Observations> = {
-            let known = NSCache<NSURL, Observations>()
-            known.countLimit = 12_000
-            return known
-        }()
+        static let known = SnapshotCache<URL, Observations>(count: 12_000)
     }
 
     /// Every row that meets the question, with the file it is in. The oldest first.
@@ -192,9 +192,9 @@ struct Query: Sendable {
             DispatchQueue.concurrentPerform(iterations: files.count) { index in
                 guard !cancelled() else { return }
                 let (session, place) = files[index], url = session.files[place]
-                let bounds: Observations?
+                var bounds: Observations?
                 if indexTimes, let stamp = Observations.stamp(url) {
-                    if let old = Observations.known.object(forKey: url as NSURL), old.stamp == stamp,
+                    if let old = Observations.known.value(for: url), old.stamp == stamp,
                        ask.since != nil, old.last < limits.from || old.first >= limits.to {
                         found[index] = Scan(session: session, index: place, data: Data())
                         return
@@ -207,9 +207,9 @@ struct Query: Sendable {
                     return
                 }
                 // Only a complete pass establishes bounds for future queries.
-                guard let result = look(session, place, data, file: index, ask, limits, needle, includeSystem, bounds, folding) else { return }
+                guard let result = look(session, place, data, file: index, ask, limits, needle, includeSystem, &bounds, folding) else { return }
                 found[index] = result
-                if let bounds { Observations.known.setObject(bounds, forKey: url as NSURL) }
+                if let bounds { Observations.known.store(bounds, for: url) }
             }
         }
         let scans = found.compactMap { $0 }
@@ -241,7 +241,7 @@ struct Query: Sendable {
 
     /// What was looked at does not depend on what was looked for. Otherwise
     /// the difference would tell something about the rows that are held back.
-    private func look(_ session: Session, _ place: Int, _ data: Data, file: Int, _ ask: Ask, _ limits: Limits, _ needle: Needle?, _ includeSystem: Bool, _ bounds: Observations?, _ folding: Bool) -> Scan? {
+    private func look(_ session: Session, _ place: Int, _ data: Data, file: Int, _ ask: Ask, _ limits: Limits, _ needle: Needle?, _ includeSystem: Bool, _ bounds: inout Observations?, _ folding: Bool) -> Scan? {
         var scan = Scan(session: session, index: place, data: data)
         var trail = ClipboardTrail(), earlier = 0, previous = 0
         var number = 0, offset = 0, damaged = 0
@@ -254,10 +254,7 @@ struct Query: Sendable {
             guard line.last == 10 || !session.isWriting(place) else { break }
             autoreleasepool {
                 let seen = Seen(line)
-                if let bounds, let seen {
-                    bounds.first = min(bounds.first, seen.from)
-                    bounds.last = max(bounds.last, seen.to)
-                }
+                if let seen { bounds?.include(seen) }
                 guard seen?.meets(limits) != false else { return }
                 guard line.last == 10, let seen, let row = Record(line, seen: seen) else { damaged += 1; return }
                 guard !row.isMarker else { return }
